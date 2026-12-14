@@ -5,6 +5,7 @@ import type {
   QuizQuestion,
   TwoTruthsItem,
 } from '../types';
+import { createStarterStreak } from '../utils/appLogic';
 
 export const DAILY_PROMPT_TITLE = 'What small ritual makes a busy day feel lighter?';
 
@@ -236,6 +237,7 @@ export const INITIAL_APP_STATE: AppState = {
     badges: ['Warm Welcome'],
     gamesPlayed: 2,
     dailyChallengeCompleted: false,
+    streak: createStarterStreak(),
   },
   people: [
     {

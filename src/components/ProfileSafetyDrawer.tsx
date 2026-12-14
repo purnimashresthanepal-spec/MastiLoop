@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Award, ShieldCheck, Trash2, X, Lock, UserRound } from 'lucide-react';
+import { Award, Check, Flame, ShieldCheck, Trash2, X, Lock, UserRound } from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
 import type {
   MessageRequestSetting,
@@ -8,7 +8,7 @@ import type {
   SafetyReport,
   UserProfile,
 } from '../types';
-import { getInitials } from '../utils/appLogic';
+import { getInitials, getStreakSnapshot } from '../utils/appLogic';
 import { Avatar } from './Avatar';
 
 interface ProfileSafetyDrawerProps {
@@ -41,6 +41,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const blockedPeople = people.filter((p) => blockedIds.includes(p.id));
+  const streak = getStreakSnapshot(profile.streak);
 
   const toggleInterest = (item: string) => {
     setInterests((prev) =>
@@ -77,14 +78,29 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
       aria-labelledby="profile-drawer-title"
     >
       <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#EFEBF9] px-6 py-4">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3 border-b border-[#EFEBF9] px-6 py-4">
+          <div className="flex min-w-0 items-center gap-3">
             <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="md" alt={profile.displayName} />
-            <div>
-              <h2 id="profile-drawer-title" className="font-display text-lg font-semibold text-[#201C2B]">
-                {profile.displayName}
-              </h2>
-              <p className="text-sm text-[#716D7D]">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="profile-drawer-title" className="truncate font-display text-lg font-semibold text-[#201C2B]">
+                  {profile.displayName}
+                </h2>
+                <span
+                  data-testid="profile-header-streak-badge"
+                  aria-label={
+                    streak.activeToday
+                      ? `Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}, checked in today`
+                      : `Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}, check in today`
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#F5D67B] bg-[#FFF6DC] px-2.5 py-0.5 text-xs font-semibold text-[#201C2B] tabular-nums whitespace-nowrap"
+                >
+                  <Flame className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+                  <span>{streak.displayCount}d streak</span>
+                  {streak.activeToday && <Check className="h-3 w-3 text-[#2BAE7B]" aria-hidden="true" />}
+                </span>
+              </div>
+              <p className="truncate text-sm text-[#716D7D]">
                 {profile.country} · {profile.language}
               </p>
             </div>
@@ -93,7 +109,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close profile and safety menu"
-            className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -130,7 +146,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 </p>
                 <p className="text-sm text-[#524E5E]">{profile.badges.join(' · ')}</p>
                 <p className="text-xs text-[#716D7D] tabular-nums">
-                  {profile.gamesPlayed} games played together
+                  {profile.gamesPlayed} games played together · Current streak: {streak.displayCount}d (Best: {streak.bestCount}d)
+                </p>
+                <p className={`text-xs font-medium ${streak.activeToday ? 'text-[#175B40]' : 'text-[#7A5600]'}`}>
+                  {streak.activeToday
+                    ? 'Today’s check-in is complete — see you tomorrow!'
+                    : 'Complete a daily check-in, mini-game, or message today to extend your streak.'}
                 </p>
               </div>
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computePollResults,
+  createStarterStreak,
   evaluateTwoTruthsGuess,
   filterCommunities,
   filterPeople,
@@ -9,6 +10,10 @@ import {
   formatRelativeMinutes,
   getIcebreakerSuggestions,
   getInitials,
+  getLocalDateKey,
+  getOffsetDateKey,
+  getStreakSnapshot,
+  recordDailyStreakActivity,
   scoreWorldQuiz,
   validateOnboardingBasics,
   validateTwoTruthsSubmission,
@@ -257,4 +262,52 @@ test('getIcebreakerSuggestions prioritizes shared interests, supports shuffle of
   assert.equal(fallbackSet.length, 3);
   assert.ok(fallbackSet[0].prompt.includes('there'));
 });
+
+test('daily streak helpers advance once per day, preserve best streak, and reset after missed days', () => {
+  const fixedNow = new Date(2026, 11, 14, 10, 0, 0);
+  const todayKey = getLocalDateKey(fixedNow);
+  const yesterdayKey = getOffsetDateKey(-1, fixedNow);
+  const threeDaysAgoKey = getOffsetDateKey(-3, fixedNow);
+
+  const starter = createStarterStreak(fixedNow);
+  assert.equal(starter.current, 3);
+  assert.equal(starter.best, 5);
+  assert.equal(starter.lastActiveDate, yesterdayKey);
+
+  const beforeToday = getStreakSnapshot(starter, todayKey);
+  assert.equal(beforeToday.displayCount, 3);
+  assert.equal(beforeToday.activeToday, false);
+  assert.equal(beforeToday.canContinueToday, true);
+
+  const firstActivity = recordDailyStreakActivity(starter, todayKey);
+  assert.equal(firstActivity.incremented, true);
+  assert.equal(firstActivity.streak.current, 4);
+  assert.equal(firstActivity.streak.best, 5);
+  assert.equal(firstActivity.streak.lastActiveDate, todayKey);
+
+  const afterToday = getStreakSnapshot(firstActivity.streak, todayKey);
+  assert.equal(afterToday.displayCount, 4);
+  assert.equal(afterToday.activeToday, true);
+
+  const secondSameDay = recordDailyStreakActivity(firstActivity.streak, todayKey);
+  assert.equal(secondSameDay.incremented, false);
+  assert.equal(secondSameDay.streak.current, 4);
+
+  const lapsedSnapshot = getStreakSnapshot(
+    { current: 4, best: 5, lastActiveDate: threeDaysAgoKey },
+    todayKey,
+  );
+  assert.equal(lapsedSnapshot.displayCount, 0);
+  assert.equal(lapsedSnapshot.bestCount, 5);
+  assert.equal(lapsedSnapshot.activeToday, false);
+
+  const restartAfterGap = recordDailyStreakActivity(
+    { current: 4, best: 5, lastActiveDate: threeDaysAgoKey },
+    todayKey,
+  );
+  assert.equal(restartAfterGap.incremented, true);
+  assert.equal(restartAfterGap.streak.current, 1);
+  assert.equal(restartAfterGap.streak.best, 5);
+});
+
 

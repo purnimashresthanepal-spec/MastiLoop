@@ -5,6 +5,7 @@ import type {
   QuizQuestion,
   RegionFilter,
   Room,
+  StreakState,
   TwoTruthsItem,
   UserProfile,
 } from '../types';
@@ -376,4 +377,129 @@ export function getIcebreakerSuggestions(
   }
   return result;
 }
+
+export function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getOffsetDateKey(daysOffset: number, fromDate: Date = new Date()): string {
+  const copy = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+  copy.setDate(copy.getDate() + daysOffset);
+  return getLocalDateKey(copy);
+}
+
+export function getCalendarDayDiff(fromKey: string, toKey: string): number {
+  const [fy, fm, fd] = fromKey.split('-').map(Number);
+  const [ty, tm, td] = toKey.split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return Number.NaN;
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  return Math.round((toUtc - fromUtc) / 86_400_000);
+}
+
+export function createStarterStreak(fromDate: Date = new Date()): StreakState {
+  return {
+    current: 3,
+    best: 5,
+    lastActiveDate: getOffsetDateKey(-1, fromDate),
+  };
+}
+
+export interface StreakSnapshot {
+  displayCount: number;
+  bestCount: number;
+  activeToday: boolean;
+  canContinueToday: boolean;
+}
+
+export function getStreakSnapshot(
+  streak: StreakState | undefined,
+  todayKey: string = getLocalDateKey(),
+): StreakSnapshot {
+  if (!streak || !streak.lastActiveDate) {
+    return {
+      displayCount: streak?.current ?? 0,
+      bestCount: streak?.best ?? 0,
+      activeToday: false,
+      canContinueToday: false,
+    };
+  }
+
+  const diff = getCalendarDayDiff(streak.lastActiveDate, todayKey);
+  if (diff === 0) {
+    return {
+      displayCount: Math.max(1, streak.current),
+      bestCount: Math.max(streak.best, streak.current),
+      activeToday: true,
+      canContinueToday: false,
+    };
+  }
+
+  if (diff === 1) {
+    return {
+      displayCount: Math.max(1, streak.current),
+      bestCount: Math.max(streak.best, streak.current),
+      activeToday: false,
+      canContinueToday: true,
+    };
+  }
+
+  if (diff < 0) {
+    return {
+      displayCount: streak.current,
+      bestCount: Math.max(streak.best, streak.current),
+      activeToday: true,
+      canContinueToday: false,
+    };
+  }
+
+  return {
+    displayCount: 0,
+    bestCount: Math.max(streak.best, streak.current),
+    activeToday: false,
+    canContinueToday: false,
+  };
+}
+
+export function recordDailyStreakActivity(
+  streak: StreakState | undefined,
+  todayKey: string = getLocalDateKey(),
+): { streak: StreakState; incremented: boolean } {
+  const currentStreak = streak ?? { current: 0, best: 0, lastActiveDate: null };
+
+  if (currentStreak.lastActiveDate === todayKey) {
+    return { streak: currentStreak, incremented: false };
+  }
+
+  if (currentStreak.lastActiveDate) {
+    const diff = getCalendarDayDiff(currentStreak.lastActiveDate, todayKey);
+    if (diff < 0) {
+      return { streak: currentStreak, incremented: false };
+    }
+    if (diff === 1) {
+      const nextCurrent = currentStreak.current + 1;
+      return {
+        streak: {
+          current: nextCurrent,
+          best: Math.max(currentStreak.best, nextCurrent),
+          lastActiveDate: todayKey,
+        },
+        incremented: true,
+      };
+    }
+  }
+
+  return {
+    streak: {
+      current: 1,
+      best: Math.max(currentStreak.best, 1),
+      lastActiveDate: todayKey,
+    },
+    incremented: true,
+  };
+}
+
 

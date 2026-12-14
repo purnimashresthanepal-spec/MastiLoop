@@ -378,21 +378,49 @@ async function startServer() {
     });
   });
 
-  let viteServer: { close: () => Promise<void> } | null = null;
+  let viteServer: {
+    middlewares: express.RequestHandler;
+    close: () => Promise<void>;
+  } | null = null;
+  let viteInitError: unknown = null;
 
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        allowedHosts: true,
-        ...(disableHmr ? { hmr: false, ws: false } : {}),
-      },
-      appType: 'spa',
+    const viteReadyPromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ...(disableHmr ? { hmr: false, ws: false, watch: null } : {}),
+        },
+        appType: 'spa',
+      });
+      viteServer = vite;
+      return vite;
+    })().catch((err) => {
+      viteInitError = err;
+      console.error('Failed to initialize Vite dev middleware:', err);
+      setTimeout(() => process.exit(1), 50).unref();
+      return null;
     });
-    viteServer = vite;
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      if (viteServer) {
+        viteServer.middlewares(req, res, next);
+        return;
+      }
+      const vite = await viteReadyPromise;
+      if (vite) {
+        vite.middlewares(req, res, next);
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(500).send('Dev middleware failed to initialize.');
+      } else {
+        next(viteInitError);
+      }
+    });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -407,32 +435,39 @@ async function startServer() {
   }
 
   let shuttingDown = false;
-  const shutdown = async () => {
+  const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 250);
+    forceExitTimer.unref();
+
     for (const client of wss.clients) {
       client.terminate();
     }
     wss.close();
+
     if (viteServer) {
-      try {
-        await viteServer.close();
-      } catch {
+      void viteServer.close().catch(() => {
         // Ignore Vite close errors during shutdown
-      }
+      });
     }
+
     server.closeAllConnections?.();
     server.close(() => {
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 300).unref();
   };
 
-  process.on('SIGTERM', () => {
-    void shutdown();
-  });
-  process.on('SIGINT', () => {
-    void shutdown();
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  process.on('SIGHUP', shutdown);
+
+  server.on('error', (err) => {
+    console.error('MastiLoop server error:', err);
+    process.exit(1);
   });
 
   server.listen(PORT, HOST, () => {

@@ -8,6 +8,12 @@ export type PrivacyLevel = 'everyone' | 'friends' | 'nobody';
 
 export type MessageRequestSetting = 'requests' | 'friends';
 
+export interface StreakState {
+  current: number;
+  best: number;
+  lastActiveDate: string | null;
+}
+
 export interface UserProfile {
   displayName: string;
   bio: string;
@@ -26,6 +32,7 @@ export interface UserProfile {
   badges: string[];
   gamesPlayed: number;
   dailyChallengeCompleted: boolean;
+  streak: StreakState;
 }
 
 export interface Person {

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Compass,
+  Flame,
   MessageCircle,
   MessageCircleHeart,
   Send,
@@ -18,7 +19,7 @@ import type {
   TabId,
   UserProfile,
 } from '../types';
-import { computePollResults } from '../utils/appLogic';
+import { computePollResults, getStreakSnapshot } from '../utils/appLogic';
 import { Avatar } from './Avatar';
 
 interface HomeViewProps {
@@ -70,6 +71,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   );
   const featuredRooms = rooms.slice(0, 2);
   const featuredCommunities = communities.slice(0, 2);
+  const streak = useMemo(() => getStreakSnapshot(profile.streak), [profile.streak]);
 
   const handleReplySubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -78,9 +80,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setReplyDraft('');
   };
 
+  const handleStreakClick = () => {
+    if (streak.activeToday) {
+      onOpenProfile();
+      return;
+    }
+    const target = document.getElementById('daily-table-heading');
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
   return (
     <div className="space-y-8">
-      {/* 1. Greeting + avatar */}
+      {/* 1. Greeting + streak badge + avatar */}
       <section className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
@@ -90,21 +101,60 @@ export const HomeView: React.FC<HomeViewProps> = ({
             Check in with today’s topic, join a hangout room, or message a friend at your own pace.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenProfile}
-          className="inline-flex min-h-[48px] items-center gap-3 rounded-2xl border border-[#E7E3F3] bg-white px-3.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
-        >
-          <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="sm" />
-          <span className="hidden sm:block">
-            <span className="block text-sm font-semibold text-[#201C2B] leading-tight">
-              {profile.displayName}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            data-testid="home-streak-badge"
+            onClick={handleStreakClick}
+            aria-label={
+              streak.activeToday
+                ? `Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}, active today. Open profile.`
+                : `Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}. Jump to today’s check-in.`
+            }
+            className={`inline-flex min-h-[48px] items-center gap-2.5 rounded-2xl border px-3.5 py-2 text-left transition-colors whitespace-nowrap shrink-0 ${
+              streak.activeToday
+                ? 'border-[#FFC857] bg-[#FFF6DC] text-[#201C2B] hover:bg-[#FFEDC2]'
+                : 'border-[#F5D67B] bg-[#FFF9E8] text-[#201C2B] hover:bg-[#FFF2CC]'
+            }`}
+          >
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                streak.activeToday ? 'bg-[#FFC857] text-[#201C2B]' : 'bg-[#FFEDC2] text-[#B45309]'
+              }`}
+            >
+              <Flame className="h-4 w-4" aria-hidden="true" />
             </span>
-            <span className="block text-xs text-[#716D7D]">
-              {profile.country} · {joinedCommunityIds.length} {joinedCommunityIds.length === 1 ? 'community' : 'communities'}
+            <span>
+              <span className="block font-display text-sm font-semibold leading-tight text-[#201C2B] tabular-nums">
+                {streak.displayCount}-day streak
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 text-xs font-medium ${
+                  streak.activeToday ? 'text-[#175B40]' : 'text-[#7A5600]'
+                }`}
+              >
+                {streak.activeToday && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                {streak.activeToday ? 'Active today' : 'Check in today'}
+              </span>
             </span>
-          </span>
-        </button>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="inline-flex min-h-[48px] items-center gap-3 rounded-2xl border border-[#E7E3F3] bg-white px-3.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
+          >
+            <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="sm" />
+            <span className="hidden sm:block">
+              <span className="block text-sm font-semibold text-[#201C2B] leading-tight">
+                {profile.displayName}
+              </span>
+              <span className="block text-xs text-[#716D7D]">
+                {profile.country} · {joinedCommunityIds.length} {joinedCommunityIds.length === 1 ? 'community' : 'communities'}
+              </span>
+            </span>
+          </button>
+        </div>
       </section>
 
       {/* 2. Daily Social Check-in & Global Table */}
@@ -114,9 +164,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
       >
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-6 space-y-4">
-            <p className="text-sm font-semibold text-[#6C4CF1]">
-              Today’s Global Table · Daily check-in
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-[#6C4CF1]">
+                Today’s Global Table · Daily check-in
+              </p>
+              <span
+                className={`text-xs font-semibold tabular-nums ${
+                  streak.activeToday ? 'text-[#175B40]' : 'text-[#716D7D]'
+                }`}
+              >
+                {streak.activeToday
+                  ? `Today’s streak saved (${streak.displayCount}d)`
+                  : 'Counts toward daily streak'}
+              </span>
+            </div>
             <h2
               id="daily-table-heading"
               className="font-display text-2xl font-semibold leading-snug text-[#201C2B]"

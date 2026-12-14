@@ -20,6 +20,7 @@ import type {
   UserProfile,
 } from './types';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
+import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canStartDirectCall } from './utils/callLogic';
 import { OrbitLogo } from './components/OrbitLogo';
 import { Avatar } from './components/Avatar';
@@ -59,6 +60,11 @@ function loadInitialState(): AppState {
         const merged: AppState = {
           ...INITIAL_APP_STATE,
           ...parsed,
+          profile: {
+            ...INITIAL_APP_STATE.profile,
+            ...parsed.profile,
+            streak: parsed.profile.streak ?? createStarterStreak(),
+          },
           communities: parsed.communities ?? INITIAL_APP_STATE.communities,
           joinedCommunityIds:
             parsed.joinedCommunityIds ?? INITIAL_APP_STATE.joinedCommunityIds,
@@ -196,27 +202,55 @@ export default function App() {
   };
 
   const handleVoteDailyPoll = (optionId: string) => {
-    setState((prev) => ({ ...prev, dailyPollVoteId: optionId }));
-    showToast('Vote shared with today’s table!');
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        dailyPollVoteId: optionId,
+        profile: {
+          ...prev.profile,
+          dailyChallengeCompleted: true,
+          streak: nextStreak,
+        },
+      };
+    });
+    showToast(
+      streakPreview.incremented
+        ? `Vote shared! ${streakPreview.streak.current}-day streak active today.`
+        : 'Vote shared with today’s table!',
+    );
   };
 
   const handleSubmitDailyReply = (text: string) => {
-    setState((prev) => ({
-      ...prev,
-      dailyPromptReplies: [
-        {
-          id: `dr-${Date.now()}`,
-          authorName: prev.profile.displayName,
-          authorInitials: prev.profile.avatarInitials,
-          avatarColor: prev.profile.avatarColor,
-          regionLabel: prev.profile.country,
-          text,
-          timestamp: 'Just now',
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: nextStreak,
         },
-        ...prev.dailyPromptReplies,
-      ],
-    }));
-    showToast('Your note is live in the circle!');
+        dailyPromptReplies: [
+          {
+            id: `dr-${Date.now()}`,
+            authorName: prev.profile.displayName,
+            authorInitials: prev.profile.avatarInitials,
+            avatarColor: prev.profile.avatarColor,
+            regionLabel: prev.profile.country,
+            text,
+            timestamp: 'Just now',
+          },
+          ...prev.dailyPromptReplies,
+        ],
+      };
+    });
+    showToast(
+      streakPreview.incremented
+        ? `Your note is live — ${streakPreview.streak.current}-day streak saved!`
+        : 'Your note is live in the circle!',
+    );
   };
 
   const handleToggleJoinCommunity = (communityId: string) => {
@@ -344,10 +378,12 @@ export default function App() {
   };
 
   const handleQuizComplete = (badgeTitle: string, correctCount: number, total: number) => {
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
     setState((prev) => {
       const nextBadges = prev.profile.badges.includes(badgeTitle)
         ? prev.profile.badges
         : [...prev.profile.badges, badgeTitle];
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
         ...prev,
         profile: {
@@ -355,29 +391,55 @@ export default function App() {
           dailyChallengeCompleted: true,
           gamesPlayed: prev.profile.gamesPlayed + 1,
           badges: nextBadges,
+          streak: nextStreak,
         },
       };
     });
-    showToast(`Finished ${correctCount}/${total}! Earned ${badgeTitle}.`);
+    showToast(
+      streakPreview.incremented
+        ? `Finished ${correctCount}/${total}! Earned ${badgeTitle} · ${streakPreview.streak.current}-day streak!`
+        : `Finished ${correctCount}/${total}! Earned ${badgeTitle}.`,
+    );
   };
 
   const handleDrawShared = (word: string) => {
-    setState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        gamesPlayed: prev.profile.gamesPlayed + 1,
-      },
-    }));
-    showToast(`Shared your “${word}” sketch with your circle!`);
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          gamesPlayed: prev.profile.gamesPlayed + 1,
+          streak: nextStreak,
+        },
+      };
+    });
+    showToast(
+      streakPreview.incremented
+        ? `Shared your “${word}” sketch — ${streakPreview.streak.current}-day streak!`
+        : `Shared your “${word}” sketch with your circle!`,
+    );
   };
 
   const handleAddTwoTruths = (item: TwoTruthsItem) => {
-    setState((prev) => ({
-      ...prev,
-      customTwoTruths: [item, ...prev.customTwoTruths],
-    }));
-    showToast('Posted your Two Truths and a Lie!');
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: nextStreak,
+        },
+        customTwoTruths: [item, ...prev.customTwoTruths],
+      };
+    });
+    showToast(
+      streakPreview.incremented
+        ? `Posted your Two Truths and a Lie! ${streakPreview.streak.current}-day streak.`
+        : 'Posted your Two Truths and a Lie!',
+    );
   };
 
   const handleJoinRoom = (roomId: string) => {
@@ -393,28 +455,39 @@ export default function App() {
   };
 
   const handleSendRoomMessage = (roomId: string, text: string) => {
-    setState((prev) => ({
-      ...prev,
-      rooms: prev.rooms.map((room) =>
-        room.id === roomId
-          ? {
-              ...room,
-              messages: [
-                ...room.messages,
-                {
-                  id: `rm-${Date.now()}`,
-                  senderName: prev.profile.displayName,
-                  senderInitials: prev.profile.avatarInitials,
-                  avatarColor: prev.profile.avatarColor,
-                  text,
-                  timestamp: 'Just now',
-                  isSelf: true,
-                },
-              ],
-            }
-          : room,
-      ),
-    }));
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: nextStreak,
+        },
+        rooms: prev.rooms.map((room) =>
+          room.id === roomId
+            ? {
+                ...room,
+                messages: [
+                  ...room.messages,
+                  {
+                    id: `rm-${Date.now()}`,
+                    senderName: prev.profile.displayName,
+                    senderInitials: prev.profile.avatarInitials,
+                    avatarColor: prev.profile.avatarColor,
+                    text,
+                    timestamp: 'Just now',
+                    isSelf: true,
+                  },
+                ],
+              }
+            : room,
+        ),
+      };
+    });
+    if (streakPreview.incremented) {
+      showToast(`${streakPreview.streak.current}-day streak! Great to chat with the room today.`);
+    }
   };
 
   const handleSelectConversation = (id: string | null) => {
@@ -430,29 +503,41 @@ export default function App() {
   };
 
   const handleSendChatMessage = (conversationId: string, text: string, isVoiceNote = false) => {
-    setState((prev) => ({
-      ...prev,
-      conversations: prev.conversations.map((c) =>
-        c.id === conversationId
-          ? {
-              ...c,
-              lastActivityMinutes: 0,
-              messages: [
-                ...c.messages,
-                {
-                  id: `m-${Date.now()}`,
-                  sender: 'self',
-                  text,
-                  isVoiceNote,
-                  voiceDuration: isVoiceNote ? '0:07' : undefined,
-                  timestamp: 'Now',
-                },
-              ],
-            }
-          : c,
-      ),
-    }));
-    showToast('Sent!');
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    setState((prev) => {
+      const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: nextStreak,
+        },
+        conversations: prev.conversations.map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                lastActivityMinutes: 0,
+                messages: [
+                  ...c.messages,
+                  {
+                    id: `m-${Date.now()}`,
+                    sender: 'self',
+                    text,
+                    isVoiceNote,
+                    voiceDuration: isVoiceNote ? '0:07' : undefined,
+                    timestamp: 'Now',
+                  },
+                ],
+              }
+            : c,
+        ),
+      };
+    });
+    showToast(
+      streakPreview.incremented
+        ? `Sent! ${streakPreview.streak.current}-day streak active today.`
+        : 'Sent!',
+    );
   };
 
   const handleReactMessage = (conversationId: string, messageId: string, emoji: string) => {
@@ -749,6 +834,7 @@ export default function App() {
                   profile: {
                     ...prev.profile,
                     gamesPlayed: prev.profile.gamesPlayed + 1,
+                    streak: recordDailyStreakActivity(prev.profile.streak).streak,
                   },
                 }));
               }}
