@@ -41,6 +41,7 @@ import {
   type ConfettiBurst,
   type ConfettiReason,
 } from './utils/confettiLogic';
+import { playConfettiSound, playTapSound } from './utils/soundEffects';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
@@ -139,11 +140,29 @@ export default function App() {
 
   const triggerConfetti = useCallback((reason: ConfettiReason, label: string) => {
     confettiSeqRef.current += 1;
+    playConfettiSound();
     setConfettiBurst({ id: confettiSeqRef.current, reason, label });
   }, []);
 
   const handleConfettiComplete = useCallback((burstId: number) => {
     setConfettiBurst((current) => (current?.id === burstId ? null : current));
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleDocumentClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const button = target?.closest('button');
+      if (!button) return;
+      if ((button as HTMLButtonElement).disabled) return;
+      const mode = button.getAttribute('data-sound');
+      if (mode === 'none' || mode === 'custom') return;
+      playTapSound();
+    };
+    document.addEventListener('click', handleDocumentClick, true);
+    return () => {
+      document.removeEventListener('click', handleDocumentClick, true);
+    };
   }, []);
 
   const callSession = useCallSession(state.profile, showToast);

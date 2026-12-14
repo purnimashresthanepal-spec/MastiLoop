@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, Award, CheckCircle2, XCircle, RotateCcw } from 'lucide-react';
 import { WORLD_QUIZ_QUESTIONS } from '../../data/seedData';
 import { scoreWorldQuiz } from '../../utils/appLogic';
+import { playQuizCorrectSound, playTapSound } from '../../utils/soundEffects';
 
 interface WorldQuizGameProps {
   onBack: () => void;
@@ -19,6 +20,11 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({ onBack, onComplete
 
   const handleSelect = (optionIdx: number) => {
     if (hasAnswered) return;
+    if (optionIdx === currentQuestion.correctIndex) {
+      playQuizCorrectSound();
+    } else {
+      playTapSound();
+    }
     setAnswers((prev) => ({ ...prev, [currentQuestion.id]: optionIdx }));
   };
 
@@ -142,6 +148,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({ onBack, onComplete
               <button
                 key={option}
                 type="button"
+                data-sound="custom"
                 disabled={hasAnswered}
                 onClick={() => handleSelect(optionIdx)}
                 className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-[14px] border px-4 py-3 text-left text-[15px] font-medium transition-colors ${classes}`}

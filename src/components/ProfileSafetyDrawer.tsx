@@ -9,6 +9,11 @@ import type {
   UserProfile,
 } from '../types';
 import { getInitials, getStreakSnapshot } from '../utils/appLogic';
+import {
+  isSoundEffectsEnabled,
+  playTapSound,
+  setSoundEffectsEnabled,
+} from '../utils/soundEffects';
 import { Avatar } from './Avatar';
 
 interface ProfileSafetyDrawerProps {
@@ -39,6 +44,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [language, setLanguage] = useState(profile.language);
   const [interests, setInterests] = useState(profile.interests);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => isSoundEffectsEnabled());
 
   const blockedPeople = people.filter((p) => blockedIds.includes(p.id));
   const streak = getStreakSnapshot(profile.streak);
@@ -320,6 +326,28 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   type="checkbox"
                   checked={profile.privacy.showActivityStatus}
                   onChange={(e) => updatePrivacy({ showActivityStatus: e.target.checked })}
+                  className="h-5 w-5 accent-[#6C4CF1]"
+                />
+              </label>
+
+              <label className="flex min-h-[56px] cursor-pointer items-center justify-between gap-4 rounded-2xl border border-[#E7E3F3] p-4">
+                <div>
+                  <span className="block text-sm font-semibold text-[#201C2B]">
+                    Sound effects
+                  </span>
+                  <span className="block text-sm text-[#716D7D]">
+                    Subtle chimes for button taps, quiz answers, and confetti.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSoundEnabled(next);
+                    setSoundEffectsEnabled(next);
+                    if (next) playTapSound();
+                  }}
                   className="h-5 w-5 accent-[#6C4CF1]"
                 />
               </label>
