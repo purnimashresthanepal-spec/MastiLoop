@@ -13,6 +13,7 @@ interface PlayViewProps {
   onSelectGame: (gameId: GameId | null) => void;
   onQuizComplete: (badgeTitle: string, correctCount: number, total: number) => void;
   onDrawShared: (word: string) => void;
+  onDrawGuessMatch?: (word: string) => void;
   onAddTwoTruths: (item: TwoTruthsItem) => void;
   onTwoTruthsGuess: (isCorrect: boolean) => void;
   onFindPlayers: () => void;
@@ -27,6 +28,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onSelectGame,
   onQuizComplete,
   onDrawShared,
+  onDrawGuessMatch,
   onAddTwoTruths,
   onTwoTruthsGuess,
   onFindPlayers,
@@ -47,6 +49,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <DrawGuessGame
         onBack={() => onSelectGame(null)}
         onShareSuccess={onDrawShared}
+        onGuessMatch={onDrawGuessMatch}
       />
     );
   }

@@ -33,6 +33,15 @@ import { InboxView } from './components/InboxView';
 import { ProfileSafetyDrawer } from './components/ProfileSafetyDrawer';
 import { SafetyReportModal } from './components/SafetyReportModal';
 import { ToastStack } from './components/ToastStack';
+import {
+  shouldCelebrateDailyPollVote,
+  shouldCelebrateDailyReply,
+  shouldCelebrateQuizCompletion,
+  shouldCelebrateTwoTruths,
+  type ConfettiBurst,
+  type ConfettiReason,
+} from './utils/confettiLogic';
+import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
 import { IncomingCallBanner } from './components/calls/IncomingCallBanner';
@@ -98,6 +107,8 @@ export default function App() {
     name: string;
   } | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [confettiBurst, setConfettiBurst] = useState<ConfettiBurst | null>(null);
+  const confettiSeqRef = useRef(0);
   const [pendingPermission, setPendingPermission] = useState<{
     channelId: string;
     title: string;
@@ -124,6 +135,15 @@ export default function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
+  }, []);
+
+  const triggerConfetti = useCallback((reason: ConfettiReason, label: string) => {
+    confettiSeqRef.current += 1;
+    setConfettiBurst({ id: confettiSeqRef.current, reason, label });
+  }, []);
+
+  const handleConfettiComplete = useCallback((burstId: number) => {
+    setConfettiBurst((current) => (current?.id === burstId ? null : current));
   }, []);
 
   const callSession = useCallSession(state.profile, showToast);
@@ -202,6 +222,7 @@ export default function App() {
   };
 
   const handleVoteDailyPoll = (optionId: string) => {
+    const shouldCelebrate = shouldCelebrateDailyPollVote(state.dailyPollVoteId);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
@@ -215,6 +236,9 @@ export default function App() {
         },
       };
     });
+    if (shouldCelebrate) {
+      triggerConfetti('daily-challenge', 'Daily challenge complete');
+    }
     showToast(
       streakPreview.incremented
         ? `Vote shared! ${streakPreview.streak.current}-day streak active today.`
@@ -223,6 +247,7 @@ export default function App() {
   };
 
   const handleSubmitDailyReply = (text: string) => {
+    const shouldCelebrate = shouldCelebrateDailyReply(state.profile.dailyChallengeCompleted);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
@@ -230,6 +255,7 @@ export default function App() {
         ...prev,
         profile: {
           ...prev.profile,
+          dailyChallengeCompleted: true,
           streak: nextStreak,
         },
         dailyPromptReplies: [
@@ -246,6 +272,9 @@ export default function App() {
         ],
       };
     });
+    if (shouldCelebrate) {
+      triggerConfetti('daily-challenge', 'Daily challenge complete');
+    }
     showToast(
       streakPreview.incremented
         ? `Your note is live — ${streakPreview.streak.current}-day streak saved!`
@@ -378,6 +407,12 @@ export default function App() {
   };
 
   const handleQuizComplete = (badgeTitle: string, correctCount: number, total: number) => {
+    const shouldCelebrate = shouldCelebrateQuizCompletion(
+      correctCount,
+      total,
+      state.profile.dailyChallengeCompleted,
+    );
+    const isQuizWin = total > 0 && correctCount / total >= 0.6;
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     setState((prev) => {
       const nextBadges = prev.profile.badges.includes(badgeTitle)
@@ -395,6 +430,12 @@ export default function App() {
         },
       };
     });
+    if (shouldCelebrate) {
+      triggerConfetti(
+        isQuizWin ? 'game-win' : 'daily-challenge',
+        isQuizWin ? `World Quiz win: ${badgeTitle}` : 'Daily challenge complete',
+      );
+    }
     showToast(
       streakPreview.incremented
         ? `Finished ${correctCount}/${total}! Earned ${badgeTitle} · ${streakPreview.streak.current}-day streak!`
@@ -415,11 +456,26 @@ export default function App() {
         },
       };
     });
+    triggerConfetti('game-win', `Draw & Guess match: ${word}`);
     showToast(
       streakPreview.incremented
         ? `Shared your “${word}” sketch — ${streakPreview.streak.current}-day streak!`
         : `Shared your “${word}” sketch with your circle!`,
     );
+  };
+
+  const handleTwoTruthsGuess = (isCorrect: boolean) => {
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        gamesPlayed: prev.profile.gamesPlayed + 1,
+        streak: recordDailyStreakActivity(prev.profile.streak).streak,
+      },
+    }));
+    if (shouldCelebrateTwoTruths(isCorrect)) {
+      triggerConfetti('game-win', 'Two Truths win');
+    }
   };
 
   const handleAddTwoTruths = (item: TwoTruthsItem) => {
@@ -827,17 +883,11 @@ export default function App() {
               onSelectGame={setActiveGame}
               onQuizComplete={handleQuizComplete}
               onDrawShared={handleDrawShared}
+              onDrawGuessMatch={(word) =>
+                triggerConfetti('game-win', `Draw & Guess match: ${word}`)
+              }
               onAddTwoTruths={handleAddTwoTruths}
-              onTwoTruthsGuess={() => {
-                setState((prev) => ({
-                  ...prev,
-                  profile: {
-                    ...prev.profile,
-                    gamesPlayed: prev.profile.gamesPlayed + 1,
-                    streak: recordDailyStreakActivity(prev.profile.streak).streak,
-                  },
-                }));
-              }}
+              onTwoTruthsGuess={handleTwoTruthsGuess}
               onFindPlayers={() => handleNavigate('explore')}
             />
           )}
@@ -1056,6 +1106,7 @@ export default function App() {
       )}
 
       <ToastStack toasts={toasts} />
+      <ConfettiOverlay burst={confettiBurst} onComplete={handleConfettiComplete} />
     </div>
   );
 }

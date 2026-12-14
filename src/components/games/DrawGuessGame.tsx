@@ -5,6 +5,7 @@ import { DRAW_PROMPTS } from '../../data/seedData';
 interface DrawGuessGameProps {
   onBack: () => void;
   onShareSuccess: (word: string) => void;
+  onGuessMatch?: (word: string) => void;
 }
 
 const BRUSH_COLORS = [
@@ -15,7 +16,11 @@ const BRUSH_COLORS = [
   { name: 'Sunshine', value: '#FFC857' },
 ];
 
-export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({ onBack, onShareSuccess }) => {
+export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
+  onBack,
+  onShareSuccess,
+  onGuessMatch,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -127,6 +132,9 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({ onBack, onShareSuc
     const matched = cleaned.toLowerCase().includes(currentPrompt.word.toLowerCase());
     setGuesses((prev) => [...prev, { author: 'You', text: cleaned, matched }]);
     setCustomGuess('');
+    if (matched) {
+      onGuessMatch?.(currentPrompt.word);
+    }
   };
 
   return (
