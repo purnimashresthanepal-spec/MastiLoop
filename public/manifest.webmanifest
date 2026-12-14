@@ -1,0 +1,9 @@
+{
+  "name": "MastiLoop",
+  "short_name": "MastiLoop",
+  "description": "A world of good conversations, communities, and new friends — all in one playful place.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F7FC",
+  "theme_color": "#6C4CF1"
+}

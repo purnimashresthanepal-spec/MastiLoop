@@ -1,0 +1,427 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Compass,
+  MessageCircle,
+  MessageCircleHeart,
+  Send,
+  Users,
+  Check,
+  Sparkles,
+} from 'lucide-react';
+import { DAILY_POLL_OPTIONS, DAILY_PROMPT_TITLE } from '../data/seedData';
+import type {
+  Community,
+  DailyPromptReply,
+  GameId,
+  Person,
+  Room,
+  TabId,
+  UserProfile,
+} from '../types';
+import { computePollResults } from '../utils/appLogic';
+import { Avatar } from './Avatar';
+
+interface HomeViewProps {
+  profile: UserProfile;
+  people: Person[];
+  communities: Community[];
+  joinedCommunityIds: string[];
+  rooms: Room[];
+  blockedIds: string[];
+  dailyPollVoteId: string | null;
+  dailyPromptReplies: DailyPromptReply[];
+  onNavigate: (tab: TabId) => void;
+  onStartGame: (gameId: GameId) => void;
+  onVoteDailyPoll: (optionId: string) => void;
+  onSubmitDailyReply: (text: string) => void;
+  onToggleJoinCommunity: (communityId: string) => void;
+  onOpenRoomPreview: (room: Room) => void;
+  onMessagePerson: (person: Person) => void;
+  onOpenProfile: () => void;
+}
+
+export const HomeView: React.FC<HomeViewProps> = ({
+  profile,
+  people,
+  communities,
+  joinedCommunityIds,
+  rooms,
+  blockedIds,
+  dailyPollVoteId,
+  dailyPromptReplies,
+  onNavigate,
+  onStartGame,
+  onVoteDailyPoll,
+  onSubmitDailyReply,
+  onToggleJoinCommunity,
+  onOpenRoomPreview,
+  onMessagePerson,
+  onOpenProfile,
+}) => {
+  const [replyDraft, setReplyDraft] = useState('');
+
+  const blockedSet = new Set(blockedIds);
+  const activeFriends = people.filter(
+    (p) => p.isFriend && !blockedSet.has(p.id) && p.activityStatus,
+  );
+  const pollResults = useMemo(
+    () => computePollResults(DAILY_POLL_OPTIONS, dailyPollVoteId),
+    [dailyPollVoteId],
+  );
+  const featuredRooms = rooms.slice(0, 2);
+  const featuredCommunities = communities.slice(0, 2);
+
+  const handleReplySubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!replyDraft.trim()) return;
+    onSubmitDailyReply(replyDraft.trim());
+    setReplyDraft('');
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* 1. Greeting + avatar */}
+      <section className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
+            Hey {profile.displayName}! Good to see you.
+          </h1>
+          <p className="mt-1 text-[15px] text-[#716D7D]">
+            Check in with today’s topic, join a hangout room, or message a friend at your own pace.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenProfile}
+          className="inline-flex min-h-[48px] items-center gap-3 rounded-2xl border border-[#E7E3F3] bg-white px-3.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
+        >
+          <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="sm" />
+          <span className="hidden sm:block">
+            <span className="block text-sm font-semibold text-[#201C2B] leading-tight">
+              {profile.displayName}
+            </span>
+            <span className="block text-xs text-[#716D7D]">
+              {profile.country} · {joinedCommunityIds.length} {joinedCommunityIds.length === 1 ? 'community' : 'communities'}
+            </span>
+          </span>
+        </button>
+      </section>
+
+      {/* 2. Daily Social Check-in & Global Table */}
+      <section
+        aria-labelledby="daily-table-heading"
+        className="rounded-[22px] border border-[#E4DDF8] bg-[#F3F0FF] p-6 sm:p-8"
+      >
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-6 space-y-4">
+            <p className="text-sm font-semibold text-[#6C4CF1]">
+              Today’s Global Table · Daily check-in
+            </p>
+            <h2
+              id="daily-table-heading"
+              className="font-display text-2xl font-semibold leading-snug text-[#201C2B]"
+            >
+              {DAILY_PROMPT_TITLE}
+            </h2>
+            <p className="text-[15px] text-[#524E5E]">
+              Tap an answer to see how others around the world feel today, or leave a short note.
+            </p>
+
+            <div className="space-y-2.5">
+              {pollResults.map((option) => {
+                const selected = dailyPollVoteId === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => onVoteDailyPoll(option.id)}
+                    aria-pressed={selected}
+                    className={`relative flex min-h-[48px] w-full items-center justify-between gap-3 overflow-hidden rounded-[14px] border px-4 py-2.5 text-left text-[15px] font-medium transition-colors ${
+                      selected
+                        ? 'border-[#6C4CF1] bg-white text-[#201C2B]'
+                        : 'border-[#E2DCF5] bg-white/85 text-[#201C2B] hover:bg-white'
+                    }`}
+                  >
+                    {dailyPollVoteId && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 left-0 bg-[#6C4CF1]/10 transition-all duration-300"
+                        style={{ width: `${option.percentage}%` }}
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-2">
+                      {selected && <Check className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />}
+                      <span>{option.label}</span>
+                    </span>
+                    {dailyPollVoteId && (
+                      <span className="relative z-10 text-sm font-semibold text-[#6C4CF1] tabular-nums">
+                        {option.percentage}%
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 flex flex-col justify-between rounded-[18px] border border-[#E7E3F3] bg-white p-5 space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-base font-semibold text-[#201C2B]">
+                  Notes from the circle
+                </h3>
+                <span className="text-xs text-[#716D7D] tabular-nums">
+                  {dailyPromptReplies.length} shared today
+                </span>
+              </div>
+
+              <div className="max-h-48 space-y-2.5 overflow-y-auto pr-1">
+                {dailyPromptReplies.map((reply) => (
+                  <div key={reply.id} className="flex items-start gap-3 rounded-xl bg-[#F8F7FC] p-3">
+                    <Avatar initials={reply.authorInitials} color={reply.avatarColor} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[#716D7D]">
+                        <span className="text-[#201C2B]">{reply.authorName}</span> · {reply.regionLabel} · {reply.timestamp}
+                      </p>
+                      <p className="mt-0.5 text-sm leading-snug text-[#201C2B]">{reply.text}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <form onSubmit={handleReplySubmit} className="flex items-center gap-2 pt-2 border-t border-[#F1EEF8]">
+              <label htmlFor="daily-note-input" className="sr-only">
+                Share a quick note on today’s topic
+              </label>
+              <input
+                id="daily-note-input"
+                type="text"
+                value={replyDraft}
+                onChange={(e) => setReplyDraft(e.target.value)}
+                placeholder="Share a quick thought with the circle…"
+                className="min-h-[44px] flex-1 rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3.5 text-sm text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="Share note"
+                className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] text-white hover:bg-[#5738DB]"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Quick social shortcuts */}
+      <section aria-labelledby="quick-actions-heading">
+        <h2 id="quick-actions-heading" className="font-display text-lg font-semibold text-[#201C2B] mb-3.5">
+          What would feel good right now?
+        </h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('explore')}
+            className="flex min-h-[76px] items-center gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-4 text-left hover:border-[#22C7B8]/70 hover:bg-[#F4FDFB] transition-colors"
+          >
+            <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#E8FAF8] text-[#118C81]">
+              <Compass className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span>
+              <span className="block text-[15px] font-semibold text-[#201C2B]">Meet people</span>
+              <span className="block text-sm text-[#716D7D]">People & communities</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('rooms')}
+            className="flex min-h-[76px] items-center gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-4 text-left hover:border-[#FF6B70]/70 hover:bg-[#FFF8F8] transition-colors"
+          >
+            <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#FFF0F0] text-[#D94A4F]">
+              <Users className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span>
+              <span className="block text-[15px] font-semibold text-[#201C2B]">Join a room</span>
+              <span className="block text-sm text-[#716D7D]">{rooms.length} live & upcoming rooms</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('inbox')}
+            className="flex min-h-[76px] items-center gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-4 text-left hover:border-[#6C4CF1]/50 hover:bg-[#FAF9FE] transition-colors"
+          >
+            <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#F3F0FF] text-[#6C4CF1]">
+              <MessageCircle className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span>
+              <span className="block text-[15px] font-semibold text-[#201C2B]">Open chats</span>
+              <span className="block text-sm text-[#716D7D]">Messages & calls</span>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* 4. Communities & Rooms + 5. Friends are active */}
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+        <section className="lg:col-span-8 space-y-5" aria-labelledby="recommended-heading">
+          <div className="flex items-baseline justify-between gap-4">
+            <h2 id="recommended-heading" className="font-display text-lg font-semibold text-[#201C2B]">
+              Communities & rooms for you
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('rooms')}
+              className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap shrink-0"
+            >
+              All rooms
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {featuredCommunities.map((community) => {
+              const joined = joinedCommunityIds.includes(community.id);
+              return (
+                <article
+                  key={community.id}
+                  className="flex flex-col rounded-[18px] border border-[#E7E3F3] bg-white p-5"
+                >
+                  <p className="text-sm text-[#716D7D] tabular-nums">
+                    {community.category} · {community.region} · {community.memberCount} members
+                  </p>
+                  <h3 className="mt-1 font-display text-lg font-semibold text-[#201C2B]">
+                    {community.name}
+                  </h3>
+                  <p className="mt-2 flex-1 text-sm leading-relaxed text-[#524E5E]">
+                    {community.description}
+                  </p>
+                  <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#F1EEF8] pt-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onToggleJoinCommunity(community.id)}
+                      className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold transition-colors ${
+                        joined
+                          ? 'bg-[#F1FBF6] text-[#175B40] border border-[#CBEEDA]'
+                          : 'bg-[#F3F0FF] text-[#6C4CF1] hover:bg-[#6C4CF1] hover:text-white'
+                      }`}
+                    >
+                      {joined ? 'Joined' : 'Join circle'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('explore')}
+                      className="text-sm font-semibold text-[#524E5E] hover:text-[#201C2B]"
+                    >
+                      See members
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3">
+            {featuredRooms.map((room) => (
+              <div
+                key={room.id}
+                className="flex flex-col gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-5 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div>
+                  <p className="text-sm text-[#716D7D] tabular-nums">
+                    {room.category} · {room.language} · {room.participantsCount} inside
+                  </p>
+                  <h3 className="mt-0.5 font-display text-lg font-semibold text-[#201C2B]">
+                    {room.title}
+                  </h3>
+                  <p className="mt-1 text-sm text-[#716D7D]">{room.topic}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenRoomPreview(room)}
+                  className="min-h-[44px] rounded-[14px] border border-[#DDD7EE] bg-white px-5 py-2.5 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
+                >
+                  Preview room
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* Optional social icebreaker strip */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-5">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#FFF6DC] text-[#9A6B00]">
+                <Sparkles className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#201C2B]">
+                  Need an easy icebreaker?
+                </h3>
+                <p className="text-sm text-[#716D7D]">
+                  Start a 3-minute World Quiz, Draw & Guess, or Two Truths round with someone new.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onStartGame('two-truths')}
+              className="min-h-[42px] rounded-xl bg-[#F3F0FF] px-4 text-sm font-semibold text-[#6C4CF1] hover:bg-[#6C4CF1] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Try an icebreaker
+            </button>
+          </div>
+        </section>
+
+        <section className="lg:col-span-4 space-y-4" aria-labelledby="active-friends-heading">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 id="active-friends-heading" className="font-display text-lg font-semibold text-[#201C2B]">
+              Friends are active
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('inbox')}
+              className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap shrink-0"
+            >
+              Inbox
+            </button>
+          </div>
+          <div className="rounded-[18px] border border-[#E7E3F3] bg-white divide-y divide-[#F1EEF8]">
+            {activeFriends.length === 0 ? (
+              <div className="p-6 text-center space-y-2">
+                <MessageCircleHeart className="mx-auto h-7 w-7 text-[#6C4CF1]" aria-hidden="true" />
+                <p className="text-sm text-[#716D7D]">
+                  Your circle starts here. Say hello to someone in Explore or a hangout room.
+                </p>
+              </div>
+            ) : (
+              activeFriends.map((friend) => (
+                <div key={friend.id} className="flex items-center gap-3 p-4">
+                  <Avatar initials={friend.initials} color={friend.avatarColor} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[15px] font-semibold text-[#201C2B]">
+                      {friend.name}
+                    </p>
+                    <p className="truncate text-sm text-[#716D7D]">
+                      {friend.activityStatus} · {friend.regionLabel}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onMessagePerson(friend)}
+                    className="min-h-[40px] rounded-xl border border-[#E7E3F3] px-3 py-1.5 text-sm font-semibold text-[#6C4CF1] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
+                  >
+                    Message
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <p className="text-sm leading-relaxed text-[#716D7D]">
+            Exact location is never shown. Friends only appear here when they turn on activity status.
+          </p>
+        </section>
+      </div>
+    </div>
+  );
+};

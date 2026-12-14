@@ -1,0 +1,356 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Copy,
+  Hand,
+  Lock,
+  Mic,
+  MicOff,
+  PhoneOff,
+  ShieldAlert,
+  Unlock,
+  UserX,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { ActiveCallSession, CallMode } from '../../hooks/useCallSession';
+import type { CallParticipant } from '../../utils/callLogic';
+import { formatCallDuration } from '../../utils/callLogic';
+import { Avatar } from '../Avatar';
+
+interface GroupCallPanelProps {
+  roomId: string;
+  roomTitle: string;
+  activeCall: ActiveCallSession | null;
+  participants: CallParticipant[];
+  selfId: string | null;
+  paused: boolean;
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  handRaised: boolean;
+  speakerOn: boolean;
+  elapsedSeconds: number;
+  mediaNotice: string | null;
+  localStream: MediaStream | null;
+  remoteStreams: Record<string, MediaStream>;
+  onRequestJoinCall: (mode: CallMode) => void;
+  onLeaveCall: () => void;
+  onToggleAudio: () => void;
+  onToggleVideo: () => void;
+  onToggleHand: () => void;
+  onToggleSpeaker: () => void;
+  onModerate: (action: 'mute-participant' | 'remove-participant' | 'toggle-pause', targetId?: string) => void;
+  onCopyInvite: (link: string) => void;
+  onReportRoom: () => void;
+}
+
+const ParticipantVideoTile: React.FC<{
+  participant: CallParticipant;
+  isSelf: boolean;
+  stream?: MediaStream;
+  speakerOn: boolean;
+  canModerate: boolean;
+  onMuteParticipant: () => void;
+  onRemoveParticipant: () => void;
+}> = ({
+  participant,
+  isSelf,
+  stream,
+  speakerOn,
+  canModerate,
+  onMuteParticipant,
+  onRemoveParticipant,
+}) => {
+  const mediaRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el || !stream) return;
+    el.srcObject = stream;
+    el.muted = isSelf || !speakerOn;
+  }, [stream, isSelf, speakerOn]);
+
+  const showVideo = Boolean(
+    participant.videoEnabled && stream && stream.getVideoTracks().some((t) => t.enabled),
+  );
+
+  return (
+    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-3.5 min-h-[150px]">
+      {stream && (
+        <video
+          ref={mediaRef}
+          autoPlay
+          playsInline
+          muted={isSelf || !speakerOn}
+          className={
+            showVideo
+              ? 'absolute inset-0 h-full w-full object-cover'
+              : 'sr-only'
+          }
+        />
+      )}
+
+      {!showVideo && (
+        <div className="flex flex-1 items-center justify-center py-2">
+          <Avatar initials={participant.initials} color={participant.avatarColor} size="lg" />
+        </div>
+      )}
+
+      <div
+        className={`relative z-10 flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 ${
+          showVideo ? 'bg-[#201C2B]/75 text-white' : 'bg-white text-[#201C2B] border border-[#EFEBF9]'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="truncate text-xs font-semibold">
+            {participant.name}
+            {isSelf ? ' (You)' : ''}
+          </span>
+          {participant.handRaised && (
+            <Hand className="h-3.5 w-3.5 shrink-0 text-[#FFC857]" aria-label="Hand raised" />
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {participant.audioEnabled ? (
+            <Mic className="h-3.5 w-3.5 text-[#2BAE7B]" aria-label="Mic on" />
+          ) : (
+            <MicOff className="h-3.5 w-3.5 text-[#716D7D]" aria-label="Mic muted" />
+          )}
+
+          {canModerate && !isSelf && (
+            <>
+              <button
+                type="button"
+                onClick={onMuteParticipant}
+                aria-label={`Mute ${participant.name}`}
+                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#F3F0FF] text-[#716D7D] hover:text-[#201C2B]"
+              >
+                <MicOff className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onRemoveParticipant}
+                aria-label={`Remove ${participant.name}`}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#FFF0F0] text-[#D93D43]"
+              >
+                <UserX className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
+  roomId,
+  roomTitle,
+  activeCall,
+  participants,
+  selfId,
+  paused,
+  audioEnabled,
+  videoEnabled,
+  handRaised,
+  speakerOn,
+  elapsedSeconds,
+  mediaNotice,
+  localStream,
+  remoteStreams,
+  onRequestJoinCall,
+  onLeaveCall,
+  onToggleAudio,
+  onToggleVideo,
+  onToggleHand,
+  onToggleSpeaker,
+  onModerate,
+  onCopyInvite,
+  onReportRoom,
+}) => {
+  const channelId = `room:${roomId}`;
+  const inThisCall = activeCall?.channelId === channelId;
+  const shareUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?autostart=1&call=${encodeURIComponent(channelId)}`
+      : '';
+
+  if (!inThisCall) {
+    return (
+      <div className="rounded-[18px] border border-[#E4DDF8] bg-[#F3F0FF]/80 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-[#6C4CF1]">
+            Group voice & video call · Optional
+          </p>
+          <p className="mt-0.5 text-sm text-[#524E5E]">
+            Prefer to talk or share video? You’ll join muted so you can settle in safely.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => onRequestJoinCall('voice')}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] bg-[#6C4CF1] px-4 py-2 text-sm font-semibold text-white hover:bg-[#5738DB]"
+          >
+            <Mic className="h-4 w-4" aria-hidden="true" />
+            Join voice call
+          </button>
+          <button
+            type="button"
+            onClick={() => onRequestJoinCall('video')}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#FAF9FE]"
+          >
+            <Video className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+            Join video call
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <section
+      aria-label={`Live group call in ${roomTitle}`}
+      className="rounded-[20px] border border-[#D8CEF6] bg-white p-5 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold text-[#2BAE7B] tabular-nums">
+            Live group call · {participants.length} connected · {formatCallDuration(elapsedSeconds)}
+            {paused ? ' · Entry paused' : ''}
+          </p>
+          <h2 className="font-display text-lg font-semibold text-[#201C2B]">
+            {roomTitle} Call Stage
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onCopyInvite(shareUrl)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+          >
+            <Copy className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+            Copy invite link
+          </button>
+          <button
+            type="button"
+            onClick={() => onModerate('toggle-pause')}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+          >
+            {paused ? (
+              <>
+                <Unlock className="h-3.5 w-3.5 text-[#2BAE7B]" aria-hidden="true" />
+                Resume entry
+              </>
+            ) : (
+              <>
+                <Lock className="h-3.5 w-3.5 text-[#E99A36]" aria-hidden="true" />
+                Pause entry
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onReportRoom}
+            aria-label="Report room call"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#D93D43] hover:bg-[#FFF0F0]"
+          >
+            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {mediaNotice && (
+        <p className="rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2 text-sm text-[#82520B]">
+          {mediaNotice}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+        {participants.map((p) => {
+          const isSelf = p.id === selfId || p.id === 'self-local';
+          return (
+            <ParticipantVideoTile
+              key={p.id}
+              participant={p}
+              isSelf={isSelf}
+              stream={isSelf ? localStream ?? undefined : remoteStreams[p.id]}
+              speakerOn={speakerOn}
+              canModerate
+              onMuteParticipant={() => onModerate('mute-participant', p.id)}
+              onRemoveParticipant={() => onModerate('remove-participant', p.id)}
+            />
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F1EEF8] pt-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleAudio}
+            aria-pressed={audioEnabled}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
+              audioEnabled
+                ? 'bg-[#22C7B8] border-[#22C7B8] text-[#112A27]'
+                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+            }`}
+          >
+            {audioEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            {audioEnabled ? 'Mic on' : 'Mic muted'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVideo}
+            aria-pressed={videoEnabled}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
+              videoEnabled
+                ? 'bg-[#6C4CF1] border-[#6C4CF1] text-white'
+                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+            }`}
+          >
+            {videoEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+            {videoEnabled ? 'Camera on' : 'Camera off'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleHand}
+            aria-pressed={handRaised}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
+              handRaised
+                ? 'bg-[#FFC857] border-[#FFC857] text-[#201C2B]'
+                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+            }`}
+          >
+            <Hand className="h-4 w-4" aria-hidden="true" />
+            {handRaised ? 'Hand raised' : 'Raise hand'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSpeaker}
+            aria-pressed={speakerOn}
+            aria-label={speakerOn ? 'Mute room audio' : 'Unmute room audio'}
+            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]"
+          >
+            {speakerOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onLeaveCall}
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] bg-[#D93D43] px-4 text-sm font-semibold text-white hover:bg-[#BF3036]"
+        >
+          <PhoneOff className="h-4 w-4" aria-hidden="true" />
+          Leave call
+        </button>
+      </div>
+    </section>
+  );
+};

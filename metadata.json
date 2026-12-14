@@ -1,0 +1,6 @@
+{
+  "name": "MastiLoop",
+  "description": "Meet. Play. Laugh. Connect. A friendly global social entertainment app with quick multiplayer games, shared-interest discovery, safe hangout rooms, and daily challenges.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

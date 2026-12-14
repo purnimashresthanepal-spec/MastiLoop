@@ -1,0 +1,446 @@
+import express from 'express';
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function readCliArg(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === flag && args[i + 1]) return args[i + 1];
+    if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+  }
+  return undefined;
+}
+
+const cliPort = Number(readCliArg('--port'));
+const PORT =
+  Number.isFinite(cliPort) && cliPort > 0
+    ? cliPort
+    : Number(process.env.PORT || 3000);
+const HOST = readCliArg('--host') || process.env.HOST || '0.0.0.0';
+const IS_PROD = process.env.NODE_ENV === 'production';
+const CHANNEL_ID_PATTERN = /^[a-zA-Z0-9:_-]{2,64}$/;
+const MAX_PARTICIPANTS_PER_CHANNEL = 16;
+
+interface CallParticipantRecord {
+  id: string;
+  name: string;
+  initials: string;
+  avatarColor: string;
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  handRaised: boolean;
+  isHost: boolean;
+}
+
+interface ClientSocketMeta {
+  clientId: string;
+  channelId: string | null;
+}
+
+function sanitizeText(value: unknown, fallback: string, maxLength: number): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLength);
+}
+
+function isValidChannelId(value: unknown): value is string {
+  return typeof value === 'string' && CHANNEL_ID_PATTERN.test(value);
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '64kb' }));
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  // Server-authoritative call channels & paused room locks
+  const channels = new Map<string, Map<string, CallParticipantRecord>>();
+  const pausedChannels = new Set<string>();
+  const sockets = new Map<string, WebSocket>();
+  const socketMeta = new WeakMap<WebSocket, ClientSocketMeta>();
+
+  function sendJson(ws: WebSocket, payload: unknown) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function broadcastToChannel(channelId: string, payload: unknown, excludeId?: string) {
+    const members = channels.get(channelId);
+    if (!members) return;
+    for (const memberId of members.keys()) {
+      if (excludeId && memberId === excludeId) continue;
+      const peerWs = sockets.get(memberId);
+      if (peerWs) {
+        sendJson(peerWs, payload);
+      }
+    }
+  }
+
+  function removeClientFromCurrentChannel(ws: WebSocket) {
+    const meta = socketMeta.get(ws);
+    if (!meta || !meta.channelId) return;
+    const channelId = meta.channelId;
+    const members = channels.get(channelId);
+    if (members && members.has(meta.clientId)) {
+      members.delete(meta.clientId);
+      broadcastToChannel(channelId, {
+        type: 'call:left',
+        channelId,
+        participantId: meta.clientId,
+      });
+      if (members.size === 0) {
+        channels.delete(channelId);
+        pausedChannels.delete(channelId);
+      }
+    }
+    meta.channelId = null;
+  }
+
+  wss.on('connection', (ws: WebSocket) => {
+    const clientId = `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    sockets.set(clientId, ws);
+    socketMeta.set(ws, { clientId, channelId: null });
+
+    sendJson(ws, { type: 'session:ready', clientId });
+
+    ws.on('message', (rawData) => {
+      let msg: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(rawData.toString());
+        if (!parsed || typeof parsed !== 'object') return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        sendJson(ws, { type: 'call:error', message: 'Invalid signaling message.' });
+        return;
+      }
+
+      const meta = socketMeta.get(ws);
+      if (!meta) return;
+      const type = msg.type;
+
+      if (type === 'call:join') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) {
+          sendJson(ws, { type: 'call:error', message: 'Invalid call channel.' });
+          return;
+        }
+
+        const pInput = (msg.participant ?? {}) as Record<string, unknown>;
+        const isHost = Boolean(pInput.isHost);
+
+        if (pausedChannels.has(channelId) && !isHost) {
+          sendJson(ws, {
+            type: 'call:error',
+            message: 'New entries to this room call are currently paused by the host.',
+          });
+          return;
+        }
+
+        if (meta.channelId && meta.channelId !== channelId) {
+          removeClientFromCurrentChannel(ws);
+        }
+
+        let members = channels.get(channelId);
+        if (!members) {
+          members = new Map();
+          channels.set(channelId, members);
+        }
+
+        if (!members.has(meta.clientId) && members.size >= MAX_PARTICIPANTS_PER_CHANNEL) {
+          sendJson(ws, {
+            type: 'call:error',
+            message: 'This call room is currently full.',
+          });
+          return;
+        }
+
+        const record: CallParticipantRecord = {
+          id: meta.clientId,
+          name: sanitizeText(pInput.name, 'Guest', 32),
+          initials: sanitizeText(pInput.initials, 'GU', 2).toUpperCase(),
+          avatarColor: sanitizeText(pInput.avatarColor, '#6C4CF1', 16),
+          audioEnabled: Boolean(pInput.audioEnabled),
+          videoEnabled: Boolean(pInput.videoEnabled),
+          handRaised: Boolean(pInput.handRaised),
+          isHost,
+        };
+
+        members.set(meta.clientId, record);
+        meta.channelId = channelId;
+
+        sendJson(ws, {
+          type: 'call:state',
+          channelId,
+          selfId: meta.clientId,
+          paused: pausedChannels.has(channelId),
+          participants: Array.from(members.values()),
+        });
+
+        broadcastToChannel(
+          channelId,
+          {
+            type: 'call:joined',
+            channelId,
+            participant: record,
+          },
+          meta.clientId,
+        );
+        return;
+      }
+
+      if (type === 'call:leave') {
+        removeClientFromCurrentChannel(ws);
+        return;
+      }
+
+      if (type === 'call:media') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId) || meta.channelId !== channelId) return;
+        const members = channels.get(channelId);
+        const existing = members?.get(meta.clientId);
+        if (!existing) return;
+
+        existing.audioEnabled = Boolean(msg.audioEnabled);
+        existing.videoEnabled = Boolean(msg.videoEnabled);
+        existing.handRaised = Boolean(msg.handRaised);
+
+        broadcastToChannel(channelId, {
+          type: 'call:media',
+          channelId,
+          participantId: meta.clientId,
+          audioEnabled: existing.audioEnabled,
+          videoEnabled: existing.videoEnabled,
+          handRaised: existing.handRaised,
+        });
+        return;
+      }
+
+      if (type === 'call:signal') {
+        const channelId = msg.channelId;
+        const targetId = msg.targetId;
+        if (!isValidChannelId(channelId) || meta.channelId !== channelId) return;
+        if (typeof targetId !== 'string') return;
+
+        const members = channels.get(channelId);
+        if (!members || !members.has(targetId)) return;
+
+        const targetWs = sockets.get(targetId);
+        if (targetWs) {
+          sendJson(targetWs, {
+            type: 'call:signal',
+            channelId,
+            fromId: meta.clientId,
+            signal: msg.signal,
+          });
+        }
+        return;
+      }
+
+      if (type === 'call:ring') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) return;
+        const mode = msg.mode === 'video' ? 'video' : 'voice';
+        const callerName = sanitizeText(msg.callerName, 'Friend', 32);
+        const callerInitials = sanitizeText(msg.callerInitials, 'FR', 2).toUpperCase();
+        const callerColor = sanitizeText(msg.callerColor, '#6C4CF1', 16);
+
+        for (const [peerId, peerWs] of sockets.entries()) {
+          if (peerId === meta.clientId) continue;
+          sendJson(peerWs, {
+            type: 'call:incoming',
+            channelId,
+            mode,
+            callerName,
+            callerInitials,
+            callerColor,
+          });
+        }
+        return;
+      }
+
+      if (type === 'call:decline') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) return;
+        const byName = sanitizeText(msg.byName, 'Friend', 32);
+        broadcastToChannel(
+          channelId,
+          {
+            type: 'call:declined',
+            channelId,
+            byName,
+          },
+          meta.clientId,
+        );
+        return;
+      }
+
+      if (type === 'call:moderate') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId) || meta.channelId !== channelId) return;
+        const members = channels.get(channelId);
+        const actor = members?.get(meta.clientId);
+        if (!members || !actor) return;
+
+        const action = msg.action;
+        const targetId = typeof msg.targetId === 'string' ? msg.targetId : undefined;
+
+        if (action === 'toggle-pause') {
+          if (pausedChannels.has(channelId)) {
+            pausedChannels.delete(channelId);
+          } else {
+            pausedChannels.add(channelId);
+          }
+          broadcastToChannel(channelId, {
+            type: 'call:moderated',
+            channelId,
+            action: 'toggle-pause',
+            paused: pausedChannels.has(channelId),
+          });
+        } else if (action === 'mute-participant' && targetId) {
+          const target = members.get(targetId);
+          if (target) {
+            target.audioEnabled = false;
+            target.handRaised = false;
+            broadcastToChannel(channelId, {
+              type: 'call:media',
+              channelId,
+              participantId: targetId,
+              audioEnabled: false,
+              videoEnabled: target.videoEnabled,
+              handRaised: false,
+            });
+            const targetWs = sockets.get(targetId);
+            if (targetWs) {
+              sendJson(targetWs, {
+                type: 'call:moderated',
+                channelId,
+                action: 'mute-participant',
+                targetId,
+              });
+            }
+          }
+        } else if (action === 'remove-participant' && targetId && targetId !== meta.clientId) {
+          const targetWs = sockets.get(targetId);
+          members.delete(targetId);
+          broadcastToChannel(channelId, {
+            type: 'call:left',
+            channelId,
+            participantId: targetId,
+          });
+          if (targetWs) {
+            const targetMeta = socketMeta.get(targetWs);
+            if (targetMeta) targetMeta.channelId = null;
+            sendJson(targetWs, {
+              type: 'call:moderated',
+              channelId,
+              action: 'remove-participant',
+              targetId,
+            });
+          }
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      removeClientFromCurrentChannel(ws);
+      sockets.delete(clientId);
+    });
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, activeChannels: channels.size });
+  });
+
+  app.get('/api/calls/channels/:channelId', (req, res) => {
+    const { channelId } = req.params;
+    if (!isValidChannelId(channelId)) {
+      res.status(400).json({ error: 'Invalid channel ID' });
+      return;
+    }
+    const members = channels.get(channelId);
+    res.json({
+      channelId,
+      paused: pausedChannels.has(channelId),
+      participants: members ? Array.from(members.values()) : [],
+    });
+  });
+
+  let viteServer: { close: () => Promise<void> } | null = null;
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ...(disableHmr ? { hmr: false, ws: false } : {}),
+      },
+      appType: 'spa',
+    });
+    viteServer = vite;
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+    wss.close();
+    if (viteServer) {
+      try {
+        await viteServer.close();
+      } catch {
+        // Ignore Vite close errors during shutdown
+      }
+    }
+    server.closeAllConnections?.();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 300).unref();
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
+  process.on('SIGINT', () => {
+    void shutdown();
+  });
+
+  server.listen(PORT, HOST, () => {
+    console.log(`MastiLoop server running on http://${HOST}:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start MastiLoop server:', err);
+  process.exit(1);
+});

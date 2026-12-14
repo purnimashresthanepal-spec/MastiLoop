@@ -1,0 +1,975 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Compass,
+  Gamepad2,
+  Home,
+  MessageCircle,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { INITIAL_APP_STATE, INITIAL_TWO_TRUTHS } from './data/seedData';
+import type {
+  AppState,
+  Conversation,
+  GameId,
+  Person,
+  Room,
+  TabId,
+  ToastNotice,
+  TwoTruthsItem,
+  UserProfile,
+} from './types';
+import { useCallSession, type CallMode } from './hooks/useCallSession';
+import { canStartDirectCall } from './utils/callLogic';
+import { OrbitLogo } from './components/OrbitLogo';
+import { Avatar } from './components/Avatar';
+import { OnboardingView } from './components/OnboardingView';
+import { HomeView } from './components/HomeView';
+import { ExploreView } from './components/ExploreView';
+import { PlayView } from './components/PlayView';
+import { RoomsView } from './components/RoomsView';
+import { InboxView } from './components/InboxView';
+import { ProfileSafetyDrawer } from './components/ProfileSafetyDrawer';
+import { SafetyReportModal } from './components/SafetyReportModal';
+import { ToastStack } from './components/ToastStack';
+import { CallPermissionModal } from './components/calls/CallPermissionModal';
+import { CallStageModal } from './components/calls/CallStageModal';
+import { IncomingCallBanner } from './components/calls/IncomingCallBanner';
+
+const STORAGE_KEY = 'mastiloop_state_v1';
+
+const NAV_ITEMS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }[] = [
+  { id: 'home', label: 'Home', Icon: Home },
+  { id: 'explore', label: 'Explore', Icon: Compass },
+  { id: 'play', label: 'Play', Icon: Gamepad2 },
+  { id: 'rooms', label: 'Rooms', Icon: Users },
+  { id: 'inbox', label: 'Inbox', Icon: MessageCircle },
+];
+
+function loadInitialState(): AppState {
+  const autostart =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('autostart') === '1';
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppState>;
+      if (parsed && parsed.profile && Array.isArray(parsed.people)) {
+        const merged: AppState = {
+          ...INITIAL_APP_STATE,
+          ...parsed,
+          communities: parsed.communities ?? INITIAL_APP_STATE.communities,
+          joinedCommunityIds:
+            parsed.joinedCommunityIds ?? INITIAL_APP_STATE.joinedCommunityIds,
+          dailyPollVoteId: parsed.dailyPollVoteId ?? null,
+          dailyPromptReplies:
+            parsed.dailyPromptReplies ?? INITIAL_APP_STATE.dailyPromptReplies,
+        };
+        return autostart ? { ...merged, onboardingComplete: true } : merged;
+      }
+    }
+  } catch {
+    // Ignore storage read errors and fall back to seed state.
+  }
+
+  return autostart
+    ? { ...INITIAL_APP_STATE, onboardingComplete: true }
+    : INITIAL_APP_STATE;
+}
+
+export default function App() {
+  const [state, setState] = useState<AppState>(loadInitialState);
+  const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [activeGame, setActiveGame] = useState<GameId | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [previewRoom, setPreviewRoom] = useState<Room | null>(null);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [reportTarget, setReportTarget] = useState<{
+    type: 'person' | 'room' | 'message';
+    id?: string;
+    name: string;
+  } | null>(null);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [pendingPermission, setPendingPermission] = useState<{
+    channelId: string;
+    title: string;
+    mode: CallMode;
+    kind: 'direct' | 'group';
+    personId?: string;
+    isHost?: boolean;
+    startMuted?: boolean;
+    ringPeer?: boolean;
+  } | null>(null);
+  const handledCallParamRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota errors in restricted browsing modes.
+    }
+  }, [state]);
+
+  const showToast = useCallback((message: string, tone: ToastNotice['tone'] = 'success') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  const callSession = useCallSession(state.profile, showToast);
+
+  useEffect(() => {
+    if (!state.onboardingComplete || handledCallParamRef.current || typeof window === 'undefined') {
+      return;
+    }
+    const callParam = new URLSearchParams(window.location.search).get('call');
+    if (!callParam) return;
+    handledCallParamRef.current = true;
+
+    if (callParam.startsWith('room:')) {
+      const roomId = callParam.slice(5);
+      const room = state.rooms.find((r) => r.id === roomId);
+      if (room) {
+        setActiveTab('rooms');
+        setActiveRoomId(room.id);
+        setPendingPermission({
+          channelId: callParam,
+          title: room.title,
+          mode: 'voice',
+          kind: 'group',
+          isHost: room.hostName === state.profile.displayName,
+          startMuted: true,
+        });
+      }
+    } else if (callParam.startsWith('dm:')) {
+      const convId = callParam.slice(3);
+      const conv = state.conversations.find((c) => c.id === convId);
+      if (conv) {
+        const eligibility = canStartDirectCall(
+          conv,
+          state.profile.privacy.callsAllowedFrom,
+          state.blockedPersonIds.includes(conv.personId),
+        );
+        setActiveTab('inbox');
+        setActiveConversationId(conv.id);
+        if (eligibility.allowed) {
+          setPendingPermission({
+            channelId: callParam,
+            title: conv.personName,
+            mode: 'voice',
+            kind: 'direct',
+            personId: conv.personId,
+            ringPeer: false,
+          });
+        } else if (eligibility.reason) {
+          showToast(eligibility.reason, 'warning');
+        }
+      }
+    }
+  }, [
+    showToast,
+    state.blockedPersonIds,
+    state.conversations,
+    state.onboardingComplete,
+    state.profile.privacy.callsAllowedFrom,
+    state.profile.displayName,
+    state.rooms,
+  ]);
+
+  const unreadTotal = state.conversations
+    .filter((c) => !state.blockedPersonIds.includes(c.personId))
+    .reduce((sum, c) => sum + c.unreadCount, 0);
+
+  const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
+    setState((prev) => ({
+      ...prev,
+      onboardingComplete: true,
+      profile,
+    }));
+    setActiveTab(initialTab ?? 'home');
+    setActiveGame(null);
+    showToast(`Welcome to MastiLoop, ${profile.displayName}!`);
+  };
+
+  const handleVoteDailyPoll = (optionId: string) => {
+    setState((prev) => ({ ...prev, dailyPollVoteId: optionId }));
+    showToast('Vote shared with today’s table!');
+  };
+
+  const handleSubmitDailyReply = (text: string) => {
+    setState((prev) => ({
+      ...prev,
+      dailyPromptReplies: [
+        {
+          id: `dr-${Date.now()}`,
+          authorName: prev.profile.displayName,
+          authorInitials: prev.profile.avatarInitials,
+          avatarColor: prev.profile.avatarColor,
+          regionLabel: prev.profile.country,
+          text,
+          timestamp: 'Just now',
+        },
+        ...prev.dailyPromptReplies,
+      ],
+    }));
+    showToast('Your note is live in the circle!');
+  };
+
+  const handleToggleJoinCommunity = (communityId: string) => {
+    const alreadyJoined = state.joinedCommunityIds.includes(communityId);
+    setState((prev) => ({
+      ...prev,
+      joinedCommunityIds: alreadyJoined
+        ? prev.joinedCommunityIds.filter((id) => id !== communityId)
+        : [...prev.joinedCommunityIds, communityId],
+    }));
+    showToast(alreadyJoined ? 'Left community circle.' : 'Joined community circle!');
+  };
+
+  const handleOpenCommunityRoom = (roomId: string) => {
+    const room = state.rooms.find((r) => r.id === roomId) ?? null;
+    setActiveTab('rooms');
+    setPreviewRoom(room);
+  };
+
+  const handleNavigate = (tab: TabId) => {
+    setActiveTab(tab);
+    if (tab !== 'play') setActiveGame(null);
+    if (tab !== 'rooms') {
+      setActiveRoomId(null);
+      if (callSession.activeCall?.kind === 'group') {
+        callSession.endCall(true);
+      }
+    }
+  };
+
+  const handleStartGame = (gameId: GameId) => {
+    setActiveTab('play');
+    setActiveGame(gameId);
+  };
+
+  const handleSendFriendRequest = (personId: string) => {
+    setState((prev) => ({
+      ...prev,
+      people: prev.people.map((p) =>
+        p.id === personId ? { ...p, friendRequestSent: true } : p,
+      ),
+    }));
+    showToast('Request sent. You’ll see an update if they accept.');
+  };
+
+  const handleInviteToGame = (person: Person, gameId: GameId) => {
+    handleStartGame(gameId);
+    showToast(`Invited ${person.name} to play together!`, 'info');
+  };
+
+  const handleMessagePerson = (person: Person) => {
+    const existing = state.conversations.find((c) => c.personId === person.id);
+    if (existing) {
+      setActiveConversationId(existing.id);
+    } else {
+      const nextId = `c-${person.id}`;
+      setState((prev) => ({
+        ...prev,
+        conversations: [
+          {
+            id: nextId,
+            personId: person.id,
+            personName: person.name,
+            personInitials: person.initials,
+            avatarColor: person.avatarColor,
+            regionLabel: person.regionLabel,
+            language: person.language.split('·')[0].trim(),
+            isRequest: false,
+            unreadCount: 0,
+            lastActivityMinutes: 0,
+            messages: [],
+          },
+          ...prev.conversations,
+        ],
+      }));
+      setActiveConversationId(nextId);
+    }
+    setActiveTab('inbox');
+  };
+
+  const handleBlockPerson = (personId: string, personName: string) => {
+    if (callSession.activeCall?.kind === 'direct') {
+      const activeConv = state.conversations.find(
+        (c) => `dm:${c.id}` === callSession.activeCall?.channelId,
+      );
+      if (activeConv?.personId === personId) {
+        callSession.endCall(true);
+      }
+    }
+    setState((prev) => ({
+      ...prev,
+      blockedPersonIds: prev.blockedPersonIds.includes(personId)
+        ? prev.blockedPersonIds
+        : [...prev.blockedPersonIds, personId],
+    }));
+    setActiveConversationId(null);
+    showToast(`${personName} has been blocked.`, 'warning');
+  };
+
+  const handleUnblockPerson = (personId: string) => {
+    setState((prev) => ({
+      ...prev,
+      blockedPersonIds: prev.blockedPersonIds.filter((id) => id !== personId),
+    }));
+    showToast('User unblocked.', 'info');
+  };
+
+  const handleSubmitReport = (reason: string, details: string) => {
+    if (!reportTarget) return;
+    setState((prev) => ({
+      ...prev,
+      reports: [
+        {
+          id: `rep-${Date.now()}`,
+          targetType: reportTarget.type,
+          targetName: reportTarget.name,
+          reason,
+          details,
+          createdAt: 'Just now',
+        },
+        ...prev.reports,
+      ],
+    }));
+    showToast('Thanks for telling us. We’ll review this report.');
+  };
+
+  const handleQuizComplete = (badgeTitle: string, correctCount: number, total: number) => {
+    setState((prev) => {
+      const nextBadges = prev.profile.badges.includes(badgeTitle)
+        ? prev.profile.badges
+        : [...prev.profile.badges, badgeTitle];
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          dailyChallengeCompleted: true,
+          gamesPlayed: prev.profile.gamesPlayed + 1,
+          badges: nextBadges,
+        },
+      };
+    });
+    showToast(`Finished ${correctCount}/${total}! Earned ${badgeTitle}.`);
+  };
+
+  const handleDrawShared = (word: string) => {
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        gamesPlayed: prev.profile.gamesPlayed + 1,
+      },
+    }));
+    showToast(`Shared your “${word}” sketch with your circle!`);
+  };
+
+  const handleAddTwoTruths = (item: TwoTruthsItem) => {
+    setState((prev) => ({
+      ...prev,
+      customTwoTruths: [item, ...prev.customTwoTruths],
+    }));
+    showToast('Posted your Two Truths and a Lie!');
+  };
+
+  const handleJoinRoom = (roomId: string) => {
+    setState((prev) => ({
+      ...prev,
+      joinedRoomIds: prev.joinedRoomIds.includes(roomId)
+        ? prev.joinedRoomIds
+        : [...prev.joinedRoomIds, roomId],
+    }));
+    setActiveTab('rooms');
+    setActiveRoomId(roomId);
+    showToast('Joined muted. Raise your hand whenever you’re ready.', 'info');
+  };
+
+  const handleSendRoomMessage = (roomId: string, text: string) => {
+    setState((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((room) =>
+        room.id === roomId
+          ? {
+              ...room,
+              messages: [
+                ...room.messages,
+                {
+                  id: `rm-${Date.now()}`,
+                  senderName: prev.profile.displayName,
+                  senderInitials: prev.profile.avatarInitials,
+                  avatarColor: prev.profile.avatarColor,
+                  text,
+                  timestamp: 'Just now',
+                  isSelf: true,
+                },
+              ],
+            }
+          : room,
+      ),
+    }));
+  };
+
+  const handleSelectConversation = (id: string | null) => {
+    setActiveConversationId(id);
+    if (id) {
+      setState((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) =>
+          c.id === id ? { ...c, unreadCount: 0 } : c,
+        ),
+      }));
+    }
+  };
+
+  const handleSendChatMessage = (conversationId: string, text: string, isVoiceNote = false) => {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              lastActivityMinutes: 0,
+              messages: [
+                ...c.messages,
+                {
+                  id: `m-${Date.now()}`,
+                  sender: 'self',
+                  text,
+                  isVoiceNote,
+                  voiceDuration: isVoiceNote ? '0:07' : undefined,
+                  timestamp: 'Now',
+                },
+              ],
+            }
+          : c,
+      ),
+    }));
+    showToast('Sent!');
+  };
+
+  const handleReactMessage = (conversationId: string, messageId: string, emoji: string) => {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId ? { ...m, reaction: emoji } : m,
+              ),
+            }
+          : c,
+      ),
+    }));
+  };
+
+  const handleAcceptRequest = (conversationId: string) => {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId ? { ...c, isRequest: false, unreadCount: 0 } : c,
+      ),
+    }));
+    showToast('Request accepted. Say hello whenever you’re ready.');
+  };
+
+  const handleIgnoreRequest = (conversationId: string) => {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.filter((c) => c.id !== conversationId),
+    }));
+    setActiveConversationId(null);
+    showToast('Message request ignored.', 'info');
+  };
+
+  const handleUpdateProfile = (next: UserProfile) => {
+    setState((prev) => ({ ...prev, profile: next }));
+    showToast('Profile and preferences saved.');
+  };
+
+  const handleResetApp = () => {
+    callSession.endCall(true);
+    setPendingPermission(null);
+    window.localStorage.removeItem(STORAGE_KEY);
+    setState(INITIAL_APP_STATE);
+    setProfileOpen(false);
+    setActiveTab('home');
+    setActiveGame(null);
+    setActiveRoomId(null);
+    setActiveConversationId(null);
+    showToast('Local data cleared.', 'info');
+  };
+
+  const handleRequestDirectCall = (conversation: Conversation, mode: CallMode) => {
+    const eligibility = canStartDirectCall(
+      conversation,
+      state.profile.privacy.callsAllowedFrom,
+      state.blockedPersonIds.includes(conversation.personId),
+    );
+    if (!eligibility.allowed) {
+      showToast(eligibility.reason || 'Calls are currently unavailable.', 'warning');
+      return;
+    }
+    setPendingPermission({
+      channelId: `dm:${conversation.id}`,
+      title: conversation.personName,
+      mode,
+      kind: 'direct',
+      personId: conversation.personId,
+      ringPeer: true,
+    });
+  };
+
+  const handleRequestGroupCall = (room: Room, mode: CallMode) => {
+    setPendingPermission({
+      channelId: `room:${room.id}`,
+      title: room.title,
+      mode,
+      kind: 'group',
+      isHost: room.hostName === state.profile.displayName,
+      startMuted: true,
+    });
+  };
+
+  const handleConfirmPermission = () => {
+    if (!pendingPermission) return;
+    const request = pendingPermission;
+    setPendingPermission(null);
+    void callSession.startCall(request);
+  };
+
+  const handleCopyInvite = (link: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(link)
+        .then(() => showToast('Call invite link copied!'))
+        .catch(() => showToast('Invite link is ready in your browser bar.', 'info'));
+    } else {
+      showToast('Invite link is ready in your browser bar.', 'info');
+    }
+  };
+
+  const handleAcceptIncomingCall = () => {
+    const incoming = callSession.incomingCall;
+    if (!incoming) return;
+    if (state.profile.privacy.callsAllowedFrom === 'nobody') {
+      callSession.declineIncomingCall();
+      showToast('Calls are disabled in your Privacy settings.', 'warning');
+      return;
+    }
+    callSession.clearIncomingCall();
+    const isGroup = incoming.channelId.startsWith('room:');
+    setPendingPermission({
+      channelId: incoming.channelId,
+      title: incoming.callerName,
+      mode: incoming.mode,
+      kind: isGroup ? 'group' : 'direct',
+      startMuted: isGroup,
+      ringPeer: false,
+    });
+  };
+
+  const activeDirectConversation =
+    callSession.activeCall?.kind === 'direct'
+      ? state.conversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
+      : null;
+
+  if (!state.onboardingComplete) {
+    return (
+      <>
+        <OnboardingView
+          initialProfile={state.profile}
+          onComplete={handleOnboardingComplete}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8F7FC] text-[#201C2B] flex">
+      {/* Desktop sidebar rail */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:border-r lg:border-[#E7E3F3] lg:bg-white lg:px-4 lg:py-5">
+        <div className="px-2 pb-6">
+          <OrbitLogo />
+        </div>
+
+        <nav className="flex-1 space-y-1.5" aria-label="Main navigation">
+          {NAV_ITEMS.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleNavigate(id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-h-[46px] w-full items-center justify-between rounded-[14px] px-3.5 text-[15px] font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#F3F0FF] text-[#6C4CF1]'
+                    : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  {label}
+                </span>
+                {id === 'inbox' && unreadTotal > 0 && (
+                  <span
+                    aria-label={`${unreadTotal} unread messages`}
+                    className="relative unread-badge-pulse inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1.5 text-xs font-semibold text-white tabular-nums"
+                  >
+                    {unreadTotal}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-[#EFEBF9] pt-4 space-y-2">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="flex min-h-[52px] w-full items-center gap-3 rounded-[14px] px-2.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
+          >
+            <Avatar
+              initials={state.profile.avatarInitials}
+              color={state.profile.avatarColor}
+              size="sm"
+              alt={state.profile.displayName}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-[#201C2B]">
+                {state.profile.displayName}
+              </span>
+              <span className="inline-flex items-center gap-1 text-xs text-[#716D7D]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#2BAE7B]" aria-hidden="true" />
+                Profile & Safety
+              </span>
+            </span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main content area */}
+      <div className="flex min-h-screen flex-1 flex-col lg:pl-64">
+        {/* Compact mobile top bar */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#E7E3F3] bg-white/95 px-4 backdrop-blur-sm lg:hidden">
+          <OrbitLogo />
+          <div className="flex items-center gap-1.5">
+            {unreadTotal > 0 && (
+              <button
+                type="button"
+                onClick={() => handleNavigate('inbox')}
+                aria-label={`Open inbox (${unreadTotal} unread)`}
+                className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+              >
+                <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                <span className="unread-badge-pulse absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {unreadTotal}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Open profile and safety settings"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl"
+            >
+              <Avatar
+                initials={state.profile.avatarInitials}
+                color={state.profile.avatarColor}
+                size="sm"
+                alt={state.profile.displayName}
+              />
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:px-10 lg:py-8 lg:pb-10">
+          {activeTab === 'home' && (
+            <HomeView
+              profile={state.profile}
+              people={state.people}
+              communities={state.communities}
+              joinedCommunityIds={state.joinedCommunityIds}
+              rooms={state.rooms}
+              blockedIds={state.blockedPersonIds}
+              dailyPollVoteId={state.dailyPollVoteId}
+              dailyPromptReplies={state.dailyPromptReplies}
+              onNavigate={handleNavigate}
+              onStartGame={handleStartGame}
+              onVoteDailyPoll={handleVoteDailyPoll}
+              onSubmitDailyReply={handleSubmitDailyReply}
+              onToggleJoinCommunity={handleToggleJoinCommunity}
+              onOpenRoomPreview={(room) => setPreviewRoom(room)}
+              onMessagePerson={handleMessagePerson}
+              onOpenProfile={() => setProfileOpen(true)}
+            />
+          )}
+
+          {activeTab === 'explore' && (
+            <ExploreView
+              people={state.people}
+              communities={state.communities}
+              joinedCommunityIds={state.joinedCommunityIds}
+              blockedIds={state.blockedPersonIds}
+              onSendFriendRequest={handleSendFriendRequest}
+              onInviteToGame={handleInviteToGame}
+              onMessagePerson={handleMessagePerson}
+              onToggleJoinCommunity={handleToggleJoinCommunity}
+              onOpenCommunityRoom={handleOpenCommunityRoom}
+              onBlockPerson={(person) => handleBlockPerson(person.id, person.name)}
+              onReportPerson={(person) =>
+                setReportTarget({ type: 'person', id: person.id, name: person.name })
+              }
+            />
+          )}
+
+          {activeTab === 'play' && (
+            <PlayView
+              activeGame={activeGame}
+              profile={state.profile}
+              twoTruthsItems={[...state.customTwoTruths, ...INITIAL_TWO_TRUTHS]}
+              onSelectGame={setActiveGame}
+              onQuizComplete={handleQuizComplete}
+              onDrawShared={handleDrawShared}
+              onAddTwoTruths={handleAddTwoTruths}
+              onTwoTruthsGuess={() => {
+                setState((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    gamesPlayed: prev.profile.gamesPlayed + 1,
+                  },
+                }));
+              }}
+              onFindPlayers={() => handleNavigate('explore')}
+            />
+          )}
+
+          {activeTab === 'rooms' && (
+            <RoomsView
+              rooms={state.rooms}
+              profile={state.profile}
+              activeRoomId={activeRoomId}
+              previewRoom={previewRoom}
+              activeCall={callSession.activeCall}
+              callParticipants={callSession.participants}
+              selfId={callSession.selfId}
+              callPaused={callSession.paused}
+              audioEnabled={callSession.audioEnabled}
+              videoEnabled={callSession.videoEnabled}
+              handRaised={callSession.handRaised}
+              speakerOn={callSession.speakerOn}
+              elapsedSeconds={callSession.elapsedSeconds}
+              mediaNotice={callSession.mediaNotice}
+              localStream={callSession.localStream}
+              remoteStreams={callSession.remoteStreams}
+              onSetPreviewRoom={setPreviewRoom}
+              onJoinRoom={handleJoinRoom}
+              onLeaveRoom={() => setActiveRoomId(null)}
+              onSendRoomMessage={handleSendRoomMessage}
+              onReportRoom={(room) =>
+                setReportTarget({ type: 'room', id: room.id, name: room.title })
+              }
+              onRequestGroupCall={handleRequestGroupCall}
+              onLeaveGroupCall={() => callSession.endCall()}
+              onToggleAudio={() => void callSession.toggleAudio()}
+              onToggleVideo={() => void callSession.toggleVideo()}
+              onToggleHand={callSession.toggleHandRaised}
+              onToggleSpeaker={callSession.toggleSpeaker}
+              onModerateCall={callSession.moderateParticipant}
+              onCopyInvite={handleCopyInvite}
+            />
+          )}
+
+          {activeTab === 'inbox' && (
+            <InboxView
+              conversations={state.conversations}
+              people={state.people}
+              profile={state.profile}
+              activeConversationId={activeConversationId}
+              blockedIds={state.blockedPersonIds}
+              callsAllowedFrom={state.profile.privacy.callsAllowedFrom}
+              onSelectConversation={handleSelectConversation}
+              onStartConversationWithPerson={handleMessagePerson}
+              onSendMessage={handleSendChatMessage}
+              onReactMessage={handleReactMessage}
+              onAcceptRequest={handleAcceptRequest}
+              onIgnoreRequest={handleIgnoreRequest}
+              onRequestDirectCall={handleRequestDirectCall}
+              onBlockPersonById={handleBlockPerson}
+              onReportPersonById={(id, name) =>
+                setReportTarget({ type: 'person', id, name })
+              }
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Fixed 5-tab mobile bottom navigation */}
+      <nav
+        aria-label="Bottom navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm lg:hidden"
+      >
+        <div className="grid h-16 grid-cols-5 items-center px-1">
+          {NAV_ITEMS.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleNavigate(id)}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                  active ? 'text-[#6C4CF1]' : 'text-[#716D7D]'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                <span>{label}</span>
+                {id === 'inbox' && unreadTotal > 0 && (
+                  <span className="unread-badge-pulse absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                    {unreadTotal}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Global Room preview modal when opened from Home */}
+      {activeTab === 'home' && previewRoom && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-[#201C2B]/45 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="home-room-preview-title"
+        >
+          <div className="w-full max-w-md rounded-[22px] border border-[#E7E3F3] bg-white p-6 shadow-xl space-y-4">
+            <h2 id="home-room-preview-title" className="font-display text-xl font-semibold text-[#201C2B]">
+              {previewRoom.title}
+            </h2>
+            <p className="text-sm text-[#716D7D] tabular-nums">
+              {previewRoom.category} · {previewRoom.language} · {previewRoom.participantsCount} inside
+            </p>
+            <p className="text-[15px] leading-relaxed text-[#524E5E]">
+              {previewRoom.description}
+            </p>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPreviewRoom(null)}
+                className="min-h-[44px] rounded-[14px] border border-[#DDD7EE] px-4 text-sm font-semibold text-[#201C2B]"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = previewRoom.id;
+                  setPreviewRoom(null);
+                  handleJoinRoom(id);
+                }}
+                className="min-h-[44px] rounded-[14px] bg-[#6C4CF1] px-5 text-sm font-semibold text-white hover:bg-[#5738DB]"
+              >
+                Join muted
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {profileOpen && (
+        <ProfileSafetyDrawer
+          profile={state.profile}
+          people={state.people}
+          blockedIds={state.blockedPersonIds}
+          reports={state.reports}
+          onClose={() => setProfileOpen(false)}
+          onUpdateProfile={handleUpdateProfile}
+          onUnblockPerson={handleUnblockPerson}
+          onResetApp={handleResetApp}
+        />
+      )}
+
+      {reportTarget && (
+        <SafetyReportModal
+          targetType={reportTarget.type}
+          targetName={reportTarget.name}
+          onClose={() => setReportTarget(null)}
+          onSubmit={handleSubmitReport}
+          onBlockAlso={
+            reportTarget.type === 'person' && reportTarget.id
+              ? () => handleBlockPerson(reportTarget.id!, reportTarget.name)
+              : undefined
+          }
+        />
+      )}
+
+      {pendingPermission && (
+        <CallPermissionModal
+          mode={pendingPermission.mode}
+          targetName={pendingPermission.title}
+          isGroup={pendingPermission.kind === 'group'}
+          onCancel={() => setPendingPermission(null)}
+          onAllow={handleConfirmPermission}
+        />
+      )}
+
+      {callSession.activeCall?.kind === 'direct' && (
+        <CallStageModal
+          session={callSession.activeCall}
+          peerName={
+            activeDirectConversation?.personName || callSession.activeCall.title
+          }
+          peerInitials={
+            activeDirectConversation?.personInitials ||
+            callSession.activeCall.title.slice(0, 2).toUpperCase()
+          }
+          peerColor={activeDirectConversation?.avatarColor || '#6C4CF1'}
+          participants={callSession.participants}
+          selfId={callSession.selfId}
+          audioEnabled={callSession.audioEnabled}
+          videoEnabled={callSession.videoEnabled}
+          speakerOn={callSession.speakerOn}
+          elapsedSeconds={callSession.elapsedSeconds}
+          mediaNotice={callSession.mediaNotice}
+          localStream={callSession.localStream}
+          remoteStreams={callSession.remoteStreams}
+          onToggleAudio={() => void callSession.toggleAudio()}
+          onToggleVideo={() => void callSession.toggleVideo()}
+          onToggleSpeaker={callSession.toggleSpeaker}
+          onEndCall={() => callSession.endCall()}
+          onReportAndEnd={() => {
+            const name =
+              activeDirectConversation?.personName || callSession.activeCall?.title || 'User';
+            const id = activeDirectConversation?.personId;
+            callSession.endCall(true);
+            setReportTarget({ type: 'person', id, name });
+          }}
+          onCopyInvite={handleCopyInvite}
+        />
+      )}
+
+      {callSession.incomingCall && !pendingPermission && !callSession.activeCall && (
+        <IncomingCallBanner
+          incoming={callSession.incomingCall}
+          onAccept={handleAcceptIncomingCall}
+          onDecline={callSession.declineIncomingCall}
+        />
+      )}
+
+      <ToastStack toasts={toasts} />
+    </div>
+  );
+}
