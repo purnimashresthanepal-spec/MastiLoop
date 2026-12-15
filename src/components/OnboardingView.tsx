@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, LogOut, ShieldCheck } from 'lucide-react';
 import { OrbitLogo } from './OrbitLogo';
 import {
   ASSETS,
@@ -8,11 +8,23 @@ import {
   INTEREST_OPTIONS,
   LANGUAGE_OPTIONS,
 } from '../data/seedData';
-import type { MessageRequestSetting, PrivacyLevel, TabId, UserProfile } from '../types';
+import type {
+  AuthAccountInfo,
+  MessageRequestSetting,
+  PrivacyLevel,
+  TabId,
+  UserProfile,
+} from '../types';
 import { getInitials, validateOnboardingBasics } from '../utils/appLogic';
 
 interface OnboardingViewProps {
   initialProfile: UserProfile;
+  authUser: AuthAccountInfo | null;
+  authReady: boolean;
+  authBusy: boolean;
+  authError: string | null;
+  onGoogleSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
   onComplete: (profile: UserProfile, initialTab?: TabId) => void;
 }
 
@@ -20,12 +32,18 @@ const TOTAL_STEPS = 6;
 
 export const OnboardingView: React.FC<OnboardingViewProps> = ({
   initialProfile,
+  authUser,
+  authReady,
+  authBusy,
+  authError,
+  onGoogleSignIn,
+  onSignOut,
   onComplete,
 }) => {
   const [step, setStep] = useState(1);
   const [displayName, setDisplayName] = useState(initialProfile.displayName);
   const [ageConfirmed, setAgeConfirmed] = useState(initialProfile.ageConfirmed);
-  const [accountMethod, setAccountMethod] = useState<'google' | 'apple' | 'email'>('google');
+  const [guestModeSelected, setGuestModeSelected] = useState(false);
   const [country, setCountry] = useState(initialProfile.country);
   const [language, setLanguage] = useState(initialProfile.language);
   const [avatarColor, setAvatarColor] = useState(initialProfile.avatarColor);
@@ -44,6 +62,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    if (authUser?.displayName && displayName === 'Alex') {
+      setDisplayName(authUser.displayName.slice(0, 28));
+    }
+  }, [authUser, displayName]);
+
   const toggleInterest = (item: string) => {
     setInterests((prev) => {
       if (prev.includes(item)) {
@@ -56,6 +80,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
   const buildProfile = (): UserProfile => ({
     ...initialProfile,
+    uid: authUser?.uid ?? initialProfile.uid,
+    photoURL: authUser?.photoURL ?? initialProfile.photoURL,
     displayName: displayName.trim() || 'Alex',
     avatarInitials: getInitials(displayName.trim() || 'Alex'),
     avatarColor,
@@ -179,27 +205,73 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {(['google', 'apple', 'email'] as const).map((method) => {
-                    const label =
-                      method === 'google' ? 'Continue with Google' : method === 'apple' ? 'Continue with Apple' : 'Continue with email';
-                    const active = accountMethod === method;
-                    return (
+                {authUser ? (
+                  <div className="rounded-2xl border border-[#2BAE7B] bg-[#F1FBF6] p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {authUser.photoURL ? (
+                        <img
+                          src={authUser.photoURL}
+                          alt={authUser.displayName || 'Google user'}
+                          referrerPolicy="no-referrer"
+                          className="h-11 w-11 rounded-xl object-cover shrink-0"
+                        />
+                      ) : (
+                        <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#2BAE7B] text-sm font-semibold text-white">
+                          {getInitials(authUser.displayName || 'ML')}
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#175B40]">
+                          Signed in as {authUser.displayName || 'Google Member'}
+                        </p>
+                        <p className="truncate text-xs text-[#276B4F]">
+                          {authUser.email} · Synced across devices
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onSignOut()}
+                      disabled={authBusy}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#CBEEDA] bg-white px-3 text-xs font-semibold text-[#175B40] hover:bg-[#F8F7FC]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      Switch account
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGuestModeSelected(false);
+                        void onGoogleSignIn();
+                      }}
+                      disabled={!authReady || authBusy}
+                      className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-[14px] border border-[#6C4CF1] bg-[#F3F0FF] px-5 py-3 text-[15px] font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] disabled:opacity-60 transition-colors"
+                    >
+                      <span>{authBusy ? 'Signing in with Google…' : 'Continue with Google'}</span>
+                    </button>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#716D7D]">
+                      <span>Sign in with Google to save your profile & streak in the cloud.</span>
                       <button
-                        key={method}
                         type="button"
-                        onClick={() => setAccountMethod(method)}
-                        className={`min-h-[48px] rounded-[14px] border px-4 py-3 text-sm font-semibold transition-colors ${
-                          active
-                            ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
-                            : 'border-[#E7E3F3] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+                        onClick={() => setGuestModeSelected(true)}
+                        className={`font-semibold underline underline-offset-2 whitespace-nowrap ${
+                          guestModeSelected ? 'text-[#6C4CF1]' : 'text-[#524E5E] hover:text-[#201C2B]'
                         }`}
                       >
-                        {label}
+                        {guestModeSelected ? 'Local preview selected' : 'Try local preview'}
                       </button>
-                    );
-                  })}
-                </div>
+                    </div>
+                  </div>
+                )}
+
+                {authError && (
+                  <p className="text-sm font-medium text-[#D93D43]" role="alert">
+                    {authError}
+                  </p>
+                )}
 
                 <label
                   className={`flex min-h-[56px] cursor-pointer items-start gap-3 rounded-2xl border p-4 transition-colors ${

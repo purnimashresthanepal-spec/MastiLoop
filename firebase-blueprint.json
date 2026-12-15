@@ -1,0 +1,215 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Stage 1 MastiLoop user profile stored at /users/{userId} without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 28,
+          "description": "Public display name shown in MastiLoop."
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Short user bio."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Broad country or region selected by the user."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Preferred primary language."
+        },
+        "interests": {
+          "type": "array",
+          "description": "1 to 5 interest tags."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex accent color for avatar fallback."
+        },
+        "avatarInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Avatar initials fallback."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional profile photo URL from Firebase Auth."
+        },
+        "ageConfirmed": {
+          "type": "boolean",
+          "description": "User confirmed 18+ eligibility."
+        },
+        "discoverableBy": {
+          "type": "string",
+          "enum": ["everyone", "friends", "nobody"],
+          "description": "Who can discover the user."
+        },
+        "messageRequests": {
+          "type": "string",
+          "enum": ["requests", "friends"],
+          "description": "Who can send new message requests."
+        },
+        "callsAllowedFrom": {
+          "type": "string",
+          "enum": ["everyone", "friends", "nobody"],
+          "description": "Who can call this user."
+        },
+        "showActivityStatus": {
+          "type": "boolean",
+          "description": "Whether activity status is shared."
+        },
+        "isOnline": {
+          "type": "boolean",
+          "description": "Current online presence state."
+        },
+        "badges": {
+          "type": "array",
+          "description": "Earned badges list (up to 24)."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total games played counter."
+        },
+        "dailyChallengeCompleted": {
+          "type": "boolean",
+          "description": "Whether today's daily challenge is complete."
+        },
+        "streakCurrent": {
+          "type": "integer",
+          "description": "Current consecutive daily streak."
+        },
+        "streakBest": {
+          "type": "integer",
+          "description": "Best daily streak count."
+        },
+        "streakLastActiveDate": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "YYYY-MM-DD local key of last streak activity."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial profile creation."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest active session."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "bio",
+        "country",
+        "language",
+        "interests",
+        "avatarColor",
+        "avatarInitials",
+        "ageConfirmed",
+        "discoverableBy",
+        "messageRequests",
+        "callsAllowedFrom",
+        "showActivityStatus",
+        "isOnline",
+        "badges",
+        "gamesPlayed",
+        "dailyChallengeCompleted",
+        "streakCurrent",
+        "streakBest",
+        "createdAt",
+        "lastActiveAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Isolated PII & account metadata stored at /users/{userId}/private/info.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Verified account email address (PII)."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Email verification status from Auth."
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Primary authentication provider ID."
+        },
+        "ageConfirmed": {
+          "type": "boolean",
+          "description": "18+ confirmation record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest account metadata update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "emailVerified",
+        "providerId",
+        "ageConfirmed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserPublicProfile",
+      "description": "Authenticated user profile (non-PII fields, presence, privacy preferences, streak)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": "UserPrivateAccount",
+      "description": "Isolated owner-only PII document (/users/{userId}/private/info)."
+    }
+  }
+}

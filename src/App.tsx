@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   Compass,
   Gamepad2,
@@ -7,9 +8,11 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { auth } from './firebase';
 import { INITIAL_APP_STATE, INITIAL_TWO_TRUTHS } from './data/seedData';
 import type {
   AppState,
+  AuthAccountInfo,
   Conversation,
   GameId,
   Person,
@@ -19,9 +22,20 @@ import type {
   TwoTruthsItem,
   UserProfile,
 } from './types';
+import {
+  deleteUserAccountData,
+  fetchUserProfile,
+  saveUserAccountAndProfile,
+  signInWithGoogle,
+  signOutFromFirebase,
+  syncProgressToFirestore,
+  toAuthAccountInfo,
+  updatePresenceStatus,
+} from './services/authProfileService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canStartDirectCall } from './utils/callLogic';
+import { mergeAuthAndFirestoreProfile } from './utils/profileSyncLogic';
 import { OrbitLogo } from './components/OrbitLogo';
 import { Avatar } from './components/Avatar';
 import { OnboardingView } from './components/OnboardingView';
@@ -108,6 +122,13 @@ export default function App() {
     name: string;
   } | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthAccountInfo | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const hasRemoteProfileDocRef = useRef(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [confettiBurst, setConfettiBurst] = useState<ConfettiBurst | null>(null);
   const confettiSeqRef = useRef(0);
   const [pendingPermission, setPendingPermission] = useState<{
@@ -166,6 +187,118 @@ export default function App() {
   }, []);
 
   const callSession = useCallSession(state.profile, showToast);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        hasRemoteProfileDocRef.current = false;
+        setAuthUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      const account = toAuthAccountInfo(firebaseUser);
+      setAuthUser(account);
+      setAuthError(null);
+
+      try {
+        const remoteDoc = await fetchUserProfile(account.uid);
+        if (remoteDoc) {
+          hasRemoteProfileDocRef.current = true;
+          setState((prev) => ({
+            ...prev,
+            onboardingComplete: true,
+            profile: mergeAuthAndFirestoreProfile(prev.profile, account, remoteDoc),
+          }));
+          void updatePresenceStatus(account.uid, true).catch(() => {});
+        } else {
+          hasRemoteProfileDocRef.current = false;
+          const merged = mergeAuthAndFirestoreProfile(stateRef.current.profile, account, null);
+          setState((prev) => ({
+            ...prev,
+            profile: mergeAuthAndFirestoreProfile(prev.profile, account, null),
+          }));
+          if (stateRef.current.onboardingComplete) {
+            await saveUserAccountAndProfile(account, merged, false);
+            hasRemoteProfileDocRef.current = true;
+          }
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Unable to sync profile.';
+        console.error(msg);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !authUser || typeof document === 'undefined') return;
+    let lastOnlineState = document.visibilityState === 'visible';
+    const handleVisibility = () => {
+      if (!hasRemoteProfileDocRef.current) return;
+      const nextOnline = document.visibilityState === 'visible';
+      if (nextOnline === lastOnlineState) return;
+      lastOnlineState = nextOnline;
+      void updatePresenceStatus(authUser.uid, nextOnline).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authReady, authUser]);
+
+  const syncProgressIfSignedIn = useCallback(
+    (nextProfile: UserProfile) => {
+      if (!authUser || !hasRemoteProfileDocRef.current) return;
+      void syncProgressToFirestore(authUser.uid, nextProfile).catch((err) => {
+        console.error(err);
+      });
+    },
+    [authUser],
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const account = await signInWithGoogle();
+      showToast(`Signed in as ${account.displayName || account.email || 'Google user'}.`);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to sign in with Google right now.';
+      setAuthError(message);
+      showToast(message, 'warning');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOutFromFirebase(hasRemoteProfileDocRef.current ? authUser?.uid : undefined);
+      hasRemoteProfileDocRef.current = false;
+      setAuthUser(null);
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          uid: undefined,
+          photoURL: undefined,
+          isOnline: false,
+        },
+      }));
+      showToast('Signed out of Google.', 'info');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to sign out right now.';
+      showToast(message, 'warning');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [authUser, showToast]);
 
   useEffect(() => {
     if (!state.onboardingComplete || handledCallParamRef.current || typeof window === 'undefined') {
@@ -230,19 +363,37 @@ export default function App() {
     .reduce((sum, c) => sum + c.unreadCount, 0);
 
   const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
+    const mergedProfile = authUser
+      ? mergeAuthAndFirestoreProfile(profile, authUser, null)
+      : profile;
     setState((prev) => ({
       ...prev,
       onboardingComplete: true,
-      profile,
+      profile: mergedProfile,
     }));
     setActiveTab(initialTab ?? 'home');
     setActiveGame(null);
-    showToast(`Welcome to MastiLoop, ${profile.displayName}!`);
+    if (authUser) {
+      void saveUserAccountAndProfile(authUser, mergedProfile, hasRemoteProfileDocRef.current)
+        .then(() => {
+          hasRemoteProfileDocRef.current = true;
+        })
+        .catch((error) => {
+          console.error(error);
+          showToast('Signed in, but cloud profile sync failed. Please try saving in Profile.', 'warning');
+        });
+    }
+    showToast(`Welcome to MastiLoop, ${mergedProfile.displayName}!`);
   };
 
   const handleVoteDailyPoll = (optionId: string) => {
     const shouldCelebrate = shouldCelebrateDailyPollVote(state.dailyPollVoteId);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    const nextProfile: UserProfile = {
+      ...state.profile,
+      dailyChallengeCompleted: true,
+      streak: streakPreview.streak,
+    };
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -255,6 +406,7 @@ export default function App() {
         },
       };
     });
+    syncProgressIfSignedIn(nextProfile);
     if (shouldCelebrate) {
       triggerConfetti('daily-challenge', 'Daily challenge complete');
     }
@@ -268,6 +420,11 @@ export default function App() {
   const handleSubmitDailyReply = (text: string) => {
     const shouldCelebrate = shouldCelebrateDailyReply(state.profile.dailyChallengeCompleted);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    const nextProfile: UserProfile = {
+      ...state.profile,
+      dailyChallengeCompleted: true,
+      streak: streakPreview.streak,
+    };
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -291,6 +448,7 @@ export default function App() {
         ],
       };
     });
+    syncProgressIfSignedIn(nextProfile);
     if (shouldCelebrate) {
       triggerConfetti('daily-challenge', 'Daily challenge complete');
     }
@@ -433,6 +591,16 @@ export default function App() {
     );
     const isQuizWin = total > 0 && correctCount / total >= 0.6;
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    const previewBadges = state.profile.badges.includes(badgeTitle)
+      ? state.profile.badges
+      : [...state.profile.badges, badgeTitle];
+    const nextProfile: UserProfile = {
+      ...state.profile,
+      dailyChallengeCompleted: true,
+      gamesPlayed: state.profile.gamesPlayed + 1,
+      badges: previewBadges,
+      streak: streakPreview.streak,
+    };
     setState((prev) => {
       const nextBadges = prev.profile.badges.includes(badgeTitle)
         ? prev.profile.badges
@@ -449,6 +617,7 @@ export default function App() {
         },
       };
     });
+    syncProgressIfSignedIn(nextProfile);
     if (shouldCelebrate) {
       triggerConfetti(
         isQuizWin ? 'game-win' : 'daily-challenge',
@@ -464,6 +633,11 @@ export default function App() {
 
   const handleDrawShared = (word: string) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    syncProgressIfSignedIn({
+      ...state.profile,
+      gamesPlayed: state.profile.gamesPlayed + 1,
+      streak: streakPreview.streak,
+    });
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -484,6 +658,12 @@ export default function App() {
   };
 
   const handleTwoTruthsGuess = (isCorrect: boolean) => {
+    const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    syncProgressIfSignedIn({
+      ...state.profile,
+      gamesPlayed: state.profile.gamesPlayed + 1,
+      streak: streakPreview.streak,
+    });
     setState((prev) => ({
       ...prev,
       profile: {
@@ -499,6 +679,10 @@ export default function App() {
 
   const handleAddTwoTruths = (item: TwoTruthsItem) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    syncProgressIfSignedIn({
+      ...state.profile,
+      streak: streakPreview.streak,
+    });
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -652,12 +836,34 @@ export default function App() {
 
   const handleUpdateProfile = (next: UserProfile) => {
     setState((prev) => ({ ...prev, profile: next }));
+    if (authUser) {
+      void saveUserAccountAndProfile(authUser, next, hasRemoteProfileDocRef.current)
+        .then(() => {
+          hasRemoteProfileDocRef.current = true;
+          showToast('Profile and preferences synced to Firebase.');
+        })
+        .catch((error) => {
+          console.error(error);
+          showToast('Saved locally, but Firebase sync failed.', 'warning');
+        });
+      return;
+    }
     showToast('Profile and preferences saved.');
   };
 
   const handleResetApp = () => {
     callSession.endCall(true);
     setPendingPermission(null);
+    if (authUser && hasRemoteProfileDocRef.current) {
+      const uid = authUser.uid;
+      void deleteUserAccountData(uid)
+        .then(() => signOutFromFirebase())
+        .catch((err) => console.error(err));
+    } else if (authUser) {
+      void signOutFromFirebase().catch(() => {});
+    }
+    hasRemoteProfileDocRef.current = false;
+    setAuthUser(null);
     window.localStorage.removeItem(STORAGE_KEY);
     setState(INITIAL_APP_STATE);
     setProfileOpen(false);
@@ -665,7 +871,7 @@ export default function App() {
     setActiveGame(null);
     setActiveRoomId(null);
     setActiveConversationId(null);
-    showToast('Local data cleared.', 'info');
+    showToast('Account and local data cleared.', 'info');
   };
 
   const handleRequestDirectCall = (conversation: Conversation, mode: CallMode) => {
@@ -747,6 +953,12 @@ export default function App() {
       <>
         <OnboardingView
           initialProfile={state.profile}
+          authUser={authUser}
+          authReady={authReady}
+          authBusy={authBusy}
+          authError={authError}
+          onGoogleSignIn={handleGoogleSignIn}
+          onSignOut={handleSignOut}
           onComplete={handleOnboardingComplete}
         />
         <ToastStack toasts={toasts} />
@@ -803,6 +1015,7 @@ export default function App() {
             <Avatar
               initials={state.profile.avatarInitials}
               color={state.profile.avatarColor}
+              photoUrl={state.profile.photoURL}
               size="sm"
               alt={state.profile.displayName}
             />
@@ -812,7 +1025,7 @@ export default function App() {
               </span>
               <span className="inline-flex items-center gap-1 text-xs text-[#716D7D]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#2BAE7B]" aria-hidden="true" />
-                Profile & Safety
+                {authUser ? 'Synced · Profile' : 'Profile & Safety'}
               </span>
             </span>
           </button>
@@ -847,6 +1060,7 @@ export default function App() {
               <Avatar
                 initials={state.profile.avatarInitials}
                 color={state.profile.avatarColor}
+                photoUrl={state.profile.photoURL}
                 size="sm"
                 alt={state.profile.displayName}
               />
@@ -1047,10 +1261,15 @@ export default function App() {
       {profileOpen && (
         <ProfileSafetyDrawer
           profile={state.profile}
+          authUser={authUser}
+          authReady={authReady}
+          authBusy={authBusy}
           people={state.people}
           blockedIds={state.blockedPersonIds}
           reports={state.reports}
           onClose={() => setProfileOpen(false)}
+          onGoogleSignIn={handleGoogleSignIn}
+          onSignOut={handleSignOut}
           onUpdateProfile={handleUpdateProfile}
           onUnblockPerson={handleUnblockPerson}
           onResetApp={handleResetApp}

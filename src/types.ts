@@ -14,7 +14,17 @@ export interface StreakState {
   lastActiveDate: string | null;
 }
 
+export interface AuthAccountInfo {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string | null;
+  photoURL: string | null;
+  providerId: string;
+}
+
 export interface UserProfile {
+  uid?: string;
   displayName: string;
   bio: string;
   country: string;
@@ -22,7 +32,10 @@ export interface UserProfile {
   interests: string[];
   avatarColor: string;
   avatarInitials: string;
+  photoURL?: string;
   ageConfirmed: boolean;
+  isOnline?: boolean;
+  lastActiveAt?: string;
   privacy: {
     discoverableBy: PrivacyLevel;
     messageRequests: MessageRequestSetting;

@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'bio',
+        'country',
+        'language',
+        'interests',
+        'avatarColor',
+        'avatarInitials',
+        'ageConfirmed',
+        'discoverableBy',
+        'messageRequests',
+        'callsAllowedFrom',
+        'showActivityStatus',
+        'isOnline',
+        'badges',
+        'gamesPlayed',
+        'dailyChallengeCompleted',
+        'streakCurrent',
+        'streakBest',
+        'createdAt',
+        'lastActiveAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'bio',
+        'country',
+        'language',
+        'interests',
+        'avatarColor',
+        'avatarInitials',
+        'photoURL',
+        'ageConfirmed',
+        'discoverableBy',
+        'messageRequests',
+        'callsAllowedFrom',
+        'showActivityStatus',
+        'isOnline',
+        'badges',
+        'gamesPlayed',
+        'dailyChallengeCompleted',
+        'streakCurrent',
+        'streakBest',
+        'streakLastActiveDate',
+        'createdAt',
+        'lastActiveAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 28
+      && data.bio is string
+      && data.bio.size() <= 240
+      && data.country is string
+      && data.country.size() >= 1
+      && data.country.size() <= 64
+      && data.language is string
+      && data.language.size() >= 1
+      && data.language.size() <= 48
+      && data.interests is list
+      && data.interests.size() >= 1
+      && data.interests.size() <= 5
+      && data.interests[0] is string
+      && data.interests[0].size() >= 1
+      && data.interests[0].size() <= 32
+      && data.avatarColor is string
+      && data.avatarColor.size() == 7
+      && data.avatarColor.matches('^#[0-9a-fA-F]{6}$')
+      && data.avatarInitials is string
+      && data.avatarInitials.size() >= 1
+      && data.avatarInitials.size() <= 4
+      && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+      && data.ageConfirmed is bool
+      && data.ageConfirmed == true
+      && data.discoverableBy in ['everyone', 'friends', 'nobody']
+      && data.messageRequests in ['requests', 'friends']
+      && data.callsAllowedFrom in ['everyone', 'friends', 'nobody']
+      && data.showActivityStatus is bool
+      && data.isOnline is bool
+      && data.badges is list
+      && data.badges.size() <= 24
+      && (data.badges.size() == 0 || (data.badges[0] is string && data.badges[0].size() <= 48))
+      && data.gamesPlayed is int
+      && data.gamesPlayed >= 0
+      && data.gamesPlayed <= 1000000
+      && data.dailyChallengeCompleted is bool
+      && data.streakCurrent is int
+      && data.streakCurrent >= 0
+      && data.streakCurrent <= 10000
+      && data.streakBest is int
+      && data.streakBest >= 0
+      && data.streakBest <= 10000
+      && (!('streakLastActiveDate' in data) || (data.streakLastActiveDate is string && data.streakLastActiveDate.size() <= 16))
+      && data.createdAt is timestamp
+      && data.lastActiveAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'email',
+        'emailVerified',
+        'providerId',
+        'ageConfirmed',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'email',
+        'emailVerified',
+        'providerId',
+        'ageConfirmed',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.email is string
+      && data.email.size() <= 254
+      && data.emailVerified is bool
+      && data.providerId is string
+      && data.providerId.size() >= 1
+      && data.providerId.size() <= 64
+      && data.ageConfirmed is bool
+      && data.ageConfirmed == true
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().lastActiveAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastActiveAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'bio',
+            'country',
+            'language',
+            'interests',
+            'avatarColor',
+            'avatarInitials',
+            'photoURL',
+            'discoverableBy',
+            'messageRequests',
+            'callsAllowedFrom',
+            'showActivityStatus',
+            'isOnline',
+            'lastActiveAt',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'isOnline',
+            'lastActiveAt',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'badges',
+            'gamesPlayed',
+            'dailyChallengeCompleted',
+            'streakCurrent',
+            'streakBest',
+            'streakLastActiveDate',
+            'isOnline',
+            'lastActiveAt',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateAccount(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateAccount(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'emailVerified',
+            'providerId',
+            'ageConfirmed',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
-import { Award, Check, Flame, ShieldCheck, Trash2, X, Lock, UserRound } from 'lucide-react';
+import {
+  Award,
+  Check,
+  Cloud,
+  Flame,
+  Lock,
+  LogOut,
+  ShieldCheck,
+  Trash2,
+  UserRound,
+  X,
+} from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
 import type {
+  AuthAccountInfo,
   MessageRequestSetting,
   Person,
   PrivacyLevel,
@@ -18,10 +30,15 @@ import { Avatar } from './Avatar';
 
 interface ProfileSafetyDrawerProps {
   profile: UserProfile;
+  authUser: AuthAccountInfo | null;
+  authReady: boolean;
+  authBusy: boolean;
   people: Person[];
   blockedIds: string[];
   reports: SafetyReport[];
   onClose: () => void;
+  onGoogleSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
   onUpdateProfile: (next: UserProfile) => void;
   onUnblockPerson: (personId: string) => void;
   onResetApp: () => void;
@@ -29,10 +46,15 @@ interface ProfileSafetyDrawerProps {
 
 export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   profile,
+  authUser,
+  authReady,
+  authBusy,
   people,
   blockedIds,
   reports,
   onClose,
+  onGoogleSignIn,
+  onSignOut,
   onUpdateProfile,
   onUnblockPerson,
   onResetApp,
@@ -86,7 +108,13 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
       <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-[#EFEBF9] px-6 py-4">
           <div className="flex min-w-0 items-center gap-3">
-            <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="md" alt={profile.displayName} />
+            <Avatar
+              initials={profile.avatarInitials}
+              color={profile.avatarColor}
+              photoUrl={profile.photoURL}
+              size="md"
+              alt={profile.displayName}
+            />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="profile-drawer-title" className="truncate font-display text-lg font-semibold text-[#201C2B]">
@@ -145,6 +173,45 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {section === 'profile' && (
             <form onSubmit={handleSaveProfile} className="space-y-5">
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-[#201C2B]">
+                      <Cloud
+                        className={`h-4 w-4 shrink-0 ${authUser ? 'text-[#2BAE7B]' : 'text-[#6C4CF1]'}`}
+                        aria-hidden="true"
+                      />
+                      {authUser ? 'Google account synced' : 'Local preview account'}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[#716D7D] break-words">
+                      {authUser
+                        ? `${authUser.email || authUser.uid} · Online`
+                        : 'Sign in with Google to save your profile across devices.'}
+                    </p>
+                  </div>
+                  {authUser ? (
+                    <button
+                      type="button"
+                      onClick={() => void onSignOut()}
+                      disabled={authBusy}
+                      className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      Sign out
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onGoogleSignIn()}
+                      disabled={!authReady || authBusy}
+                      className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
+                    >
+                      {authBusy ? 'Connecting…' : 'Sign in with Google'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="rounded-2xl bg-[#F3F0FF] p-4 space-y-2">
                 <p className="flex items-center gap-1.5 text-sm font-semibold text-[#201C2B]">
                   <Award className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
