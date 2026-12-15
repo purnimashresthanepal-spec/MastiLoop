@@ -17,6 +17,7 @@ import type { AuthAccountInfo, UserProfile } from '../types';
 import {
   buildPrivateAccountPayload,
   generateDefaultUsername,
+  needsStage2Migration,
   PROFILE_LIMITS,
   sanitizeUserProfileForFirestore,
   validateUsername,
@@ -132,15 +133,25 @@ async function resolveUniqueAvailableUsername(
 export async function migrateStage1UserProfile(
   authUser: AuthAccountInfo,
   remoteDoc: Partial<FirestoreUserProfileDoc>,
+  preferredUsername?: string,
 ): Promise<{ username: string; friendsCount: number; postsCount: number }> {
   const userPath = `users/${authUser.uid}`;
-  const seedHandle = generateDefaultUsername(
-    remoteDoc.displayName || authUser.displayName,
-    authUser.uid,
-  );
+  const existingValidHandle =
+    typeof remoteDoc.username === 'string' && validateUsername(remoteDoc.username).valid
+      ? remoteDoc.username
+      : null;
+
+  const seedHandle =
+    existingValidHandle ??
+    (preferredUsername && validateUsername(preferredUsername).valid
+      ? validateUsername(preferredUsername).normalized
+      : generateDefaultUsername(remoteDoc.displayName || authUser.displayName, authUser.uid));
 
   try {
-    const uniqueHandle = await resolveUniqueAvailableUsername(seedHandle, authUser.uid);
+    const uniqueHandle = existingValidHandle
+      ? existingValidHandle
+      : await resolveUniqueAvailableUsername(seedHandle, authUser.uid);
+
     const batch = writeBatch(db);
     const usernameSnap = await getDoc(doc(db, 'usernames', uniqueHandle));
     if (!usernameSnap.exists()) {
@@ -149,16 +160,29 @@ export async function migrateStage1UserProfile(
         createdAt: serverTimestamp(),
       });
     }
-    batch.update(doc(db, 'users', authUser.uid), {
-      username: uniqueHandle,
-      friendsCount: 0,
-      postsCount: 0,
+
+    const migrationUpdate: Record<string, unknown> = {
       isOnline: true,
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (!existingValidHandle) {
+      migrationUpdate.username = uniqueHandle;
+    }
+    const friendsCount =
+      typeof remoteDoc.friendsCount === 'number' ? remoteDoc.friendsCount : 0;
+    if (typeof remoteDoc.friendsCount !== 'number') {
+      migrationUpdate.friendsCount = 0;
+    }
+    const postsCount =
+      typeof remoteDoc.postsCount === 'number' ? remoteDoc.postsCount : 0;
+    if (typeof remoteDoc.postsCount !== 'number') {
+      migrationUpdate.postsCount = 0;
+    }
+
+    batch.update(doc(db, 'users', authUser.uid), migrationUpdate);
     await batch.commit();
-    return { username: uniqueHandle, friendsCount: 0, postsCount: 0 };
+    return { username: uniqueHandle, friendsCount, postsCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
@@ -167,7 +191,7 @@ export async function migrateStage1UserProfile(
 export async function saveUserAccountAndProfile(
   authUser: AuthAccountInfo,
   profile: UserProfile,
-  existsInFirestore: boolean,
+  _existsInFirestore: boolean,
   previousUsername?: string,
 ): Promise<string> {
   const userPath = `users/${authUser.uid}`;
@@ -175,7 +199,14 @@ export async function saveUserAccountAndProfile(
   const cleanPublic = sanitizeUserProfileForFirestore(profile, authUser);
   const cleanPrivate = buildPrivateAccountPayload(authUser);
 
-  if (!existsInFirestore) {
+  let existingUserSnap;
+  try {
+    existingUserSnap = await getDoc(doc(db, 'users', authUser.uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (!existingUserSnap.exists()) {
     try {
       const resolvedUsername = await resolveUniqueAvailableUsername(
         cleanPublic.username,
@@ -211,6 +242,21 @@ export async function saveUserAccountAndProfile(
   }
 
   try {
+    const existingData = existingUserSnap.data() as Partial<FirestoreUserProfileDoc>;
+    let currentHandle =
+      typeof existingData.username === 'string' && validateUsername(existingData.username).valid
+        ? existingData.username
+        : previousUsername;
+
+    if (needsStage2Migration(existingData)) {
+      const migrated = await migrateStage1UserProfile(
+        authUser,
+        existingData,
+        cleanPublic.username,
+      );
+      currentHandle = migrated.username;
+    }
+
     const updatePayload: Record<string, unknown> = {
       username: cleanPublic.username,
       displayName: cleanPublic.displayName,
@@ -232,23 +278,28 @@ export async function saveUserAccountAndProfile(
       updatePayload.photoURL = cleanPublic.photoURL;
     }
 
-    if (previousUsername && previousUsername !== cleanPublic.username) {
-      const availability = await checkUsernameAvailability(cleanPublic.username, authUser.uid);
-      if (!availability.available) {
-        throw new Error(availability.error || 'That username is already taken.');
+    const nextSnap = await getDoc(doc(db, 'usernames', cleanPublic.username));
+    const needsHandleReservation =
+      !nextSnap.exists() ||
+      (currentHandle !== undefined && currentHandle !== cleanPublic.username);
+
+    if (needsHandleReservation) {
+      if (nextSnap.exists() && nextSnap.data()?.uid !== authUser.uid) {
+        throw new Error(`@${cleanPublic.username} is already taken.`);
       }
 
       const batch = writeBatch(db);
-      const nextSnap = await getDoc(doc(db, 'usernames', cleanPublic.username));
       if (!nextSnap.exists()) {
         batch.set(doc(db, 'usernames', cleanPublic.username), {
           uid: authUser.uid,
           createdAt: serverTimestamp(),
         });
       }
-      const oldSnap = await getDoc(doc(db, 'usernames', previousUsername));
-      if (oldSnap.exists() && oldSnap.data()?.uid === authUser.uid) {
-        batch.delete(doc(db, 'usernames', previousUsername));
+      if (currentHandle && currentHandle !== cleanPublic.username) {
+        const oldSnap = await getDoc(doc(db, 'usernames', currentHandle));
+        if (oldSnap.exists() && oldSnap.data()?.uid === authUser.uid) {
+          batch.delete(doc(db, 'usernames', currentHandle));
+        }
       }
       batch.update(doc(db, 'users', authUser.uid), updatePayload);
       await batch.commit();

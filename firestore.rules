@@ -314,10 +314,19 @@ service cloud.firestore {
             )
           )
           || (
-            !('username' in existing())
-            && incoming().friendsCount == 0
-            && incoming().postsCount == 0
-            && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+            (!('username' in existing()) || !('friendsCount' in existing()) || !('postsCount' in existing()))
+            && (
+              (!('friendsCount' in existing()) && incoming().friendsCount == 0)
+              || ('friendsCount' in existing() && incoming().friendsCount == existing().friendsCount)
+            )
+            && (
+              (!('postsCount' in existing()) && incoming().postsCount == 0)
+              || ('postsCount' in existing() && incoming().postsCount == existing().postsCount)
+            )
+            && (
+              ('username' in existing() && incoming().username == existing().username)
+              || existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'username',
               'friendsCount',

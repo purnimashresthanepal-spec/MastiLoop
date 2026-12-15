@@ -152,6 +152,54 @@ export function formatJoinDate(timestampValue: unknown): string {
   }
 }
 
+export function needsStage2Migration(remoteDoc: Partial<FirestoreUserProfileDoc> | null): boolean {
+  if (!remoteDoc) return false;
+  return (
+    typeof remoteDoc.username !== 'string' ||
+    !validateUsername(remoteDoc.username).valid ||
+    typeof remoteDoc.friendsCount !== 'number' ||
+    typeof remoteDoc.postsCount !== 'number'
+  );
+}
+
+export function formatFirebaseErrorMessage(error: unknown, fallback: string): string {
+  if (!error) return fallback;
+  const raw = error instanceof Error ? error.message : String(error);
+  let detail = raw;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        detail = parsed.error.trim();
+      }
+    } catch {
+      // Keep raw string when not valid JSON
+    }
+  }
+
+  const lower = detail.toLowerCase();
+  if (lower.includes('already taken')) {
+    return detail;
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Firebase shared free quota was reached. Saved locally — please try again shortly.';
+  }
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return 'Firebase security rules blocked this sync. Please refresh the page or sign out and back in.';
+  }
+  if (
+    lower.includes('unavailable') ||
+    lower.includes('offline') ||
+    lower.includes('network-request-failed')
+  ) {
+    return 'Could not reach Firebase right now. Saved locally — check your connection and retry.';
+  }
+  if (detail && !detail.startsWith('{')) {
+    return detail.length <= 180 ? detail : `${detail.slice(0, 177)}...`;
+  }
+  return fallback;
+}
+
 export function sanitizeUserProfileForFirestore(
   profile: UserProfile,
   authUser: Pick<AuthAccountInfo, 'uid' | 'displayName' | 'photoURL'>,

@@ -46,7 +46,7 @@ interface ProfileSafetyDrawerProps {
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
-  onUpdateProfile: (next: UserProfile) => Promise<boolean | void> | void;
+  onUpdateProfile: (next: UserProfile) => Promise<string | boolean | void> | void;
   onUnblockPerson: (personId: string) => void;
   onResetApp: () => void;
 }
@@ -71,6 +71,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [username, setUsername] = useState(profile.username || 'alex_orbit');
   const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [savingProfile, setSavingProfile] = useState(false);
   const [bio, setBio] = useState(profile.bio);
@@ -168,9 +169,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     }
 
     setUsernameError(null);
+    setSaveError(null);
     setSavingProfile(true);
     try {
-      await onUpdateProfile({
+      const result = await onUpdateProfile({
         ...profile,
         username: handleCheck.normalized,
         displayName: cleanedName,
@@ -180,6 +182,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         language,
         interests: interests.length > 0 ? interests : ['Games'],
       });
+      if (result === false) {
+        setSaveError('Saved locally, but Firebase cloud sync did not complete. Please try again.');
+      } else if (typeof result === 'string') {
+        setSaveError(result);
+      }
     } finally {
       setSavingProfile(false);
     }
@@ -474,6 +481,15 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   })}
                 </div>
               </div>
+
+              {saveError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#F5D67B] bg-[#FFF8E1] px-3.5 py-2.5 text-xs font-medium text-[#7A5600]"
+                >
+                  {saveError}
+                </p>
+              )}
 
               <button
                 type="submit"

@@ -98,6 +98,14 @@ export function subscribeToFriendRequests(
     limit(50),
   );
 
+  const logSnapshotError = (error: unknown, path: string) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, path);
+    } catch {
+      // Logged by handleFirestoreError without throwing uncaught async observer error
+    }
+  };
+
   const unsubIncoming = onSnapshot(
     incomingQuery,
     (snap) => {
@@ -107,9 +115,7 @@ export function subscribeToFriendRequests(
       }));
       emitMerged();
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'friendRequests');
-    },
+    (error) => logSnapshotError(error, 'friendRequests'),
   );
 
   const unsubOutgoing = onSnapshot(
@@ -121,9 +127,7 @@ export function subscribeToFriendRequests(
       }));
       emitMerged();
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'friendRequests');
-    },
+    (error) => logSnapshotError(error, 'friendRequests'),
   );
 
   return () => {
@@ -153,7 +157,11 @@ export function subscribeToFriendships(
       );
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'friendships');
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'friendships');
+      } catch {
+        // Logged by handleFirestoreError
+      }
     },
   );
 }
@@ -175,7 +183,11 @@ export function subscribeToBlocks(
       );
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}/blocks`);
+      try {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/blocks`);
+      } catch {
+        // Logged by handleFirestoreError
+      }
     },
   );
 }
@@ -217,7 +229,16 @@ export async function sendFriendRequestToUser(
   }
 
   try {
-    await setDoc(doc(db, 'friendRequests', requestId), payload);
+    const reqRef = doc(db, 'friendRequests', requestId);
+    const existingSnap = await getDoc(reqRef);
+    if (existingSnap.exists()) {
+      const existingStatus = existingSnap.data()?.status;
+      if (existingStatus === 'pending') {
+        return;
+      }
+      await deleteDoc(reqRef);
+    }
+    await setDoc(reqRef, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

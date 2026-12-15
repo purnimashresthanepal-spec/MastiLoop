@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { INITIAL_APP_STATE } from '../data/seedData';
 import {
   buildPrivateAccountPayload,
+  formatFirebaseErrorMessage,
   formatJoinDate,
   generateDefaultUsername,
   mergeAuthAndFirestoreProfile,
+  needsStage2Migration,
   normalizeUsername,
   PROFILE_LIMITS,
   sanitizeUserProfileForFirestore,
@@ -111,4 +113,28 @@ test('mergeAuthAndFirestoreProfile hydrates Stage 2 fields and formats join date
   assert.equal(mergedNew.displayName, 'Sita Sharma');
   assert.equal(mergedNew.avatarInitials, 'SS');
   assert.match(mergedNew.username ?? '', PROFILE_LIMITS.USERNAME_PATTERN);
+});
+
+test('needsStage2Migration detects missing Stage 2 fields and formatFirebaseErrorMessage unwraps structured errors', () => {
+  assert.equal(needsStage2Migration(null), false);
+  assert.equal(needsStage2Migration({ displayName: 'Alex' }), true);
+  assert.equal(
+    needsStage2Migration({ username: 'alex_1', friendsCount: 0 }),
+    true,
+  );
+  assert.equal(
+    needsStage2Migration({ username: 'alex_1', friendsCount: 0, postsCount: 0 }),
+    false,
+  );
+
+  const permErr = new Error(
+    JSON.stringify({ error: 'Missing or insufficient permissions.', operationType: 'update' }),
+  );
+  assert.match(formatFirebaseErrorMessage(permErr, 'fallback'), /security rules/i);
+
+  const quotaErr = new Error(JSON.stringify({ error: 'resource-exhausted: Quota exceeded' }));
+  assert.match(formatFirebaseErrorMessage(quotaErr, 'fallback'), /quota/i);
+
+  const takenErr = new Error('@alex_orbit is already taken.');
+  assert.equal(formatFirebaseErrorMessage(takenErr, 'fallback'), '@alex_orbit is already taken.');
 });

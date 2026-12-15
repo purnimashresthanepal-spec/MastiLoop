@@ -56,7 +56,11 @@ import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canStartDirectCall } from './utils/callLogic';
 import { mapRemoteUserToPerson, splitFriendRequestsForUser } from './utils/discoveryLogic';
-import { mergeAuthAndFirestoreProfile } from './utils/profileSyncLogic';
+import {
+  formatFirebaseErrorMessage,
+  mergeAuthAndFirestoreProfile,
+  needsStage2Migration,
+} from './utils/profileSyncLogic';
 import { OrbitLogo } from './components/OrbitLogo';
 import { Avatar } from './components/Avatar';
 import { OnboardingView } from './components/OnboardingView';
@@ -239,27 +243,35 @@ export default function App() {
       try {
         const remoteDoc = await fetchUserProfile(account.uid);
         if (remoteDoc) {
-          let hydratedRemote = remoteDoc;
-          if (
-            typeof remoteDoc.username !== 'string' ||
-            typeof remoteDoc.friendsCount !== 'number' ||
-            typeof remoteDoc.postsCount !== 'number'
-          ) {
-            const migrated = await migrateStage1UserProfile(account, remoteDoc);
-            hydratedRemote = { ...remoteDoc, ...migrated };
-          }
           hasRemoteProfileDocRef.current = true;
-          const mergedProfile = mergeAuthAndFirestoreProfile(
+          let hydratedRemote = remoteDoc;
+          const initialMerged = mergeAuthAndFirestoreProfile(
             stateRef.current.profile,
             account,
-            hydratedRemote,
+            remoteDoc,
           );
-          syncedUsernameRef.current = mergedProfile.username;
+          syncedUsernameRef.current = initialMerged.username;
           setState((prev) => ({
             ...prev,
             onboardingComplete: true,
-            profile: mergeAuthAndFirestoreProfile(prev.profile, account, hydratedRemote),
+            profile: mergeAuthAndFirestoreProfile(prev.profile, account, remoteDoc),
           }));
+
+          if (needsStage2Migration(remoteDoc)) {
+            const migrated = await migrateStage1UserProfile(account, remoteDoc);
+            hydratedRemote = { ...remoteDoc, ...migrated };
+            const migratedProfile = mergeAuthAndFirestoreProfile(
+              stateRef.current.profile,
+              account,
+              hydratedRemote,
+            );
+            syncedUsernameRef.current = migratedProfile.username;
+            setState((prev) => ({
+              ...prev,
+              onboardingComplete: true,
+              profile: mergeAuthAndFirestoreProfile(prev.profile, account, hydratedRemote),
+            }));
+          }
           void updatePresenceStatus(account.uid, true).catch(() => {});
         } else {
           hasRemoteProfileDocRef.current = false;
@@ -283,10 +295,10 @@ export default function App() {
           showToast('Google profile created and synced to Firebase.');
         }
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Unable to sync profile to Firebase.';
-        console.error(msg);
+        const msg = formatFirebaseErrorMessage(error, 'Unable to sync profile to Firebase.');
+        console.error(error);
         setAuthError(msg);
-        showToast('Signed in, but could not sync profile to Firestore yet.', 'warning');
+        showToast(msg, 'warning');
       } finally {
         setAuthReady(true);
       }
@@ -303,7 +315,7 @@ export default function App() {
       const users = await fetchDiscoverableUsers();
       setRemoteUsers(users);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Could not load global profiles.';
+      const msg = formatFirebaseErrorMessage(error, 'Could not load global profiles.');
       setRemoteUsersError(msg);
     } finally {
       setLoadingRemoteUsers(false);
@@ -643,7 +655,7 @@ export default function App() {
           showToast('Friend request sent!');
         })
         .catch((error) => {
-          const msg = error instanceof Error ? error.message : 'Unable to send friend request.';
+          const msg = formatFirebaseErrorMessage(error, 'Unable to send friend request.');
           showToast(msg, 'warning');
         });
       return;
@@ -664,7 +676,7 @@ export default function App() {
         showToast(`You and ${req.fromName} are now friends!`);
       })
       .catch((error) => {
-        const msg = error instanceof Error ? error.message : 'Could not accept friend request.';
+        const msg = formatFirebaseErrorMessage(error, 'Could not accept friend request.');
         showToast(msg, 'warning');
       });
   };
@@ -1060,8 +1072,14 @@ export default function App() {
     showToast('Message request ignored.', 'info');
   };
 
-  const handleUpdateProfile = async (next: UserProfile): Promise<boolean> => {
+  const handleUpdateProfile = async (next: UserProfile): Promise<string | boolean> => {
     if (authUser) {
+      if (!auth.currentUser) {
+        const msg = 'Your Google session expired. Please sign in again to sync to Firebase.';
+        setState((prev) => ({ ...prev, profile: next }));
+        showToast(msg, 'warning');
+        return msg;
+      }
       try {
         const savedHandle = await saveUserAccountAndProfile(
           authUser,
@@ -1078,10 +1096,11 @@ export default function App() {
         showToast('Profile and preferences synced to Firebase.');
         return true;
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Saved locally, but Firebase sync failed.';
+        const msg = formatFirebaseErrorMessage(error, 'Saved locally, but Firebase sync failed.');
         console.error(error);
+        setState((prev) => ({ ...prev, profile: next }));
         showToast(msg, 'warning');
-        return false;
+        return msg;
       }
     }
     setState((prev) => ({ ...prev, profile: next }));
