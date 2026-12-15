@@ -21,6 +21,7 @@ const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf8')) as {
 };
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const USERNAME_RE = /^[a-z0-9_]{3,24}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 interface MockAuth {
@@ -38,11 +39,12 @@ function evaluateDirtyDozenUserWrite(params: {
   const { auth, targetUserId, payload, isUpdate = false, existing } = params;
 
   if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
-  if (!VALID_ID_RE.test(targetUserId) || targetUserId.length > 128) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(targetUserId) || targetUserId.length > 260) return 'PERMISSION_DENIED';
   if (auth.uid !== targetUserId) return 'PERMISSION_DENIED';
 
   const allowedKeys = new Set([
     'uid',
+    'username',
     'displayName',
     'bio',
     'country',
@@ -57,6 +59,8 @@ function evaluateDirtyDozenUserWrite(params: {
     'callsAllowedFrom',
     'showActivityStatus',
     'isOnline',
+    'friendsCount',
+    'postsCount',
     'badges',
     'gamesPlayed',
     'dailyChallengeCompleted',
@@ -76,6 +80,9 @@ function evaluateDirtyDozenUserWrite(params: {
   }
 
   if (payload.uid !== auth.uid || payload.uid !== targetUserId) return 'PERMISSION_DENIED';
+  if (typeof payload.username !== 'string' || !USERNAME_RE.test(payload.username)) {
+    return 'PERMISSION_DENIED';
+  }
   if (
     typeof payload.displayName !== 'string' ||
     payload.displayName.length < 2 ||
@@ -109,12 +116,16 @@ function evaluateDirtyDozenUserWrite(params: {
   return 'ALLOW';
 }
 
-test('firestore.rules enforces default deny, verified auth, PII isolation, and all blueprint collections', () => {
+test('firestore.rules enforces default deny, verified auth, PII isolation, and all Stage 2 blueprint collections', () => {
   assert.match(rulesText, /rules_version = '2';/);
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
   assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
   assert.match(rulesText, /match \/users\/\{userId\}/);
   assert.match(rulesText, /match \/private\/\{docId\}/);
+  assert.match(rulesText, /match \/blocks\/\{blockedUid\}/);
+  assert.match(rulesText, /match \/usernames\/\{username\}/);
+  assert.match(rulesText, /match \/friendRequests\/\{requestId\}/);
+  assert.match(rulesText, /match \/friendships\/\{friendshipId\}/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
   assert.ok(!rulesText.includes('allow list: if isSignedIn();'));
 });
@@ -122,6 +133,7 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
 test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
   const baseValid: Record<string, unknown> = {
     uid: 'user-1',
+    username: 'maya_nepal',
     displayName: 'Maya',
     bio: 'Tea and trivia',
     country: 'Nepal',
@@ -135,6 +147,8 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
     callsAllowedFrom: 'friends',
     showActivityStatus: true,
     isOnline: true,
+    friendsCount: 0,
+    postsCount: 0,
     badges: ['Warm Welcome'],
     gamesPlayed: 0,
     dailyChallengeCompleted: false,
@@ -170,6 +184,14 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
       auth: { uid: 'user-1', token: { email_verified: true } },
       targetUserId: 'user-1',
       payload: { ...baseValid, isAdmin: true },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenUserWrite({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      targetUserId: 'user-1',
+      payload: { ...baseValid, username: 'Bad Handle!' },
     }),
     'PERMISSION_DENIED',
   );

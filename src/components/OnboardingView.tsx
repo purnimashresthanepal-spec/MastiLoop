@@ -16,6 +16,12 @@ import type {
   UserProfile,
 } from '../types';
 import { getInitials, validateOnboardingBasics } from '../utils/appLogic';
+import { checkUsernameAvailability } from '../services/authProfileService';
+import {
+  generateDefaultUsername,
+  normalizeUsername,
+  validateUsername,
+} from '../utils/profileSyncLogic';
 
 interface OnboardingViewProps {
   initialProfile: UserProfile;
@@ -42,6 +48,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 }) => {
   const [step, setStep] = useState(1);
   const [displayName, setDisplayName] = useState(initialProfile.displayName);
+  const [username, setUsername] = useState(
+    initialProfile.username && initialProfile.username !== 'alex_orbit'
+      ? initialProfile.username
+      : 'alex_orbit',
+  );
+  const [usernameAvailability, setUsernameAvailability] = useState<
+    'idle' | 'checking' | 'available' | 'taken'
+  >('idle');
   const [ageConfirmed, setAgeConfirmed] = useState(initialProfile.ageConfirmed);
   const [guestModeSelected, setGuestModeSelected] = useState(false);
   const [country, setCountry] = useState(initialProfile.country);
@@ -66,7 +80,40 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     if (authUser?.displayName && displayName === 'Alex') {
       setDisplayName(authUser.displayName.slice(0, 28));
     }
-  }, [authUser, displayName]);
+    if (authUser && username === 'alex_orbit') {
+      setUsername(
+        initialProfile.username && initialProfile.username !== 'alex_orbit'
+          ? initialProfile.username
+          : generateDefaultUsername(authUser.displayName, authUser.uid),
+      );
+    }
+  }, [authUser, displayName, initialProfile.username, username]);
+
+  useEffect(() => {
+    if (!authUser || step !== 3) {
+      setUsernameAvailability('idle');
+      return;
+    }
+    const validation = validateUsername(username);
+    if (!validation.valid) {
+      setUsernameAvailability('idle');
+      return;
+    }
+    setUsernameAvailability('checking');
+    const timer = window.setTimeout(() => {
+      void checkUsernameAvailability(validation.normalized, authUser.uid)
+        .then((res) => {
+          setUsernameAvailability(res.available ? 'available' : 'taken');
+          if (!res.available && res.error) {
+            setErrors((prev) => ({ ...prev, username: res.error! }));
+          }
+        })
+        .catch(() => {
+          setUsernameAvailability('idle');
+        });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [authUser, step, username]);
 
   const toggleInterest = (item: string) => {
     setInterests((prev) => {
@@ -78,24 +125,32 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     });
   };
 
-  const buildProfile = (): UserProfile => ({
-    ...initialProfile,
-    uid: authUser?.uid ?? initialProfile.uid,
-    photoURL: authUser?.photoURL ?? initialProfile.photoURL,
-    displayName: displayName.trim() || 'Alex',
-    avatarInitials: getInitials(displayName.trim() || 'Alex'),
-    avatarColor,
-    ageConfirmed,
-    country,
-    language,
-    interests: interests.length >= 3 ? interests : ['Games', 'Travel', 'Music'],
-    privacy: {
-      discoverableBy,
-      messageRequests,
-      callsAllowedFrom,
-      showActivityStatus,
-    },
-  });
+  const buildProfile = (): UserProfile => {
+    const validHandle = validateUsername(username);
+    const resolvedHandle = validHandle.valid
+      ? validHandle.normalized
+      : normalizeUsername(username) || 'alex_orbit';
+
+    return {
+      ...initialProfile,
+      uid: authUser?.uid ?? initialProfile.uid,
+      username: resolvedHandle,
+      photoURL: authUser?.photoURL ?? initialProfile.photoURL,
+      displayName: displayName.trim() || 'Alex',
+      avatarInitials: getInitials(displayName.trim() || 'Alex'),
+      avatarColor,
+      ageConfirmed,
+      country,
+      language,
+      interests: interests.length >= 3 ? interests : ['Games', 'Travel', 'Music'],
+      privacy: {
+        discoverableBy,
+        messageRequests,
+        callsAllowedFrom,
+        showActivityStatus,
+      },
+    };
+  };
 
   const handleNext = () => {
     if (step === 2 && !ageConfirmed) {
@@ -104,8 +159,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     }
     if (step === 3) {
       const check = validateOnboardingBasics({ displayName, ageConfirmed, country, language });
-      if (!check.valid) {
-        setErrors(check.errors);
+      const handleCheck = validateUsername(username);
+      const nextErrors = { ...check.errors };
+      if (!handleCheck.valid && handleCheck.error) {
+        nextErrors.username = handleCheck.error;
+      } else if (usernameAvailability === 'taken') {
+        nextErrors.username = `@${handleCheck.normalized} is already taken.`;
+      }
+      if (Object.keys(nextErrors).length > 0) {
+        setErrors(nextErrors);
         return;
       }
     }
@@ -167,6 +229,18 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   Get started
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
+                {!authUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onGoogleSignIn().then(() => setStep(2));
+                    }}
+                    disabled={authBusy}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-[14px] border border-[#6C4CF1] bg-[#F3F0FF] px-5 py-3 text-[15px] font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] disabled:opacity-60 transition-colors"
+                  >
+                    {authBusy ? 'Signing in…' : 'Continue with Google'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onComplete(buildProfile(), 'explore')}
@@ -175,6 +249,11 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   Explore communities
                 </button>
               </div>
+              {authUser && (
+                <p className="text-sm font-medium text-[#175B40]">
+                  Signed in as {authUser.displayName || authUser.email} · Synced to Firebase
+                </p>
+              )}
               <p className="text-sm text-[#716D7D]">
                 Adults 18+ · Privacy controls built in · No camera or mic needed to browse
               </p>
@@ -225,7 +304,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                           Signed in as {authUser.displayName || 'Google Member'}
                         </p>
                         <p className="truncate text-xs text-[#276B4F]">
-                          {authUser.email} · Synced across devices
+                          {authUser.email} · Saved to Cloud Firestore
                         </p>
                       </div>
                     </div>
@@ -247,7 +326,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                         setGuestModeSelected(false);
                         void onGoogleSignIn();
                       }}
-                      disabled={!authReady || authBusy}
+                      disabled={authBusy}
                       className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-[14px] border border-[#6C4CF1] bg-[#F3F0FF] px-5 py-3 text-[15px] font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] disabled:opacity-60 transition-colors"
                     >
                       <span>{authBusy ? 'Signing in with Google…' : 'Continue with Google'}</span>
@@ -359,6 +438,45 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                     {errors.displayName && (
                       <p className="mt-1.5 text-sm font-medium text-[#D93D43]" role="alert">
                         {errors.displayName}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label htmlFor="onboard-username" className="block text-sm font-semibold text-[#201C2B]">
+                        Username
+                      </label>
+                      {authUser && usernameAvailability === 'checking' && (
+                        <span className="text-xs text-[#716D7D]">Checking…</span>
+                      )}
+                      {authUser && usernameAvailability === 'available' && !errors.username && (
+                        <span className="text-xs font-semibold text-[#175B40]">Available</span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[15px] font-semibold text-[#716D7D]">
+                        @
+                      </span>
+                      <input
+                        id="onboard-username"
+                        type="text"
+                        value={username}
+                        onChange={(e) => {
+                          const next = e.target.value.toLowerCase().replace(/^@+/, '');
+                          setUsername(next);
+                          setErrors((prev) => ({ ...prev, username: '' }));
+                        }}
+                        placeholder="maya_nepal"
+                        className="min-h-[48px] w-full rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] pl-8 pr-4 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <p className="mt-1 text-xs text-[#716D7D]">
+                      3–24 lowercase letters, numbers, or underscores. Used so friends can find you.
+                    </p>
+                    {errors.username && (
+                      <p className="mt-1 text-sm font-medium text-[#D93D43]" role="alert">
+                        {errors.username}
                       </p>
                     )}
                   </div>

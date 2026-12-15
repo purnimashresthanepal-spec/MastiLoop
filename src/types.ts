@@ -25,6 +25,7 @@ export interface AuthAccountInfo {
 
 export interface UserProfile {
   uid?: string;
+  username?: string;
   displayName: string;
   bio: string;
   country: string;
@@ -36,6 +37,9 @@ export interface UserProfile {
   ageConfirmed: boolean;
   isOnline?: boolean;
   lastActiveAt?: string;
+  joinDate?: string;
+  friendsCount?: number;
+  postsCount?: number;
   privacy: {
     discoverableBy: PrivacyLevel;
     messageRequests: MessageRequestSetting;
@@ -50,18 +54,53 @@ export interface UserProfile {
 
 export interface Person {
   id: string;
+  uid?: string;
+  username?: string;
   name: string;
   initials: string;
   avatarColor: string;
+  photoURL?: string;
+  country?: string;
   regionLabel: string;
   regionGroup: 'Nepal' | 'Nearby' | 'Worldwide';
   language: string;
   interests: string[];
   intro: string;
   activityStatus?: string;
+  isOnline?: boolean;
   isFriend: boolean;
   friendRequestSent?: boolean;
   favoriteGame: GameId;
+}
+
+export type FriendRequestStatus = 'pending' | 'accepted' | 'rejected';
+
+export type RelationshipStatus = 'friend' | 'incoming_pending' | 'outgoing_pending' | 'none';
+
+export interface FriendRequestItem {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  fromName: string;
+  fromUsername: string;
+  fromAvatarColor: string;
+  fromInitials: string;
+  fromPhotoURL?: string;
+  fromRegion: string;
+  fromLanguage: string;
+  status: FriendRequestStatus;
+}
+
+export interface FriendshipRecord {
+  id: string;
+  uidA: string;
+  uidB: string;
+  users: [string, string];
+}
+
+export interface BlockedUserRecord {
+  blockedUid: string;
+  blockedName: string;
 }
 
 export interface GameCatalogItem {

@@ -1,24 +1,23 @@
-# MastiLoop Stage 1 Security Specification
+# MastiLoop Stage 2 Security Specification
 
 ## 1. Data Invariants
-1. **Identity Ownership**: `/users/{userId}` and `/users/{userId}/private/info` can only be read, created, updated, or deleted by the authenticated, email-verified user whose `request.auth.uid == userId` and `data.uid == request.auth.uid`.
-2. **PII Isolation**: Email addresses (`email`) and auth provider metadata are strictly isolated inside `/users/{userId}/private/info` and are absent from `/users/{userId}`.
-3. **Immutability & Temporal Integrity**: `uid` and `createdAt` cannot be modified after creation; `createdAt`, `lastActiveAt`, and `updatedAt` must equal `request.time`.
-4. **Atomic Creation**: `/users/{userId}/private/info` cannot be orphaned; creation requires `existsAfter(/databases/$(database)/documents/users/$(userId))`.
-5. **Adult Eligibility & Bounds**: `ageConfirmed` must be `true`, `displayName` must be 2..28 characters, `bio` <= 240 characters, `interests` between 1 and 5 strings, and document IDs must match `^[a-zA-Z0-9_\-]+$` (<= 128 chars).
+1. **Identity Ownership & PII Isolation**: `/users/{userId}/private/info` remains strictly owner-only (`request.auth.uid == userId`). Public profiles at `/users/{userId}` exclude all PII and can only be listed when `discoverableBy == 'everyone'` (or own doc).
+2. **Unique Usernames (`/usernames/{username}`)**: Usernames must match `^[a-z0-9_]{3,24}$` and can only be created when `incoming().uid == request.auth.uid` and the owner's `/users/{uid}` exists; deletes require `existing().uid == request.auth.uid`. List queries on `/usernames` are disabled to prevent username enumeration.
+3. **Friend Requests (`/friendRequests/{requestId}`)**: `requestId` must equal `{fromUid}_{toUid}`, `fromUid == request.auth.uid`, `toUid != request.auth.uid`, initial `status == 'pending'`, target `/users/{toUid}` exists, and recipient has not blocked sender. Only recipient (`toUid`) may transition `pending` -> `accepted` or `rejected` (terminal state lock). Accepting atomically requires `existsAfter(/databases/$(database)/documents/friendships/{friendshipId})`.
+4. **Friendships (`/friendships/{friendshipId}`)**: `friendshipId` equals `{uidA}_{uidB}` with `uidA < uidB` and `users == [uidA, uidB]`. Creation requires atomic acceptance of the corresponding `friendRequests` doc (`getAfter(...) == 'accepted'`). List queries require `request.auth.uid in existing().users`. Either participant can delete to unfriend.
+5. **Blocks (`/users/{userId}/blocks/{blockedUid}`)**: Strictly owner-managed (`request.auth.uid == userId` and `blockedUid != userId`), enforcing Master Gate parent existence on create.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 All 12 payloads below MUST fail validation / security rules (`PERMISSION_DENIED`):
-
-1. **Unauthenticated read/write** (`auth: null` reading or writing `/users/u1`) -> Denied by `isVerifiedUser()`.
-2. **Unverified email spoofing** (`email_verified: false` writing `/users/u1`) -> Denied by `email_verified == true`.
-3. **Identity spoofing on create** (`auth.uid: "u1"` creating `/users/u2` or setting `data.uid: "u2"`) -> Denied by `isOwner(userId)` & `data.uid == request.auth.uid`.
-4. **Shadow / Ghost field injection** (adding `isAdmin: true` or `role: "moderator"` to `/users/u1`) -> Denied by `keys().hasOnly(...)` & `affectedKeys().hasOnly(...)`.
-5. **Cross-user PII read** (`auth.uid: "u2"` reading `/users/u1/private/info`) -> Denied by `isOwner(userId)`.
-6. **Blanket list query** (`list` on `/users` without `where('uid', '==', auth.uid)`) -> Denied by `existing().uid == request.auth.uid`.
-7. **ID poisoning** (150-char or slash-injected `{userId}` path) -> Denied by `isValidId(userId)`.
-8. **Value poisoning / displayName overflow** (`displayName` > 28 chars or empty, or non-hex `avatarColor`) -> Denied by `isValidUserPublicProfile()`.
-9. **Unbounded array injection** (`interests` with 6+ items or non-string first item) -> Denied by `interests.size() <= 5 && interests[0] is string`.
-10. **Immutable field mutation** (updating `createdAt` or `uid` on `/users/u1`) -> Denied by `incoming().createdAt == existing().createdAt && incoming().uid == existing().uid`.
-11. **Timestamp forgery** (client passes custom `Date` for `createdAt`, `lastActiveAt`, or `updatedAt` instead of `request.time`) -> Denied by `== request.time`.
-12. **Orphaned private PII write or invalid docId** (`docId: "other"` or creating `/users/u1/private/info` without `/users/u1`) -> Denied by `docId == 'info'` & `existsAfter(...)`.
+1. Unauthenticated read/write to `/users`, `/usernames`, `/friendRequests`, `/friendships`, or `/blocks`.
+2. Unverified email (`email_verified: false`) writing any collection.
+3. Blanket `list` on `/users` without `discoverableBy == 'everyone'` (e.g. attempting to list hidden `'nobody'` profiles).
+4. Reading `/users/{otherUid}/private/info` as non-owner.
+5. Claiming `/usernames/{handle}` with another user's `uid` or listing `/usernames`.
+6. Sending a friend request with `fromUid != request.auth.uid`, `toUid == fromUid`, non-pending status, or forged `requestId`.
+7. Updating a friend request as the sender (`fromUid`) to self-accept, or mutating a non-pending (`accepted`/`rejected`) request.
+8. Creating a friendship directly without an atomic accepted `friendRequests` write.
+9. Updating `/users/{uid}` with shadow/ghost fields (`isAdmin: true`) or modifying `uid` / `createdAt`.
+10. Injecting oversized strings (`username` > 24, `displayName` > 28, `bio` > 240) or invalid `avatarColor` / `username` characters.
+11. Sending a friend request to a user who has blocked the sender (`/users/{toUid}/blocks/{fromUid}`).
+12. Forging client-side `createdAt` or `updatedAt` timestamps instead of `request.time`.

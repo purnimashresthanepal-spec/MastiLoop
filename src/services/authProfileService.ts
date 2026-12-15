@@ -16,7 +16,10 @@ import {
 import type { AuthAccountInfo, UserProfile } from '../types';
 import {
   buildPrivateAccountPayload,
+  generateDefaultUsername,
+  PROFILE_LIMITS,
   sanitizeUserProfileForFirestore,
+  validateUsername,
   type FirestoreUserProfileDoc,
 } from '../utils/profileSyncLogic';
 
@@ -76,11 +79,97 @@ export async function fetchUserProfile(
   }
 }
 
+export async function checkUsernameAvailability(
+  rawUsername: string,
+  currentUid?: string,
+): Promise<{ available: boolean; normalized: string; error?: string }> {
+  const check = validateUsername(rawUsername);
+  if (!check.valid) {
+    return { available: false, normalized: check.normalized, error: check.error };
+  }
+  const path = `usernames/${check.normalized}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', check.normalized));
+    if (!snap.exists()) {
+      return { available: true, normalized: check.normalized };
+    }
+    const ownerUid = snap.data()?.uid;
+    if (currentUid && ownerUid === currentUid) {
+      return { available: true, normalized: check.normalized };
+    }
+    return {
+      available: false,
+      normalized: check.normalized,
+      error: `@${check.normalized} is already taken.`,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+async function resolveUniqueAvailableUsername(
+  desired: string,
+  uid: string,
+): Promise<string> {
+  const baseCheck = validateUsername(desired);
+  const candidateBase = baseCheck.valid
+    ? baseCheck.normalized
+    : generateDefaultUsername(desired, uid);
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate =
+      attempt === 0
+        ? candidateBase
+        : `${candidateBase.slice(0, PROFILE_LIMITS.USERNAME_MAX - 3)}_${Math.floor(10 + Math.random() * 89)}`;
+    const snap = await getDoc(doc(db, 'usernames', candidate));
+    if (!snap.exists() || snap.data()?.uid === uid) {
+      return candidate;
+    }
+  }
+  return generateDefaultUsername('member', `${uid}${Date.now().toString(36).slice(-3)}`);
+}
+
+export async function migrateStage1UserProfile(
+  authUser: AuthAccountInfo,
+  remoteDoc: Partial<FirestoreUserProfileDoc>,
+): Promise<{ username: string; friendsCount: number; postsCount: number }> {
+  const userPath = `users/${authUser.uid}`;
+  const seedHandle = generateDefaultUsername(
+    remoteDoc.displayName || authUser.displayName,
+    authUser.uid,
+  );
+
+  try {
+    const uniqueHandle = await resolveUniqueAvailableUsername(seedHandle, authUser.uid);
+    const batch = writeBatch(db);
+    const usernameSnap = await getDoc(doc(db, 'usernames', uniqueHandle));
+    if (!usernameSnap.exists()) {
+      batch.set(doc(db, 'usernames', uniqueHandle), {
+        uid: authUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'users', authUser.uid), {
+      username: uniqueHandle,
+      friendsCount: 0,
+      postsCount: 0,
+      isOnline: true,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { username: uniqueHandle, friendsCount: 0, postsCount: 0 };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
 export async function saveUserAccountAndProfile(
   authUser: AuthAccountInfo,
   profile: UserProfile,
   existsInFirestore: boolean,
-): Promise<void> {
+  previousUsername?: string,
+): Promise<string> {
   const userPath = `users/${authUser.uid}`;
   const privatePath = `users/${authUser.uid}/private/info`;
   const cleanPublic = sanitizeUserProfileForFirestore(profile, authUser);
@@ -88,9 +177,23 @@ export async function saveUserAccountAndProfile(
 
   if (!existsInFirestore) {
     try {
+      const resolvedUsername = await resolveUniqueAvailableUsername(
+        cleanPublic.username,
+        authUser.uid,
+      );
       const batch = writeBatch(db);
+      const existingHandleSnap = await getDoc(doc(db, 'usernames', resolvedUsername));
+      if (!existingHandleSnap.exists()) {
+        batch.set(doc(db, 'usernames', resolvedUsername), {
+          uid: authUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
       batch.set(doc(db, 'users', authUser.uid), {
         ...cleanPublic,
+        username: resolvedUsername,
+        friendsCount: 0,
+        postsCount: 0,
         createdAt: serverTimestamp(),
         lastActiveAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -101,7 +204,7 @@ export async function saveUserAccountAndProfile(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      return;
+      return resolvedUsername;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${userPath} & ${privatePath}`);
     }
@@ -109,6 +212,7 @@ export async function saveUserAccountAndProfile(
 
   try {
     const updatePayload: Record<string, unknown> = {
+      username: cleanPublic.username,
       displayName: cleanPublic.displayName,
       bio: cleanPublic.bio,
       country: cleanPublic.country,
@@ -127,8 +231,36 @@ export async function saveUserAccountAndProfile(
     if (cleanPublic.photoURL) {
       updatePayload.photoURL = cleanPublic.photoURL;
     }
+
+    if (previousUsername && previousUsername !== cleanPublic.username) {
+      const availability = await checkUsernameAvailability(cleanPublic.username, authUser.uid);
+      if (!availability.available) {
+        throw new Error(availability.error || 'That username is already taken.');
+      }
+
+      const batch = writeBatch(db);
+      const nextSnap = await getDoc(doc(db, 'usernames', cleanPublic.username));
+      if (!nextSnap.exists()) {
+        batch.set(doc(db, 'usernames', cleanPublic.username), {
+          uid: authUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      const oldSnap = await getDoc(doc(db, 'usernames', previousUsername));
+      if (oldSnap.exists() && oldSnap.data()?.uid === authUser.uid) {
+        batch.delete(doc(db, 'usernames', previousUsername));
+      }
+      batch.update(doc(db, 'users', authUser.uid), updatePayload);
+      await batch.commit();
+      return cleanPublic.username;
+    }
+
     await updateDoc(doc(db, 'users', authUser.uid), updatePayload);
+    return cleanPublic.username;
   } catch (error) {
+    if (error instanceof Error && error.message.includes('already taken')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
@@ -164,6 +296,23 @@ export async function syncProgressToFirestore(
   }
 }
 
+export async function syncFriendsCountToFirestore(
+  uid: string,
+  friendsCount: number,
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  const safeCount = Math.max(0, Math.min(100_000, Math.floor(friendsCount)));
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      friendsCount: safeCount,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
 export async function updatePresenceStatus(uid: string, isOnline: boolean): Promise<void> {
   const userPath = `users/${uid}`;
   try {
@@ -177,12 +326,18 @@ export async function updatePresenceStatus(uid: string, isOnline: boolean): Prom
   }
 }
 
-export async function deleteUserAccountData(uid: string): Promise<void> {
+export async function deleteUserAccountData(uid: string, username?: string): Promise<void> {
   const userPath = `users/${uid}`;
   try {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'users', uid, 'private', 'info'));
     batch.delete(doc(db, 'users', uid));
+    if (username && validateUsername(username).valid) {
+      const handleSnap = await getDoc(doc(db, 'usernames', username));
+      if (handleSnap.exists() && handleSnap.data()?.uid === uid) {
+        batch.delete(doc(db, 'usernames', username));
+      }
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, userPath);

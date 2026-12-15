@@ -13,7 +13,10 @@ import { INITIAL_APP_STATE, INITIAL_TWO_TRUTHS } from './data/seedData';
 import type {
   AppState,
   AuthAccountInfo,
+  BlockedUserRecord,
   Conversation,
+  FriendRequestItem,
+  FriendshipRecord,
   GameId,
   Person,
   Room,
@@ -25,16 +28,34 @@ import type {
 import {
   deleteUserAccountData,
   fetchUserProfile,
+  migrateStage1UserProfile,
   saveUserAccountAndProfile,
   signInWithGoogle,
   signOutFromFirebase,
+  syncFriendsCountToFirestore,
   syncProgressToFirestore,
   toAuthAccountInfo,
   updatePresenceStatus,
 } from './services/authProfileService';
+import {
+  acceptFriendRequestDoc,
+  blockUserDoc,
+  cancelFriendRequestDoc,
+  fetchDiscoverableUsers,
+  fetchMissingFriendProfiles,
+  rejectFriendRequestDoc,
+  removeFriendshipDoc,
+  sendFriendRequestToUser,
+  subscribeToBlocks,
+  subscribeToFriendRequests,
+  subscribeToFriendships,
+  unblockUserDoc,
+  type RemotePublicUserDoc,
+} from './services/discoveryService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canStartDirectCall } from './utils/callLogic';
+import { mapRemoteUserToPerson, splitFriendRequestsForUser } from './utils/discoveryLogic';
 import { mergeAuthAndFirestoreProfile } from './utils/profileSyncLogic';
 import { OrbitLogo } from './components/OrbitLogo';
 import { Avatar } from './components/Avatar';
@@ -126,7 +147,15 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthAccountInfo | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [remoteUsers, setRemoteUsers] = useState<RemotePublicUserDoc[]>([]);
+  const [loadingRemoteUsers, setLoadingRemoteUsers] = useState(false);
+  const [remoteUsersError, setRemoteUsersError] = useState<string | null>(null);
+  const [friendRequests, setFriendRequests] = useState<FriendRequestItem[]>([]);
+  const [friendships, setFriendships] = useState<FriendshipRecord[]>([]);
+  const [friendshipsLoaded, setFriendshipsLoaded] = useState(false);
+  const [blockedRecords, setBlockedRecords] = useState<BlockedUserRecord[]>([]);
   const hasRemoteProfileDocRef = useRef(false);
+  const syncedUsernameRef = useRef<string | undefined>(undefined);
   const stateRef = useRef(state);
   stateRef.current = state;
   const [confettiBurst, setConfettiBurst] = useState<ConfettiBurst | null>(null);
@@ -192,7 +221,13 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
         hasRemoteProfileDocRef.current = false;
+        syncedUsernameRef.current = undefined;
         setAuthUser(null);
+        setRemoteUsers([]);
+        setFriendRequests([]);
+        setFriendships([]);
+        setFriendshipsLoaded(false);
+        setBlockedRecords([]);
         setAuthReady(true);
         return;
       }
@@ -204,11 +239,26 @@ export default function App() {
       try {
         const remoteDoc = await fetchUserProfile(account.uid);
         if (remoteDoc) {
+          let hydratedRemote = remoteDoc;
+          if (
+            typeof remoteDoc.username !== 'string' ||
+            typeof remoteDoc.friendsCount !== 'number' ||
+            typeof remoteDoc.postsCount !== 'number'
+          ) {
+            const migrated = await migrateStage1UserProfile(account, remoteDoc);
+            hydratedRemote = { ...remoteDoc, ...migrated };
+          }
           hasRemoteProfileDocRef.current = true;
+          const mergedProfile = mergeAuthAndFirestoreProfile(
+            stateRef.current.profile,
+            account,
+            hydratedRemote,
+          );
+          syncedUsernameRef.current = mergedProfile.username;
           setState((prev) => ({
             ...prev,
             onboardingComplete: true,
-            profile: mergeAuthAndFirestoreProfile(prev.profile, account, remoteDoc),
+            profile: mergeAuthAndFirestoreProfile(prev.profile, account, hydratedRemote),
           }));
           void updatePresenceStatus(account.uid, true).catch(() => {});
         } else {
@@ -218,21 +268,100 @@ export default function App() {
             ...prev,
             profile: mergeAuthAndFirestoreProfile(prev.profile, account, null),
           }));
-          if (stateRef.current.onboardingComplete) {
-            await saveUserAccountAndProfile(account, merged, false);
-            hasRemoteProfileDocRef.current = true;
-          }
+          const savedUsername = await saveUserAccountAndProfile(account, merged, false);
+          hasRemoteProfileDocRef.current = true;
+          syncedUsernameRef.current = savedUsername;
+          setState((prev) => ({
+            ...prev,
+            profile: {
+              ...prev.profile,
+              username: savedUsername,
+              friendsCount: 0,
+              postsCount: 0,
+            },
+          }));
+          showToast('Google profile created and synced to Firebase.');
         }
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Unable to sync profile.';
+        const msg = error instanceof Error ? error.message : 'Unable to sync profile to Firebase.';
         console.error(msg);
+        setAuthError(msg);
+        showToast('Signed in, but could not sync profile to Firestore yet.', 'warning');
       } finally {
         setAuthReady(true);
       }
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [showToast]);
+
+  const loadRemoteDirectory = useCallback(async () => {
+    if (!authUser) return;
+    setLoadingRemoteUsers(true);
+    setRemoteUsersError(null);
+    try {
+      const users = await fetchDiscoverableUsers();
+      setRemoteUsers(users);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not load global profiles.';
+      setRemoteUsersError(msg);
+    } finally {
+      setLoadingRemoteUsers(false);
+    }
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authReady || !authUser) return;
+
+    void loadRemoteDirectory();
+
+    const unsubRequests = subscribeToFriendRequests(authUser.uid, (reqs) => {
+      setFriendRequests(reqs);
+    });
+    const unsubFriendships = subscribeToFriendships(authUser.uid, (records) => {
+      setFriendships(records);
+      setFriendshipsLoaded(true);
+    });
+    const unsubBlocks = subscribeToBlocks(authUser.uid, (blocks) => {
+      setBlockedRecords(blocks);
+    });
+
+    return () => {
+      unsubRequests();
+      unsubFriendships();
+      unsubBlocks();
+    };
+  }, [authReady, authUser, loadRemoteDirectory]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || !friendshipsLoaded) return;
+    const friendUids = friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA));
+    const loadedSet = new Set(remoteUsers.map((u) => u.uid));
+    const missing = friendUids.filter((uid) => !loadedSet.has(uid));
+    if (missing.length > 0) {
+      void fetchMissingFriendProfiles(friendUids, loadedSet)
+        .then((extra) => {
+          if (extra.length === 0) return;
+          setRemoteUsers((prev) => {
+            const byUid = new Map(prev.map((u) => [u.uid, u]));
+            for (const item of extra) byUid.set(item.uid, item);
+            return Array.from(byUid.values());
+          });
+        })
+        .catch(() => {});
+    }
+
+    if (
+      hasRemoteProfileDocRef.current &&
+      friendUids.length !== (stateRef.current.profile.friendsCount ?? 0)
+    ) {
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, friendsCount: friendUids.length },
+      }));
+      void syncFriendsCountToFirestore(authUser.uid, friendUids.length).catch(() => {});
+    }
+  }, [authReady, authUser, friendships, friendshipsLoaded, remoteUsers]);
 
   useEffect(() => {
     if (!authReady || !authUser || typeof document === 'undefined') return;
@@ -374,9 +503,19 @@ export default function App() {
     setActiveTab(initialTab ?? 'home');
     setActiveGame(null);
     if (authUser) {
-      void saveUserAccountAndProfile(authUser, mergedProfile, hasRemoteProfileDocRef.current)
-        .then(() => {
+      void saveUserAccountAndProfile(
+        authUser,
+        mergedProfile,
+        hasRemoteProfileDocRef.current,
+        syncedUsernameRef.current,
+      )
+        .then((savedUsername) => {
           hasRemoteProfileDocRef.current = true;
+          syncedUsernameRef.current = savedUsername;
+          setState((prev) => ({
+            ...prev,
+            profile: { ...prev.profile, username: savedUsername },
+          }));
         })
         .catch((error) => {
           console.error(error);
@@ -493,6 +632,23 @@ export default function App() {
   };
 
   const handleSendFriendRequest = (personId: string) => {
+    if (authUser) {
+      const target = remoteUsers.find((u) => u.uid === personId);
+      const personPayload: Pick<Person, 'id' | 'uid'> = {
+        id: personId,
+        uid: target?.uid ?? personId,
+      };
+      void sendFriendRequestToUser(authUser.uid, state.profile, personPayload)
+        .then(() => {
+          showToast('Friend request sent!');
+        })
+        .catch((error) => {
+          const msg = error instanceof Error ? error.message : 'Unable to send friend request.';
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+
     setState((prev) => ({
       ...prev,
       people: prev.people.map((p) =>
@@ -500,6 +656,66 @@ export default function App() {
       ),
     }));
     showToast('Request sent. You’ll see an update if they accept.');
+  };
+
+  const handleAcceptFriendRequest = (req: FriendRequestItem) => {
+    void acceptFriendRequestDoc(req)
+      .then(() => {
+        showToast(`You and ${req.fromName} are now friends!`);
+      })
+      .catch((error) => {
+        const msg = error instanceof Error ? error.message : 'Could not accept friend request.';
+        showToast(msg, 'warning');
+      });
+  };
+
+  const handleRejectFriendRequest = (requestId: string) => {
+    void rejectFriendRequestDoc(requestId)
+      .then(() => {
+        showToast('Friend request declined.', 'info');
+      })
+      .catch(() => {
+        showToast('Unable to update friend request.', 'warning');
+      });
+  };
+
+  const handleCancelFriendRequest = (requestId: string) => {
+    void cancelFriendRequestDoc(requestId)
+      .then(() => {
+        showToast('Friend request cancelled.', 'info');
+      })
+      .catch(() => {
+        showToast('Unable to cancel request.', 'warning');
+      });
+  };
+
+  const handleRemoveFriend = (person: Person) => {
+    const targetUid = person.uid || person.id;
+    if (authUser) {
+      const matchingReqIds = friendRequests
+        .filter(
+          (r) =>
+            (r.fromUid === authUser.uid && r.toUid === targetUid) ||
+            (r.toUid === authUser.uid && r.fromUid === targetUid),
+        )
+        .map((r) => r.id);
+      void removeFriendshipDoc(authUser.uid, targetUid, matchingReqIds)
+        .then(() => {
+          showToast(`Removed ${person.name} from your friends.`, 'info');
+        })
+        .catch(() => {
+          showToast('Unable to remove friend right now.', 'warning');
+        });
+      return;
+    }
+
+    setState((prev) => ({
+      ...prev,
+      people: prev.people.map((p) =>
+        p.id === person.id ? { ...p, isFriend: false, friendRequestSent: false } : p,
+      ),
+    }));
+    showToast(`Removed ${person.name} from your friends.`, 'info');
   };
 
   const handleInviteToGame = (person: Person, gameId: GameId) => {
@@ -546,6 +762,11 @@ export default function App() {
         callSession.endCall(true);
       }
     }
+    if (authUser && hasRemoteProfileDocRef.current) {
+      void blockUserDoc(authUser.uid, personId, personName).catch((err) => {
+        console.error(err);
+      });
+    }
     setState((prev) => ({
       ...prev,
       blockedPersonIds: prev.blockedPersonIds.includes(personId)
@@ -557,6 +778,11 @@ export default function App() {
   };
 
   const handleUnblockPerson = (personId: string) => {
+    if (authUser && hasRemoteProfileDocRef.current) {
+      void unblockUserDoc(authUser.uid, personId).catch((err) => {
+        console.error(err);
+      });
+    }
     setState((prev) => ({
       ...prev,
       blockedPersonIds: prev.blockedPersonIds.filter((id) => id !== personId),
@@ -834,21 +1060,33 @@ export default function App() {
     showToast('Message request ignored.', 'info');
   };
 
-  const handleUpdateProfile = (next: UserProfile) => {
-    setState((prev) => ({ ...prev, profile: next }));
+  const handleUpdateProfile = async (next: UserProfile): Promise<boolean> => {
     if (authUser) {
-      void saveUserAccountAndProfile(authUser, next, hasRemoteProfileDocRef.current)
-        .then(() => {
-          hasRemoteProfileDocRef.current = true;
-          showToast('Profile and preferences synced to Firebase.');
-        })
-        .catch((error) => {
-          console.error(error);
-          showToast('Saved locally, but Firebase sync failed.', 'warning');
-        });
-      return;
+      try {
+        const savedHandle = await saveUserAccountAndProfile(
+          authUser,
+          next,
+          hasRemoteProfileDocRef.current,
+          syncedUsernameRef.current,
+        );
+        hasRemoteProfileDocRef.current = true;
+        syncedUsernameRef.current = savedHandle;
+        setState((prev) => ({
+          ...prev,
+          profile: { ...next, username: savedHandle },
+        }));
+        showToast('Profile and preferences synced to Firebase.');
+        return true;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Saved locally, but Firebase sync failed.';
+        console.error(error);
+        showToast(msg, 'warning');
+        return false;
+      }
     }
+    setState((prev) => ({ ...prev, profile: next }));
     showToast('Profile and preferences saved.');
+    return true;
   };
 
   const handleResetApp = () => {
@@ -856,14 +1094,20 @@ export default function App() {
     setPendingPermission(null);
     if (authUser && hasRemoteProfileDocRef.current) {
       const uid = authUser.uid;
-      void deleteUserAccountData(uid)
+      const username = syncedUsernameRef.current;
+      void deleteUserAccountData(uid, username)
         .then(() => signOutFromFirebase())
         .catch((err) => console.error(err));
     } else if (authUser) {
       void signOutFromFirebase().catch(() => {});
     }
     hasRemoteProfileDocRef.current = false;
+    syncedUsernameRef.current = undefined;
     setAuthUser(null);
+    setRemoteUsers([]);
+    setFriendRequests([]);
+    setFriendships([]);
+    setBlockedRecords([]);
     window.localStorage.removeItem(STORAGE_KEY);
     setState(INITIAL_APP_STATE);
     setProfileOpen(false);
@@ -947,6 +1191,30 @@ export default function App() {
     callSession.activeCall?.kind === 'direct'
       ? state.conversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
       : null;
+
+  const liveFriendUids = authUser
+    ? friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA))
+    : state.people.filter((p) => p.isFriend).map((p) => p.id);
+
+  const liveSplitRequests = authUser
+    ? splitFriendRequestsForUser(friendRequests, authUser.uid)
+    : { incomingPending: [] as FriendRequestItem[], outgoingPending: [] as FriendRequestItem[] };
+
+  const liveOutgoingUids = authUser
+    ? liveSplitRequests.outgoingPending.map((r) => r.toUid)
+    : state.people.filter((p) => p.friendRequestSent).map((p) => p.id);
+
+  const effectiveBlockedIds = authUser
+    ? blockedRecords.map((b) => b.blockedUid)
+    : state.blockedPersonIds;
+
+  const effectivePeople: Person[] = authUser
+    ? remoteUsers
+        .filter((u) => u.uid !== authUser.uid)
+        .map((u) =>
+          mapRemoteUserToPerson(u, new Set(liveFriendUids), new Set(liveOutgoingUids)),
+        )
+    : state.people;
 
   if (!state.onboardingComplete) {
     return (
@@ -1092,18 +1360,30 @@ export default function App() {
 
           {activeTab === 'explore' && (
             <ExploreView
-              people={state.people}
+              people={effectivePeople}
               communities={state.communities}
               joinedCommunityIds={state.joinedCommunityIds}
-              blockedIds={state.blockedPersonIds}
+              blockedIds={effectiveBlockedIds}
+              selfUid={authUser?.uid}
+              isLiveMode={Boolean(authUser)}
+              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
+              peopleError={authUser ? remoteUsersError : null}
+              incomingRequests={liveSplitRequests.incomingPending}
+              outgoingRequestUids={liveOutgoingUids}
+              friendUids={liveFriendUids}
+              onRefreshPeople={() => void loadRemoteDirectory()}
               onSendFriendRequest={handleSendFriendRequest}
+              onAcceptFriendRequest={handleAcceptFriendRequest}
+              onRejectFriendRequest={handleRejectFriendRequest}
+              onCancelFriendRequest={handleCancelFriendRequest}
+              onRemoveFriend={handleRemoveFriend}
               onInviteToGame={handleInviteToGame}
               onMessagePerson={handleMessagePerson}
               onToggleJoinCommunity={handleToggleJoinCommunity}
               onOpenCommunityRoom={handleOpenCommunityRoom}
-              onBlockPerson={(person) => handleBlockPerson(person.id, person.name)}
+              onBlockPerson={(person) => handleBlockPerson(person.uid ?? person.id, person.name)}
               onReportPerson={(person) =>
-                setReportTarget({ type: 'person', id: person.id, name: person.name })
+                setReportTarget({ type: 'person', id: person.uid ?? person.id, name: person.name })
               }
             />
           )}
@@ -1264,8 +1544,10 @@ export default function App() {
           authUser={authUser}
           authReady={authReady}
           authBusy={authBusy}
-          people={state.people}
-          blockedIds={state.blockedPersonIds}
+          people={effectivePeople}
+          blockedIds={effectiveBlockedIds}
+          blockedRecords={blockedRecords}
+          friendsCount={authUser ? liveFriendUids.length : state.people.filter((p) => p.isFriend).length}
           reports={state.reports}
           onClose={() => setProfileOpen(false)}
           onGoogleSignIn={handleGoogleSignIn}

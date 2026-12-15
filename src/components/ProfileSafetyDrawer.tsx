@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
+  Calendar,
   Check,
   Cloud,
   Flame,
@@ -9,11 +10,13 @@ import {
   ShieldCheck,
   Trash2,
   UserRound,
+  Users,
   X,
 } from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
 import type {
   AuthAccountInfo,
+  BlockedUserRecord,
   MessageRequestSetting,
   Person,
   PrivacyLevel,
@@ -21,6 +24,8 @@ import type {
   UserProfile,
 } from '../types';
 import { getInitials, getStreakSnapshot } from '../utils/appLogic';
+import { checkUsernameAvailability } from '../services/authProfileService';
+import { validateUsername } from '../utils/profileSyncLogic';
 import {
   isSoundEffectsEnabled,
   playTapSound,
@@ -35,11 +40,13 @@ interface ProfileSafetyDrawerProps {
   authBusy: boolean;
   people: Person[];
   blockedIds: string[];
+  blockedRecords?: BlockedUserRecord[];
+  friendsCount?: number;
   reports: SafetyReport[];
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
-  onUpdateProfile: (next: UserProfile) => void;
+  onUpdateProfile: (next: UserProfile) => Promise<boolean | void> | void;
   onUnblockPerson: (personId: string) => void;
   onResetApp: () => void;
 }
@@ -47,10 +54,11 @@ interface ProfileSafetyDrawerProps {
 export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   profile,
   authUser,
-  authReady,
   authBusy,
   people,
   blockedIds,
+  blockedRecords = [],
+  friendsCount,
   reports,
   onClose,
   onGoogleSignIn,
@@ -61,6 +69,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 }) => {
   const [section, setSection] = useState<'profile' | 'privacy' | 'safety'>('profile');
   const [displayName, setDisplayName] = useState(profile.displayName);
+  const [username, setUsername] = useState(profile.username || 'alex_orbit');
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+  const [savingProfile, setSavingProfile] = useState(false);
   const [bio, setBio] = useState(profile.bio);
   const [country, setCountry] = useState(profile.country);
   const [language, setLanguage] = useState(profile.language);
@@ -68,8 +80,73 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => isSoundEffectsEnabled());
 
-  const blockedPeople = people.filter((p) => blockedIds.includes(p.id));
+  useEffect(() => {
+    setDisplayName(profile.displayName);
+    setUsername(profile.username || 'alex_orbit');
+    setBio(profile.bio);
+    setCountry(profile.country);
+    setLanguage(profile.language);
+    setInterests(profile.interests);
+  }, [profile]);
+
+  useEffect(() => {
+    const normalizedCurrent = (profile.username || '').toLowerCase();
+    const cleaned = username.trim().replace(/^@+/, '').toLowerCase();
+    if (!authUser || !cleaned || cleaned === normalizedCurrent) {
+      setUsernameStatus('idle');
+      return;
+    }
+    const validation = validateUsername(cleaned);
+    if (!validation.valid) {
+      setUsernameStatus('idle');
+      return;
+    }
+    setUsernameStatus('checking');
+    const timer = window.setTimeout(() => {
+      void checkUsernameAvailability(validation.normalized, authUser.uid)
+        .then((res) => {
+          setUsernameStatus(res.available ? 'available' : 'taken');
+          if (!res.available && res.error) {
+            setUsernameError(res.error);
+          }
+        })
+        .catch(() => {
+          setUsernameStatus('idle');
+        });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [authUser, profile.username, username]);
+
   const streak = getStreakSnapshot(profile.streak);
+  const resolvedFriendsCount = friendsCount ?? profile.friendsCount ?? people.filter((p) => p.isFriend).length;
+  const resolvedPostsCount = profile.postsCount ?? 0;
+
+  const blockedEntries = (() => {
+    const map = new Map<string, { id: string; name: string; initials: string; color: string; photoURL?: string }>();
+    for (const p of people) {
+      if (blockedIds.includes(p.id) || (p.uid && blockedIds.includes(p.uid))) {
+        const key = p.uid ?? p.id;
+        map.set(key, {
+          id: key,
+          name: p.name,
+          initials: p.initials,
+          color: p.avatarColor,
+          photoURL: p.photoURL,
+        });
+      }
+    }
+    for (const rec of blockedRecords) {
+      if (!map.has(rec.blockedUid)) {
+        map.set(rec.blockedUid, {
+          id: rec.blockedUid,
+          name: rec.blockedName,
+          initials: getInitials(rec.blockedName),
+          color: '#716D7D',
+        });
+      }
+    }
+    return Array.from(map.values());
+  })();
 
   const toggleInterest = (item: string) => {
     setInterests((prev) =>
@@ -77,22 +154,39 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     );
   };
 
-  const handleSaveProfile = (event: React.FormEvent) => {
+  const handleSaveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
-    const cleaned = displayName.trim() || profile.displayName;
-    onUpdateProfile({
-      ...profile,
-      displayName: cleaned,
-      avatarInitials: getInitials(cleaned),
-      bio: bio.trim(),
-      country,
-      language,
-      interests: interests.length > 0 ? interests : ['Games'],
-    });
+    const cleanedName = displayName.trim() || profile.displayName;
+    const handleCheck = validateUsername(username);
+    if (!handleCheck.valid) {
+      setUsernameError(handleCheck.error || 'Please choose a valid username.');
+      return;
+    }
+    if (usernameStatus === 'taken') {
+      setUsernameError(`@${handleCheck.normalized} is already taken.`);
+      return;
+    }
+
+    setUsernameError(null);
+    setSavingProfile(true);
+    try {
+      await onUpdateProfile({
+        ...profile,
+        username: handleCheck.normalized,
+        displayName: cleanedName,
+        avatarInitials: getInitials(cleanedName),
+        bio: bio.trim(),
+        country,
+        language,
+        interests: interests.length > 0 ? interests : ['Games'],
+      });
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const updatePrivacy = (patch: Partial<UserProfile['privacy']>) => {
-    onUpdateProfile({
+    void onUpdateProfile({
       ...profile,
       privacy: { ...profile.privacy, ...patch },
     });
@@ -135,7 +229,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 </span>
               </div>
               <p className="truncate text-sm text-[#716D7D]">
-                {profile.country} · {profile.language}
+                @{profile.username || 'alex_orbit'} · {profile.country} · {profile.language}
               </p>
             </div>
           </div>
@@ -172,7 +266,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {section === 'profile' && (
-            <form onSubmit={handleSaveProfile} className="space-y-5">
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-5">
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
@@ -203,12 +297,42 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     <button
                       type="button"
                       onClick={() => void onGoogleSignIn()}
-                      disabled={!authReady || authBusy}
+                      disabled={authBusy}
                       className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
                     >
                       {authBusy ? 'Connecting…' : 'Sign in with Google'}
                     </button>
                   )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5" data-testid="profile-stats-grid">
+                <div className="rounded-2xl border border-[#E7E3F3] bg-white p-3 text-center">
+                  <p className="font-display text-lg font-semibold text-[#201C2B] tabular-nums">
+                    {resolvedFriendsCount}
+                  </p>
+                  <p className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-[#716D7D]">
+                    <Users className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                    Friends
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-[#E7E3F3] bg-white p-3 text-center">
+                  <p className="font-display text-lg font-semibold text-[#201C2B] tabular-nums">
+                    {resolvedPostsCount}
+                  </p>
+                  <p className="mt-0.5 text-xs font-medium text-[#716D7D]">Posts</p>
+                </div>
+                <div className="rounded-2xl border border-[#E7E3F3] bg-white p-3 text-center">
+                  <p className="font-display text-sm font-semibold text-[#201C2B] leading-tight">
+                    {(() => {
+                      const label = (profile.joinDate || 'Joined Recently').replace(/^Joined\s+/i, '');
+                      return label.charAt(0).toUpperCase() + label.slice(1);
+                    })()}
+                  </p>
+                  <p className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[#716D7D]">
+                    <Calendar className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
+                    Joined
+                  </p>
                 </div>
               </div>
 
@@ -226,6 +350,40 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     ? 'Today’s check-in is complete — see you tomorrow!'
                     : 'Complete a daily check-in, mini-game, or message today to extend your streak.'}
                 </p>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label htmlFor="prof-username" className="block text-sm font-semibold text-[#201C2B]">
+                    Username
+                  </label>
+                  {authUser && usernameStatus === 'checking' && (
+                    <span className="text-xs text-[#716D7D]">Checking…</span>
+                  )}
+                  {authUser && usernameStatus === 'available' && !usernameError && (
+                    <span className="text-xs font-semibold text-[#175B40]">Available</span>
+                  )}
+                </div>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[15px] font-semibold text-[#716D7D]">
+                    @
+                  </span>
+                  <input
+                    id="prof-username"
+                    type="text"
+                    value={username}
+                    onChange={(e) => {
+                      setUsername(e.target.value.toLowerCase().replace(/^@+/, ''));
+                      setUsernameError(null);
+                    }}
+                    className="min-h-[46px] w-full rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] pl-8 pr-4 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                {usernameError && (
+                  <p className="mt-1 text-xs font-medium text-[#D93D43]" role="alert">
+                    {usernameError}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -319,9 +477,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
               <button
                 type="submit"
-                className="min-h-[46px] w-full rounded-[14px] bg-[#6C4CF1] px-5 text-[15px] font-semibold text-white hover:bg-[#5738DB]"
+                disabled={savingProfile}
+                className="min-h-[46px] w-full rounded-[14px] bg-[#6C4CF1] px-5 text-[15px] font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
               >
-                Save profile
+                {savingProfile ? 'Saving…' : 'Save profile'}
               </button>
             </form>
           )}
@@ -434,23 +593,29 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
               <div className="space-y-2.5">
                 <h3 className="text-sm font-semibold text-[#201C2B]">
-                  Blocked users ({blockedPeople.length})
+                  Blocked users ({blockedEntries.length})
                 </h3>
-                {blockedPeople.length === 0 ? (
+                {blockedEntries.length === 0 ? (
                   <p className="text-sm text-[#716D7D]">
                     You haven’t blocked anyone.
                   </p>
                 ) : (
                   <div className="rounded-2xl border border-[#E7E3F3] divide-y divide-[#F1EEF8]">
-                    {blockedPeople.map((person) => (
-                      <div key={person.id} className="flex items-center justify-between p-3.5">
+                    {blockedEntries.map((entry) => (
+                      <div key={entry.id} className="flex items-center justify-between p-3.5">
                         <div className="flex items-center gap-3">
-                          <Avatar initials={person.initials} color={person.avatarColor} size="sm" alt={person.name} />
-                          <span className="text-sm font-semibold text-[#201C2B]">{person.name}</span>
+                          <Avatar
+                            initials={entry.initials}
+                            color={entry.color}
+                            photoUrl={entry.photoURL}
+                            size="sm"
+                            alt={entry.name}
+                          />
+                          <span className="text-sm font-semibold text-[#201C2B]">{entry.name}</span>
                         </div>
                         <button
                           type="button"
-                          onClick={() => onUnblockPerson(person.id)}
+                          onClick={() => onUnblockPerson(entry.id)}
                           className="min-h-[38px] rounded-xl border border-[#DDD7EE] px-3 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
                           Unblock
@@ -485,7 +650,6 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 )}
               </div>
 
-              {/* Destructive account control clearly separated */}
               <div className="border-t border-[#EFEBF9] pt-5 space-y-3">
                 <h3 className="text-sm font-semibold text-[#D93D43]">Account & local data</h3>
                 {!confirmDelete ? (

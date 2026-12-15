@@ -2,7 +2,7 @@
   "entities": {
     "UserPublicProfile": {
       "title": "UserPublicProfile",
-      "description": "Stage 1 MastiLoop user profile stored at /users/{userId} without PII.",
+      "description": "MastiLoop user profile stored at /users/{userId} without PII.",
       "type": "object",
       "properties": {
         "uid": {
@@ -11,6 +11,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Firebase Auth user ID matching the document ID."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Unique lowercase MastiLoop handle."
         },
         "displayName": {
           "type": "string",
@@ -55,7 +62,7 @@
         "photoURL": {
           "type": "string",
           "maxLength": 512,
-          "description": "Optional profile photo URL from Firebase Auth."
+          "description": "Optional profile photo URL from Firebase Auth or Storage."
         },
         "ageConfirmed": {
           "type": "boolean",
@@ -83,6 +90,14 @@
         "isOnline": {
           "type": "boolean",
           "description": "Current online presence state."
+        },
+        "friendsCount": {
+          "type": "integer",
+          "description": "Confirmed friends count."
+        },
+        "postsCount": {
+          "type": "integer",
+          "description": "Published posts count."
         },
         "badges": {
           "type": "array",
@@ -127,6 +142,7 @@
       },
       "required": [
         "uid",
+        "username",
         "displayName",
         "bio",
         "country",
@@ -140,6 +156,8 @@
         "callsAllowedFrom",
         "showActivityStatus",
         "isOnline",
+        "friendsCount",
+        "postsCount",
         "badges",
         "gamesPlayed",
         "dailyChallengeCompleted",
@@ -200,16 +218,214 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Unique username reservation stored at /usernames/{username}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID owning this username."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when username was claimed."
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request stored at /friendRequests/{requestId} where requestId is {fromUid}_{toUid}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic request ID {fromUid}_{toUid}."
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender UID."
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Recipient UID."
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Sender display name."
+        },
+        "fromUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Sender username."
+        },
+        "fromAvatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Sender avatar color."
+        },
+        "fromInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Sender initials."
+        },
+        "fromPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional sender photo URL."
+        },
+        "fromRegion": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Sender country or region."
+        },
+        "fromLanguage": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Sender primary language."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"],
+          "description": "Request workflow state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status update."
+        }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "toUid",
+        "fromName",
+        "fromUsername",
+        "fromAvatarColor",
+        "fromInitials",
+        "fromRegion",
+        "fromLanguage",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Accepted friendship stored at /friendships/{friendshipId} with sorted UIDs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sorted deterministic ID {uidA}_{uidB}."
+        },
+        "uidA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Lexicographically smaller UID."
+        },
+        "uidB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Lexicographically larger UID."
+        },
+        "users": {
+          "type": "array",
+          "description": "Two-element list [uidA, uidB] for array-contains queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when friendship was established."
+        }
+      },
+      "required": ["id", "uidA", "uidB", "users", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "User block entry stored at /users/{userId}/blocks/{blockedUid}.",
+      "type": "object",
+      "properties": {
+        "blockedUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Blocked user UID."
+        },
+        "blockedName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Display name at time of block."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of block creation."
+        }
+      },
+      "required": ["blockedUid", "blockedName", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserPublicProfile",
-      "description": "Authenticated user profile (non-PII fields, presence, privacy preferences, streak)."
+      "description": "User profile (non-PII fields, username, discovery preference, presence, counts, streak)."
     },
     "/users/{userId}/private/{docId}": {
       "schema": "UserPrivateAccount",
       "description": "Isolated owner-only PII document (/users/{userId}/private/info)."
+    },
+    "/users/{userId}/blocks/{blockedUid}": {
+      "schema": "UserBlock",
+      "description": "Blocked users list owned by {userId}."
+    },
+    "/usernames/{username}": {
+      "schema": "UsernameClaim",
+      "description": "Unique lowercase username reservations."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": "FriendRequest",
+      "description": "Pending, accepted, or rejected friend requests between two users."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": "Friendship",
+      "description": "Confirmed bidirectional friendships."
     }
   }
 }

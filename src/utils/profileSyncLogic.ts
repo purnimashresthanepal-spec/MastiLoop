@@ -5,6 +5,9 @@ import { getInitials } from './appLogic';
 export const PROFILE_LIMITS = {
   UID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   UID_MAX: 128,
+  USERNAME_PATTERN: /^[a-z0-9_]+$/,
+  USERNAME_MIN: 3,
+  USERNAME_MAX: 24,
   DISPLAY_NAME_MIN: 2,
   DISPLAY_NAME_MAX: 28,
   BIO_MAX: 240,
@@ -24,6 +27,7 @@ export const PROFILE_LIMITS = {
 
 export interface FirestoreUserProfileDoc {
   uid: string;
+  username: string;
   displayName: string;
   bio: string;
   country: string;
@@ -38,12 +42,17 @@ export interface FirestoreUserProfileDoc {
   callsAllowedFrom: 'everyone' | 'friends' | 'nobody';
   showActivityStatus: boolean;
   isOnline: boolean;
+  friendsCount: number;
+  postsCount: number;
   badges: string[];
   gamesPlayed: number;
   dailyChallengeCompleted: boolean;
   streakCurrent: number;
   streakBest: number;
   streakLastActiveDate?: string;
+  createdAt?: unknown;
+  lastActiveAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface FirestorePrivateAccountDoc {
@@ -65,6 +74,84 @@ function clampInt(value: number | undefined | null, max = 1_000_000): number {
   return Math.max(0, Math.min(max, Math.floor(value)));
 }
 
+export function normalizeUsername(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, PROFILE_LIMITS.USERNAME_MAX);
+}
+
+export function validateUsername(raw: string): { valid: boolean; normalized: string; error?: string } {
+  const cleaned = raw.trim().replace(/^@+/, '').toLowerCase();
+  if (cleaned.length < PROFILE_LIMITS.USERNAME_MIN) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: `Username must be at least ${PROFILE_LIMITS.USERNAME_MIN} characters.`,
+    };
+  }
+  if (cleaned.length > PROFILE_LIMITS.USERNAME_MAX) {
+    return {
+      valid: false,
+      normalized: cleaned.slice(0, PROFILE_LIMITS.USERNAME_MAX),
+      error: `Username must be ${PROFILE_LIMITS.USERNAME_MAX} characters or fewer.`,
+    };
+  }
+  if (!PROFILE_LIMITS.USERNAME_PATTERN.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Use lowercase letters, numbers, and underscores only.',
+    };
+  }
+  return { valid: true, normalized: cleaned };
+}
+
+export function generateDefaultUsername(displayName: string | null | undefined, uid: string): string {
+  const base = normalizeUsername(displayName || 'member') || 'member';
+  const suffix = uid
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 4) || '1000';
+  const maxBase = PROFILE_LIMITS.USERNAME_MAX - suffix.length - 1;
+  const trimmedBase = base.slice(0, Math.max(2, maxBase));
+  return `${trimmedBase}_${suffix}`.slice(0, PROFILE_LIMITS.USERNAME_MAX);
+}
+
+export function formatJoinDate(timestampValue: unknown): string {
+  if (!timestampValue) return 'Joined recently';
+  try {
+    let date: Date | null = null;
+    if (timestampValue instanceof Date) {
+      date = timestampValue;
+    } else if (
+      typeof timestampValue === 'object' &&
+      timestampValue !== null &&
+      'toDate' in timestampValue &&
+      typeof (timestampValue as { toDate: () => Date }).toDate === 'function'
+    ) {
+      date = (timestampValue as { toDate: () => Date }).toDate();
+    } else if (
+      typeof timestampValue === 'object' &&
+      timestampValue !== null &&
+      'seconds' in timestampValue &&
+      typeof (timestampValue as { seconds: number }).seconds === 'number'
+    ) {
+      date = new Date((timestampValue as { seconds: number }).seconds * 1000);
+    } else if (typeof timestampValue === 'string' || typeof timestampValue === 'number') {
+      date = new Date(timestampValue);
+    }
+    if (!date || Number.isNaN(date.getTime())) return 'Joined recently';
+    return `Joined ${date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}`;
+  } catch {
+    return 'Joined recently';
+  }
+}
+
 export function sanitizeUserProfileForFirestore(
   profile: UserProfile,
   authUser: Pick<AuthAccountInfo, 'uid' | 'displayName' | 'photoURL'>,
@@ -78,6 +165,12 @@ export function sanitizeUserProfileForFirestore(
     rawName.length >= PROFILE_LIMITS.DISPLAY_NAME_MIN
       ? rawName
       : `${rawName} `.trim().padEnd(PROFILE_LIMITS.DISPLAY_NAME_MIN, '_');
+
+  const rawHandle = profile.username ? validateUsername(profile.username) : null;
+  const username =
+    rawHandle && rawHandle.valid
+      ? rawHandle.normalized
+      : generateDefaultUsername(displayName, authUser.uid || 'user');
 
   const avatarColor = PROFILE_LIMITS.AVATAR_COLOR_PATTERN.test(profile.avatarColor)
     ? profile.avatarColor
@@ -103,6 +196,7 @@ export function sanitizeUserProfileForFirestore(
 
   const payload: FirestoreUserProfileDoc = {
     uid: clampString(authUser.uid, PROFILE_LIMITS.UID_MAX),
+    username,
     displayName,
     bio: clampString(profile.bio, PROFILE_LIMITS.BIO_MAX, ''),
     country: clampString(profile.country, PROFILE_LIMITS.COUNTRY_MAX, 'Worldwide'),
@@ -116,6 +210,8 @@ export function sanitizeUserProfileForFirestore(
     callsAllowedFrom: profile.privacy?.callsAllowedFrom ?? 'friends',
     showActivityStatus: profile.privacy?.showActivityStatus ?? true,
     isOnline: profile.isOnline ?? true,
+    friendsCount: clampInt(profile.friendsCount, 100_000),
+    postsCount: clampInt(profile.postsCount, 1_000_000),
     badges,
     gamesPlayed: clampInt(profile.gamesPlayed, 1_000_000),
     dailyChallengeCompleted: Boolean(profile.dailyChallengeCompleted),
@@ -157,9 +253,15 @@ export function mergeAuthAndFirestoreProfile(
   remoteData: Partial<FirestoreUserProfileDoc> | null,
 ): UserProfile {
   if (remoteData && typeof remoteData.displayName === 'string') {
+    const resolvedUsername =
+      typeof remoteData.username === 'string' && validateUsername(remoteData.username).valid
+        ? remoteData.username
+        : generateDefaultUsername(remoteData.displayName, authUser.uid);
+
     return {
       ...baseProfile,
       uid: authUser.uid,
+      username: resolvedUsername,
       displayName: remoteData.displayName,
       bio: typeof remoteData.bio === 'string' ? remoteData.bio : baseProfile.bio,
       country: typeof remoteData.country === 'string' ? remoteData.country : baseProfile.country,
@@ -181,6 +283,15 @@ export function mergeAuthAndFirestoreProfile(
       ageConfirmed: remoteData.ageConfirmed ?? true,
       isOnline: remoteData.isOnline ?? true,
       lastActiveAt: 'Just now',
+      joinDate: formatJoinDate(remoteData.createdAt),
+      friendsCount:
+        typeof remoteData.friendsCount === 'number'
+          ? remoteData.friendsCount
+          : baseProfile.friendsCount ?? 0,
+      postsCount:
+        typeof remoteData.postsCount === 'number'
+          ? remoteData.postsCount
+          : baseProfile.postsCount ?? 0,
       privacy: {
         discoverableBy: remoteData.discoverableBy ?? baseProfile.privacy.discoverableBy,
         messageRequests: remoteData.messageRequests ?? baseProfile.privacy.messageRequests,
@@ -219,13 +330,22 @@ export function mergeAuthAndFirestoreProfile(
       ? clampString(authUser.displayName, PROFILE_LIMITS.DISPLAY_NAME_MAX, 'Alex')
       : baseProfile.displayName;
 
+  const fallbackUsername =
+    baseProfile.username && baseProfile.username !== 'alex_orbit'
+      ? normalizeUsername(baseProfile.username)
+      : generateDefaultUsername(nextName, authUser.uid);
+
   return {
     ...baseProfile,
     uid: authUser.uid,
+    username: fallbackUsername,
     displayName: nextName,
     avatarInitials: getInitials(nextName),
     photoURL: authUser.photoURL || baseProfile.photoURL,
     isOnline: true,
     lastActiveAt: 'Just now',
+    joinDate: baseProfile.joinDate || 'Joined recently',
+    friendsCount: baseProfile.friendsCount ?? 0,
+    postsCount: baseProfile.postsCount ?? 0,
   };
 }
