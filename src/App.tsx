@@ -43,18 +43,21 @@ import {
   cancelFriendRequestDoc,
   fetchDiscoverableUsers,
   fetchMissingFriendProfiles,
+  fetchUserDocByUid,
   rejectFriendRequestDoc,
   removeFriendshipDoc,
   sendFriendRequestToUser,
   subscribeToBlocks,
+  subscribeToDiscoverableUsers,
   subscribeToFriendRequests,
   subscribeToFriendships,
   unblockUserDoc,
   type RemotePublicUserDoc,
 } from './services/discoveryService';
+import { declineDirectCall } from './services/callSignalingService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
-import { canStartDirectCall } from './utils/callLogic';
+import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
 import { mapRemoteUserToPerson, splitFriendRequestsForUser } from './utils/discoveryLogic';
 import {
   formatFirebaseErrorMessage,
@@ -166,10 +169,17 @@ export default function App() {
   const confettiSeqRef = useRef(0);
   const [pendingPermission, setPendingPermission] = useState<{
     channelId: string;
+    callId?: string;
     title: string;
     mode: CallMode;
     kind: 'direct' | 'group';
     personId?: string;
+    targetUid?: string;
+    targetName?: string;
+    targetInitials?: string;
+    targetColor?: string;
+    targetPhotoURL?: string;
+    offerSdp?: string;
     isHost?: boolean;
     startMuted?: boolean;
     ringPeer?: boolean;
@@ -219,7 +229,7 @@ export default function App() {
     };
   }, []);
 
-  const callSession = useCallSession(state.profile, showToast);
+  const callSession = useCallSession(state.profile, authUser?.uid ?? null, showToast);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -325,7 +335,21 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authUser) return;
 
-    void loadRemoteDirectory();
+    setLoadingRemoteUsers(true);
+    setRemoteUsersError(null);
+
+    const unsubUsers = subscribeToDiscoverableUsers(
+      (users) => {
+        setRemoteUsers(users);
+        setLoadingRemoteUsers(false);
+        setRemoteUsersError(null);
+      },
+      (error) => {
+        const msg = formatFirebaseErrorMessage(error, 'Could not load global profiles.');
+        setRemoteUsersError(msg);
+        setLoadingRemoteUsers(false);
+      },
+    );
 
     const unsubRequests = subscribeToFriendRequests(authUser.uid, (reqs) => {
       setFriendRequests(reqs);
@@ -339,11 +363,12 @@ export default function App() {
     });
 
     return () => {
+      unsubUsers();
       unsubRequests();
       unsubFriendships();
       unsubBlocks();
     };
-  }, [authReady, authUser, loadRemoteDirectory]);
+  }, [authReady, authUser]);
 
   useEffect(() => {
     if (!authReady || !authUser || !friendshipsLoaded) return;
@@ -418,6 +443,8 @@ export default function App() {
   }, [showToast]);
 
   const handleSignOut = useCallback(async () => {
+    callSession.endCall(true);
+    setPendingPermission(null);
     setAuthBusy(true);
     try {
       await signOutFromFirebase(hasRemoteProfileDocRef.current ? authUser?.uid : undefined);
@@ -499,8 +526,32 @@ export default function App() {
     state.rooms,
   ]);
 
+  const liveFriendUids = authUser
+    ? friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA))
+    : state.people.filter((p) => p.isFriend).map((p) => p.id);
+
+  const liveSplitRequests = authUser
+    ? splitFriendRequestsForUser(friendRequests, authUser.uid)
+    : { incomingPending: [] as FriendRequestItem[], outgoingPending: [] as FriendRequestItem[] };
+
+  const liveOutgoingUids = authUser
+    ? liveSplitRequests.outgoingPending.map((r) => r.toUid)
+    : state.people.filter((p) => p.friendRequestSent).map((p) => p.id);
+
+  const effectiveBlockedIds = authUser
+    ? blockedRecords.map((b) => b.blockedUid)
+    : state.blockedPersonIds;
+
+  const effectivePeople: Person[] = authUser
+    ? remoteUsers
+        .filter((u) => u.uid !== authUser.uid)
+        .map((u) =>
+          mapRemoteUserToPerson(u, new Set(liveFriendUids), new Set(liveOutgoingUids)),
+        )
+    : state.people;
+
   const unreadTotal = state.conversations
-    .filter((c) => !state.blockedPersonIds.includes(c.personId))
+    .filter((c) => !effectiveBlockedIds.includes(c.personId))
     .reduce((sum, c) => sum + c.unreadCount, 0);
 
   const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
@@ -1137,22 +1188,93 @@ export default function App() {
     showToast('Account and local data cleared.', 'info');
   };
 
+  const handleCallPerson = async (person: Person, mode: CallMode) => {
+    const targetUid = person.uid ?? person.id;
+    const isBlocked = effectiveBlockedIds.includes(targetUid);
+    const isFriend = Boolean(person.isFriend) || liveFriendUids.includes(targetUid);
+
+    let remoteCallsAllowedFrom = remoteUsers.find((u) => u.uid === targetUid)?.callsAllowedFrom;
+    if (authUser && person.uid && !remoteCallsAllowedFrom) {
+      const fetched = await fetchUserDocByUid(person.uid);
+      remoteCallsAllowedFrom = fetched?.callsAllowedFrom;
+    }
+
+    const eligibility = canCallRemotePerson({
+      personName: person.name,
+      isFriend,
+      isBlocked,
+      selfCallsAllowedFrom: state.profile.privacy.callsAllowedFrom,
+      remoteCallsAllowedFrom,
+    });
+    if (!eligibility.allowed) {
+      showToast(eligibility.reason || 'Calls are currently unavailable.', 'warning');
+      return;
+    }
+
+    const existingConv = state.conversations.find((c) => c.personId === targetUid);
+
+    setPendingPermission({
+      channelId:
+        authUser && person.uid
+          ? `call:pending_${person.uid}`
+          : existingConv
+            ? `dm:${existingConv.id}`
+            : `dm:c-${person.id}`,
+      title: person.name,
+      mode,
+      kind: 'direct',
+      personId: targetUid,
+      targetUid: person.uid,
+      targetName: person.name,
+      targetInitials: person.initials,
+      targetColor: person.avatarColor,
+      targetPhotoURL: person.photoURL,
+      ringPeer: true,
+    });
+  };
+
   const handleRequestDirectCall = (conversation: Conversation, mode: CallMode) => {
+    const matchedPerson = effectivePeople.find(
+      (p) => p.id === conversation.personId || p.uid === conversation.personId,
+    );
+    const isBlocked = effectiveBlockedIds.includes(conversation.personId);
     const eligibility = canStartDirectCall(
       conversation,
       state.profile.privacy.callsAllowedFrom,
-      state.blockedPersonIds.includes(conversation.personId),
+      isBlocked,
     );
     if (!eligibility.allowed) {
       showToast(eligibility.reason || 'Calls are currently unavailable.', 'warning');
       return;
     }
+
+    if (authUser) {
+      const targetUid = matchedPerson?.uid ?? conversation.personId;
+      const remoteDoc = remoteUsers.find((u) => u.uid === targetUid);
+      const remoteEligibility = canCallRemotePerson({
+        personName: conversation.personName,
+        isFriend: Boolean(matchedPerson?.isFriend) || liveFriendUids.includes(targetUid),
+        isBlocked,
+        selfCallsAllowedFrom: state.profile.privacy.callsAllowedFrom,
+        remoteCallsAllowedFrom: remoteDoc?.callsAllowedFrom,
+      });
+      if (!remoteEligibility.allowed) {
+        showToast(remoteEligibility.reason || 'Calls are currently unavailable.', 'warning');
+        return;
+      }
+    }
+
     setPendingPermission({
       channelId: `dm:${conversation.id}`,
       title: conversation.personName,
       mode,
       kind: 'direct',
       personId: conversation.personId,
+      targetUid: matchedPerson?.uid ?? (authUser ? conversation.personId : undefined),
+      targetName: conversation.personName,
+      targetInitials: conversation.personInitials,
+      targetColor: conversation.avatarColor,
+      targetPhotoURL: matchedPerson?.photoURL,
       ringPeer: true,
     });
   };
@@ -1198,9 +1320,16 @@ export default function App() {
     const isGroup = incoming.channelId.startsWith('room:');
     setPendingPermission({
       channelId: incoming.channelId,
+      callId: incoming.callId,
       title: incoming.callerName,
       mode: incoming.mode,
       kind: isGroup ? 'group' : 'direct',
+      targetUid: incoming.callerUid,
+      targetName: incoming.callerName,
+      targetInitials: incoming.callerInitials,
+      targetColor: incoming.callerColor,
+      targetPhotoURL: incoming.callerPhotoURL,
+      offerSdp: incoming.offerSdp,
       startMuted: isGroup,
       ringPeer: false,
     });
@@ -1210,30 +1339,6 @@ export default function App() {
     callSession.activeCall?.kind === 'direct'
       ? state.conversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
       : null;
-
-  const liveFriendUids = authUser
-    ? friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA))
-    : state.people.filter((p) => p.isFriend).map((p) => p.id);
-
-  const liveSplitRequests = authUser
-    ? splitFriendRequestsForUser(friendRequests, authUser.uid)
-    : { incomingPending: [] as FriendRequestItem[], outgoingPending: [] as FriendRequestItem[] };
-
-  const liveOutgoingUids = authUser
-    ? liveSplitRequests.outgoingPending.map((r) => r.toUid)
-    : state.people.filter((p) => p.friendRequestSent).map((p) => p.id);
-
-  const effectiveBlockedIds = authUser
-    ? blockedRecords.map((b) => b.blockedUid)
-    : state.blockedPersonIds;
-
-  const effectivePeople: Person[] = authUser
-    ? remoteUsers
-        .filter((u) => u.uid !== authUser.uid)
-        .map((u) =>
-          mapRemoteUserToPerson(u, new Set(liveFriendUids), new Set(liveOutgoingUids)),
-        )
-    : state.people;
 
   if (!state.onboardingComplete) {
     return (
@@ -1359,11 +1464,11 @@ export default function App() {
           {activeTab === 'home' && (
             <HomeView
               profile={state.profile}
-              people={state.people}
+              people={effectivePeople}
               communities={state.communities}
               joinedCommunityIds={state.joinedCommunityIds}
               rooms={state.rooms}
-              blockedIds={state.blockedPersonIds}
+              blockedIds={effectiveBlockedIds}
               dailyPollVoteId={state.dailyPollVoteId}
               dailyPromptReplies={state.dailyPromptReplies}
               onNavigate={handleNavigate}
@@ -1373,6 +1478,7 @@ export default function App() {
               onToggleJoinCommunity={handleToggleJoinCommunity}
               onOpenRoomPreview={(room) => setPreviewRoom(room)}
               onMessagePerson={handleMessagePerson}
+              onCallPerson={(person, mode) => void handleCallPerson(person, mode)}
               onOpenProfile={() => setProfileOpen(true)}
             />
           )}
@@ -1398,6 +1504,7 @@ export default function App() {
               onRemoveFriend={handleRemoveFriend}
               onInviteToGame={handleInviteToGame}
               onMessagePerson={handleMessagePerson}
+              onCallPerson={(person, mode) => void handleCallPerson(person, mode)}
               onToggleJoinCommunity={handleToggleJoinCommunity}
               onOpenCommunityRoom={handleOpenCommunityRoom}
               onBlockPerson={(person) => handleBlockPerson(person.uid ?? person.id, person.name)}
@@ -1463,10 +1570,10 @@ export default function App() {
           {activeTab === 'inbox' && (
             <InboxView
               conversations={state.conversations}
-              people={state.people}
+              people={effectivePeople}
               profile={state.profile}
               activeConversationId={activeConversationId}
-              blockedIds={state.blockedPersonIds}
+              blockedIds={effectiveBlockedIds}
               callsAllowedFrom={state.profile.privacy.callsAllowedFrom}
               onSelectConversation={handleSelectConversation}
               onStartConversationWithPerson={handleMessagePerson}
@@ -1596,7 +1703,12 @@ export default function App() {
           mode={pendingPermission.mode}
           targetName={pendingPermission.title}
           isGroup={pendingPermission.kind === 'group'}
-          onCancel={() => setPendingPermission(null)}
+          onCancel={() => {
+            if (pendingPermission.callId && pendingPermission.offerSdp && authUser) {
+              void declineDirectCall(pendingPermission.callId, authUser.uid);
+            }
+            setPendingPermission(null);
+          }}
           onAllow={handleConfirmPermission}
         />
       )}
@@ -1605,13 +1717,21 @@ export default function App() {
         <CallStageModal
           session={callSession.activeCall}
           peerName={
-            activeDirectConversation?.personName || callSession.activeCall.title
+            callSession.activeCall.peerName ||
+            activeDirectConversation?.personName ||
+            callSession.activeCall.title
           }
           peerInitials={
+            callSession.activeCall.peerInitials ||
             activeDirectConversation?.personInitials ||
             callSession.activeCall.title.slice(0, 2).toUpperCase()
           }
-          peerColor={activeDirectConversation?.avatarColor || '#6C4CF1'}
+          peerColor={
+            callSession.activeCall.peerColor ||
+            activeDirectConversation?.avatarColor ||
+            '#6C4CF1'
+          }
+          peerPhotoURL={callSession.activeCall.peerPhotoURL}
           participants={callSession.participants}
           selfId={callSession.selfId}
           audioEnabled={callSession.audioEnabled}
@@ -1627,8 +1747,12 @@ export default function App() {
           onEndCall={() => callSession.endCall()}
           onReportAndEnd={() => {
             const name =
-              activeDirectConversation?.personName || callSession.activeCall?.title || 'User';
-            const id = activeDirectConversation?.personId;
+              callSession.activeCall?.peerName ||
+              activeDirectConversation?.personName ||
+              callSession.activeCall?.title ||
+              'User';
+            const id =
+              callSession.activeCall?.peerUid || activeDirectConversation?.personId;
             callSession.endCall(true);
             setReportTarget({ type: 'person', id, name });
           }}
@@ -1644,7 +1768,7 @@ export default function App() {
         />
       )}
 
-      <ToastStack toasts={toasts} />
+      <ToastStack toasts={toasts} inCall={Boolean(callSession.activeCall)} />
       <ConfettiOverlay burst={confettiBurst} onComplete={handleConfettiComplete} />
     </div>
   );

@@ -1,4 +1,4 @@
-export type SoundEffectKind = 'tap' | 'quiz-correct' | 'confetti';
+export type SoundEffectKind = 'tap' | 'quiz-correct' | 'confetti' | 'ring-outgoing' | 'ring-incoming';
 
 export interface ToneNote {
   frequency: number;
@@ -64,6 +64,51 @@ export function getSoundToneSpec(kind: SoundEffectKind): ToneNote[] {
         delaySeconds: 0.075,
         durationSeconds: 0.17,
         gain: 0.06,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'ring-outgoing') {
+    return [
+      {
+        frequency: 440,
+        delaySeconds: 0,
+        durationSeconds: 0.65,
+        gain: 0.045,
+        type: 'sine',
+      },
+      {
+        frequency: 480,
+        delaySeconds: 0,
+        durationSeconds: 0.65,
+        gain: 0.04,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'ring-incoming') {
+    return [
+      {
+        frequency: 659.25, // E5
+        delaySeconds: 0,
+        durationSeconds: 0.18,
+        gain: 0.08,
+        type: 'triangle',
+      },
+      {
+        frequency: 783.99, // G5
+        delaySeconds: 0.19,
+        durationSeconds: 0.18,
+        gain: 0.085,
+        type: 'triangle',
+      },
+      {
+        frequency: 987.77, // B5
+        delaySeconds: 0.38,
+        durationSeconds: 0.3,
+        gain: 0.09,
         type: 'sine',
       },
     ];
@@ -139,19 +184,38 @@ export function playSoundEffect(kind: SoundEffectKind): boolean {
       }
 
       gainNode.gain.setValueAtTime(0.0001, start);
-      gainNode.gain.exponentialRampToValueAtTime(note.gain, start + 0.008);
+      gainNode.gain.exponentialRampToValueAtTime(note.gain, start + 0.012);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, stop);
 
       osc.connect(gainNode);
       gainNode.connect(ctx.destination);
 
       osc.start(start);
-      osc.stop(stop + 0.01);
+      osc.stop(stop + 0.015);
     }
     return true;
   } catch {
     return false;
   }
+}
+
+export function startRingtoneLoop(
+  kind: 'ring-outgoing' | 'ring-incoming',
+  intervalMs = kind === 'ring-incoming' ? 2100 : 2500,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let stopped = false;
+  playSoundEffect(kind);
+  const timer = window.setInterval(() => {
+    if (!stopped) {
+      playSoundEffect(kind);
+    }
+  }, intervalMs);
+
+  return () => {
+    stopped = true;
+    window.clearInterval(timer);
+  };
 }
 
 export function playTapSound(): boolean {

@@ -48,6 +48,48 @@ export async function fetchDiscoverableUsers(): Promise<RemotePublicUserDoc[]> {
   }
 }
 
+export function subscribeToDiscoverableUsers(
+  onUpdate: (users: RemotePublicUserDoc[]) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const q = query(
+    collection(db, 'users'),
+    where('discoverableBy', '==', 'everyone'),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((docSnap) => ({
+          ...(docSnap.data() as Partial<FirestoreUserProfileDoc>),
+          uid: docSnap.id,
+        })),
+      );
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'users');
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    },
+  );
+}
+
+export async function fetchUserDocByUid(uid: string): Promise<RemotePublicUserDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    return {
+      ...(snap.data() as Partial<FirestoreUserProfileDoc>),
+      uid: snap.id,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMissingFriendProfiles(
   friendUids: string[],
   alreadyLoadedUids: Set<string>,

@@ -654,38 +654,49 @@ export const InboxView: React.FC<InboxViewProps> = ({
             </div>
 
             <div className="max-h-[340px] divide-y divide-[#F1EEF8] overflow-y-auto rounded-2xl border border-[#E7E3F3]">
-              {availablePeopleForNewChat.map(({ person, existingConversation }) => (
-                <button
-                  key={person.id}
-                  type="button"
-                  onClick={() => {
-                    setNewChatOpen(false);
-                    setFilterTab(existingConversation?.isRequest ? 'requests' : 'chats');
-                    onStartConversationWithPerson(person);
-                  }}
-                  className="flex w-full items-center justify-between gap-3 p-3.5 text-left hover:bg-[#F8F7FC] transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar
-                      initials={person.initials}
-                      color={person.avatarColor}
-                      size="sm"
-                      alt={person.name}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-[#201C2B]">
-                        {person.name}
-                      </p>
-                      <p className="truncate text-xs text-[#716D7D]">
-                        {person.regionLabel} · {person.interests.slice(0, 2).join(', ')}
-                      </p>
+              {availablePeopleForNewChat.length === 0 ? (
+                <div className="p-6 text-center text-sm text-[#716D7D]">
+                  No other members discovered yet. Open Explore to connect with someone first.
+                </div>
+              ) : (
+                availablePeopleForNewChat.map(({ person, existingConversation }) => (
+                  <button
+                    key={person.id}
+                    type="button"
+                    onClick={() => {
+                      setNewChatOpen(false);
+                      setFilterTab(existingConversation?.isRequest ? 'requests' : 'chats');
+                      onStartConversationWithPerson(person);
+                    }}
+                    className="flex w-full items-center justify-between gap-3 p-3.5 text-left hover:bg-[#F8F7FC] transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        initials={person.initials}
+                        color={person.avatarColor}
+                        photoUrl={person.photoURL}
+                        size="sm"
+                        alt={person.name}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#201C2B]">
+                          {person.name}
+                          {person.isFriend ? (
+                            <span className="ml-2 text-xs font-semibold text-[#175B40]">· Friend</span>
+                          ) : null}
+                        </p>
+                        <p className="truncate text-xs text-[#716D7D]">
+                          {person.username ? `@${person.username} · ` : ''}
+                          {person.regionLabel} · {person.interests.slice(0, 2).join(', ')}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  <span className="text-xs font-semibold text-[#6C4CF1] whitespace-nowrap shrink-0">
-                    {existingConversation ? 'Open chat' : 'Say hello'}
-                  </span>
-                </button>
-              ))}
+                    <span className="text-xs font-semibold text-[#6C4CF1] whitespace-nowrap shrink-0">
+                      {existingConversation ? 'Open chat' : 'Say hello'}
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>

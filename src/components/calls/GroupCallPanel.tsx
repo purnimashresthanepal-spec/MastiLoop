@@ -1,10 +1,12 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Hand,
   Lock,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   PhoneOff,
   ShieldAlert,
   Unlock,
@@ -51,6 +53,7 @@ const ParticipantVideoTile: React.FC<{
   stream?: MediaStream;
   speakerOn: boolean;
   canModerate: boolean;
+  darkSurface?: boolean;
   onMuteParticipant: () => void;
   onRemoveParticipant: () => void;
 }> = ({
@@ -59,6 +62,7 @@ const ParticipantVideoTile: React.FC<{
   stream,
   speakerOn,
   canModerate,
+  darkSurface = false,
   onMuteParticipant,
   onRemoveParticipant,
 }) => {
@@ -69,6 +73,7 @@ const ParticipantVideoTile: React.FC<{
     if (!el || !stream) return;
     el.srcObject = stream;
     el.muted = isSelf || !speakerOn;
+    void el.play().catch(() => {});
   }, [stream, isSelf, speakerOn]);
 
   const showVideo = Boolean(
@@ -76,7 +81,13 @@ const ParticipantVideoTile: React.FC<{
   );
 
   return (
-    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-3.5 min-h-[150px]">
+    <div
+      className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border p-3.5 ${
+        darkSurface
+          ? 'min-h-[220px] border-white/15 bg-[#241B42]/90 text-white'
+          : 'min-h-[150px] border-[#E7E3F3] bg-[#F8F7FC]'
+      }`}
+    >
       {stream && (
         <video
           ref={mediaRef}
@@ -85,21 +96,23 @@ const ParticipantVideoTile: React.FC<{
           muted={isSelf || !speakerOn}
           className={
             showVideo
-              ? 'absolute inset-0 h-full w-full object-cover'
+              ? `absolute inset-0 h-full w-full object-cover ${isSelf ? 'scale-x-[-1]' : ''}`
               : 'sr-only'
           }
         />
       )}
 
       {!showVideo && (
-        <div className="flex flex-1 items-center justify-center py-2">
-          <Avatar initials={participant.initials} color={participant.avatarColor} size="lg" />
+        <div className="flex flex-1 items-center justify-center py-4">
+          <Avatar initials={participant.initials} color={participant.avatarColor} size="xl" />
         </div>
       )}
 
       <div
         className={`relative z-10 flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 ${
-          showVideo ? 'bg-[#201C2B]/75 text-white' : 'bg-white text-[#201C2B] border border-[#EFEBF9]'
+          showVideo || darkSurface
+            ? 'bg-[#141022]/80 text-white'
+            : 'bg-white text-[#201C2B] border border-[#EFEBF9]'
         }`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -116,7 +129,7 @@ const ParticipantVideoTile: React.FC<{
           {participant.audioEnabled ? (
             <Mic className="h-3.5 w-3.5 text-[#2BAE7B]" aria-label="Mic on" />
           ) : (
-            <MicOff className="h-3.5 w-3.5 text-[#716D7D]" aria-label="Mic muted" />
+            <MicOff className="h-3.5 w-3.5 text-[#9B95AC]" aria-label="Mic muted" />
           )}
 
           {canModerate && !isSelf && (
@@ -125,7 +138,7 @@ const ParticipantVideoTile: React.FC<{
                 type="button"
                 onClick={onMuteParticipant}
                 aria-label={`Mute ${participant.name}`}
-                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#F3F0FF] text-[#716D7D] hover:text-[#201C2B]"
+                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/15 text-[#9B95AC] hover:text-white"
               >
                 <MicOff className="h-3.5 w-3.5" />
               </button>
@@ -133,7 +146,7 @@ const ParticipantVideoTile: React.FC<{
                 type="button"
                 onClick={onRemoveParticipant}
                 aria-label={`Remove ${participant.name}`}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#FFF0F0] text-[#D93D43]"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#D93D43]/25 text-[#FF8C90]"
               >
                 <UserX className="h-3.5 w-3.5" />
               </button>
@@ -172,6 +185,16 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
 }) => {
   const channelId = `room:${roomId}`;
   const inThisCall = activeCall?.channelId === channelId;
+  const [isFullscreen, setIsFullscreen] = useState(true);
+  const wasInCallRef = useRef(false);
+
+  useEffect(() => {
+    if (inThisCall && !wasInCallRef.current) {
+      setIsFullscreen(true);
+    }
+    wasInCallRef.current = inThisCall;
+  }, [inThisCall]);
+
   const shareUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/?autostart=1&call=${encodeURIComponent(channelId)}`
@@ -213,15 +236,27 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   return (
     <section
       aria-label={`Live group call in ${roomTitle}`}
-      className="rounded-[20px] border border-[#D8CEF6] bg-white p-5 space-y-4"
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-gradient-to-br from-[#1C1630] via-[#241B42] to-[#13292D] p-4 sm:p-6 text-white'
+          : 'rounded-[20px] border border-[#D8CEF6] bg-white p-5 space-y-4'
+      }
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold text-[#2BAE7B] tabular-nums">
+          <p
+            className={`text-xs font-semibold tabular-nums ${
+              isFullscreen ? 'text-[#34D399]' : 'text-[#2BAE7B]'
+            }`}
+          >
             Live group call · {participants.length} connected · {formatCallDuration(elapsedSeconds)}
             {paused ? ' · Entry paused' : ''}
           </p>
-          <h2 className="font-display text-lg font-semibold text-[#201C2B]">
+          <h2
+            className={`font-display text-lg sm:text-xl font-semibold ${
+              isFullscreen ? 'text-white' : 'text-[#201C2B]'
+            }`}
+          >
             {roomTitle} Call Stage
           </h2>
         </div>
@@ -229,16 +264,49 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => onCopyInvite(shareUrl)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+            onClick={() => setIsFullscreen((prev) => !prev)}
+            aria-label={isFullscreen ? 'Minimize call stage' : 'Expand call stage full screen'}
+            className={
+              isFullscreen
+                ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20'
+                : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]'
+            }
           >
-            <Copy className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
-            Copy invite link
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
+                Minimize
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                Full screen
+              </>
+            )}
           </button>
+
+          {activeCall?.transport === 'ws' && (
+            <button
+              type="button"
+              onClick={() => onCopyInvite(shareUrl)}
+              className={
+                isFullscreen
+                  ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20'
+                  : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]'
+              }
+            >
+              <Copy className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+              Copy invite link
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onModerate('toggle-pause')}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+            className={
+              isFullscreen
+                ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20'
+                : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]'
+            }
           >
             {paused ? (
               <>
@@ -256,7 +324,11 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             type="button"
             onClick={onReportRoom}
             aria-label="Report room call"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#D93D43] hover:bg-[#FFF0F0]"
+            className={
+              isFullscreen
+                ? 'inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#FF8C90] hover:bg-[#D93D43]/25'
+                : 'inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#D93D43] hover:bg-[#FFF0F0]'
+            }
           >
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -264,12 +336,22 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
       </div>
 
       {mediaNotice && (
-        <p className="rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2 text-sm text-[#82520B]">
+        <p
+          className={
+            isFullscreen
+              ? 'mt-3 rounded-xl border border-[#FFC857]/40 bg-[#2C2414]/90 px-3.5 py-2 text-sm text-[#FFE29D]'
+              : 'rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2 text-sm text-[#82520B]'
+          }
+        >
           {mediaNotice}
         </p>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+      <div
+        className={`grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 ${
+          isFullscreen ? 'my-4 flex-1 auto-rows-fr overflow-y-auto' : ''
+        }`}
+      >
         {participants.map((p) => {
           const isSelf = p.id === selfId || p.id === 'self-local';
           return (
@@ -280,6 +362,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
               stream={isSelf ? localStream ?? undefined : remoteStreams[p.id]}
               speakerOn={speakerOn}
               canModerate
+              darkSurface={isFullscreen}
               onMuteParticipant={() => onModerate('mute-participant', p.id)}
               onRemoveParticipant={() => onModerate('remove-participant', p.id)}
             />
@@ -287,8 +370,12 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F1EEF8] pt-3.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={`flex flex-wrap items-center justify-center gap-2.5 pt-3.5 sm:justify-between ${
+          isFullscreen ? 'border-t border-white/15' : 'border-t border-[#F1EEF8]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
             onClick={onToggleAudio}
@@ -296,7 +383,9 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
               audioEnabled
                 ? 'bg-[#22C7B8] border-[#22C7B8] text-[#112A27]'
-                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+                : isFullscreen
+                  ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
             }`}
           >
             {audioEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -310,7 +399,9 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
               videoEnabled
                 ? 'bg-[#6C4CF1] border-[#6C4CF1] text-white'
-                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+                : isFullscreen
+                  ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
             }`}
           >
             {videoEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
@@ -324,7 +415,9 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-4 text-sm font-semibold transition-colors ${
               handRaised
                 ? 'bg-[#FFC857] border-[#FFC857] text-[#201C2B]'
-                : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+                : isFullscreen
+                  ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
             }`}
           >
             <Hand className="h-4 w-4" aria-hidden="true" />
@@ -336,7 +429,11 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             onClick={onToggleSpeaker}
             aria-pressed={speakerOn}
             aria-label={speakerOn ? 'Mute room audio' : 'Unmute room audio'}
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]"
+            className={
+              isFullscreen
+                ? 'inline-flex h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-white/20 bg-white/10 text-white hover:bg-white/20'
+                : 'inline-flex h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]'
+            }
           >
             {speakerOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
           </button>

@@ -1,38 +1,114 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UserProfile } from '../types';
 import {
+  answerDirectCall,
+  createDirectCallOffer,
+  declineDirectCall,
+  endDirectCall,
+  joinFirestoreRoomCall,
+  leaveFirestoreRoomCall,
+  muteFirestoreRoomParticipant,
+  sendCallCandidate,
+  sendFirestoreRoomSignal,
+  subscribeToCallCandidates,
+  subscribeToDirectCallDoc,
+  subscribeToFirestoreRoomCall,
+  subscribeToFirestoreRoomParticipants,
+  subscribeToFirestoreRoomSignals,
+  subscribeToUserCalls,
+  toggleFirestoreRoomPause,
+  updateDirectCallMedia,
+  updateFirestoreRoomCallMedia,
+  type LiveDirectCallRecord,
+} from '../services/callSignalingService';
+import {
+  createDirectCallId,
+  extractPeerInfoFromCallDoc,
   mapMediaErrorMessage,
   removeCallParticipant,
+  shouldPlayIncomingRingtone,
+  shouldPlayOutgoingRingback,
   updateParticipantMedia,
   upsertCallParticipant,
   type CallParticipant,
+  type CallPhase,
 } from '../utils/callLogic';
+import { startRingtoneLoop } from '../utils/soundEffects';
 
 export type CallMode = 'voice' | 'video';
 
 export interface ActiveCallSession {
   channelId: string;
+  callId?: string;
   title: string;
+  peerUid?: string;
+  peerName: string;
+  peerInitials: string;
+  peerColor: string;
+  peerPhotoURL?: string;
   mode: CallMode;
   kind: 'direct' | 'group';
   isHost: boolean;
+  isCaller: boolean;
+  phase: CallPhase;
+  transport: 'firestore' | 'ws';
   startedAt: number;
 }
 
 export interface IncomingCallAlert {
   channelId: string;
+  callId?: string;
+  transport: 'firestore' | 'ws';
   mode: CallMode;
+  callerUid?: string;
   callerName: string;
   callerInitials: string;
   callerColor: string;
+  callerPhotoURL?: string;
+  offerSdp?: string;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+  ],
 };
+
+function attachLocalOrRecvOnlyTracks(
+  pc: RTCPeerConnection,
+  stream: MediaStream | null,
+  includeVideo: boolean,
+) {
+  const audioTracks = stream?.getAudioTracks() ?? [];
+  const videoTracks = stream?.getVideoTracks() ?? [];
+
+  if (audioTracks.length > 0 && stream) {
+    audioTracks.forEach((track) => pc.addTrack(track, stream));
+  } else {
+    try {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    } catch {
+      // Ignore in browsers without transceiver support
+    }
+  }
+
+  if (videoTracks.length > 0 && stream) {
+    videoTracks.forEach((track) => pc.addTrack(track, stream));
+  } else if (includeVideo) {
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+    } catch {
+      // Ignore
+    }
+  }
+}
 
 export function useCallSession(
   profile: UserProfile,
+  authUid: string | null,
   onToast: (message: string, tone?: 'success' | 'info' | 'warning') => void,
 ) {
   const [wsConnected, setWsConnected] = useState(false);
@@ -54,19 +130,38 @@ export function useCallSession(
   const reconnectTimerRef = useRef<number | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const activeCallRef = useRef<ActiveCallSession | null>(null);
   const selfIdRef = useRef<string | null>(null);
+  const authUidRef = useRef<string | null>(null);
   const audioEnabledRef = useRef(false);
   const videoEnabledRef = useRef(false);
   const handRaisedRef = useRef(false);
   const onToastRef = useRef(onToast);
+  const directUnsubsRef = useRef<(() => void)[]>([]);
+  const roomUnsubsRef = useRef<(() => void)[]>([]);
+  const dismissedIncomingCallIdsRef = useRef<Set<string>>(new Set());
+  const sessionMountedAtRef = useRef<number>(Date.now());
 
   activeCallRef.current = activeCall;
-  selfIdRef.current = selfId;
+  authUidRef.current = authUid;
+  selfIdRef.current = authUid || selfId;
   audioEnabledRef.current = audioEnabled;
   videoEnabledRef.current = videoEnabled;
   handRaisedRef.current = handRaised;
   onToastRef.current = onToast;
+
+  const effectiveSelfId = authUid || selfId;
+
+  const cleanupFirestoreDirectListeners = useCallback(() => {
+    directUnsubsRef.current.forEach((unsub) => unsub());
+    directUnsubsRef.current = [];
+  }, []);
+
+  const cleanupFirestoreRoomListeners = useCallback(() => {
+    roomUnsubsRef.current.forEach((unsub) => unsub());
+    roomUnsubsRef.current = [];
+  }, []);
 
   const stopLocalMedia = useCallback(() => {
     if (localStreamRef.current) {
@@ -85,6 +180,7 @@ export function useCallSession(
       }
     });
     peersRef.current.clear();
+    pendingCandidatesRef.current.clear();
     setRemoteStreams({});
   }, []);
 
@@ -95,25 +191,46 @@ export function useCallSession(
     }
   }, []);
 
-  const createPeerConnection = useCallback(
+  const flushPendingCandidates = useCallback(async (remoteId: string, pc: RTCPeerConnection) => {
+    const queue = pendingCandidatesRef.current.get(remoteId);
+    if (!queue || queue.length === 0) return;
+    pendingCandidatesRef.current.delete(remoteId);
+    for (const candidate of queue) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore late/incompatible ICE candidate.
+      }
+    }
+  }, []);
+
+  const addIceCandidateSafely = useCallback(
+    async (remoteId: string, pc: RTCPeerConnection, candidate: RTCIceCandidateInit) => {
+      if (!pc.remoteDescription) {
+        const current = pendingCandidatesRef.current.get(remoteId) ?? [];
+        current.push(candidate);
+        pendingCandidatesRef.current.set(remoteId, current);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore transient candidate failures.
+      }
+    },
+    [],
+  );
+
+  const createWsPeerConnection = useCallback(
     (remoteId: string, channelId: string, initiator: boolean) => {
       const existing = peersRef.current.get(remoteId);
       if (existing) return existing;
-
-      if (typeof RTCPeerConnection === 'undefined') {
-        return null;
-      }
+      if (typeof RTCPeerConnection === 'undefined') return null;
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
       peersRef.current.set(remoteId, pc);
 
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
-          if (localStreamRef.current) {
-            pc.addTrack(track, localStreamRef.current);
-          }
-        });
-      }
+      attachLocalOrRecvOnlyTracks(pc, localStreamRef.current, true);
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -127,14 +244,15 @@ export function useCallSession(
       };
 
       pc.ontrack = (event) => {
-        const [stream] = event.streams;
-        if (stream) {
-          setRemoteStreams((prev) => ({ ...prev, [remoteId]: stream }));
-        }
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        setRemoteStreams((prev) => ({ ...prev, [remoteId]: stream }));
+        setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'connected') {
+          setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
           peersRef.current.delete(remoteId);
           setRemoteStreams((prev) => {
             const next = { ...prev };
@@ -170,9 +288,24 @@ export function useCallSession(
   const endCall = useCallback(
     (silent = false) => {
       const current = activeCallRef.current;
+      const uid = authUidRef.current;
+
+      cleanupFirestoreDirectListeners();
+      cleanupFirestoreRoomListeners();
+
       if (current) {
-        sendWs({ type: 'call:leave', channelId: current.channelId });
+        if (current.transport === 'firestore' && uid) {
+          if (current.kind === 'direct' && current.callId) {
+            void endDirectCall(current.callId, uid);
+          } else if (current.kind === 'group') {
+            const roomId = current.channelId.replace(/^room:/, '');
+            void leaveFirestoreRoomCall(roomId, uid);
+          }
+        } else {
+          sendWs({ type: 'call:leave', channelId: current.channelId });
+        }
       }
+
       stopLocalMedia();
       closeAllPeerConnections();
       setActiveCall(null);
@@ -187,9 +320,89 @@ export function useCallSession(
         onToastRef.current('Call ended.', 'info');
       }
     },
-    [closeAllPeerConnections, sendWs, stopLocalMedia],
+    [
+      cleanupFirestoreDirectListeners,
+      cleanupFirestoreRoomListeners,
+      closeAllPeerConnections,
+      sendWs,
+      stopLocalMedia,
+    ],
   );
 
+  // Outgoing ringback tone loop while caller waits on ringing call
+  useEffect(() => {
+    if (
+      !shouldPlayOutgoingRingback({
+        activeCallKind: activeCall?.kind,
+        callPhase: activeCall?.phase ?? 'connected',
+        isCaller: Boolean(activeCall?.isCaller),
+      })
+    ) {
+      return;
+    }
+    return startRingtoneLoop('ring-outgoing');
+  }, [activeCall?.kind, activeCall?.phase, activeCall?.isCaller]);
+
+  // Incoming ringtone loop while incoming call alert is visible
+  useEffect(() => {
+    if (
+      !shouldPlayIncomingRingtone({
+        hasIncomingCall: Boolean(incomingCall),
+        hasActiveCall: Boolean(activeCall),
+      })
+    ) {
+      return;
+    }
+    return startRingtoneLoop('ring-incoming');
+  }, [incomingCall, activeCall]);
+
+  // Subscribe to Firestore incoming direct calls when signed in
+  useEffect(() => {
+    if (!authUid) return;
+    sessionMountedAtRef.current = Date.now();
+
+    const unsub = subscribeToUserCalls(authUid, (calls: LiveDirectCallRecord[]) => {
+      const activeIds = new Set(calls.filter((c) => c.status === 'ringing').map((c) => c.id));
+      setIncomingCall((prev) => {
+        if (prev?.transport === 'firestore' && prev.callId && !activeIds.has(prev.callId)) {
+          return null;
+        }
+        return prev;
+      });
+
+      if (activeCallRef.current) return;
+
+      const freshIncoming = calls.find(
+        (c) =>
+          c.calleeUid === authUid &&
+          c.status === 'ringing' &&
+          !dismissedIncomingCallIdsRef.current.has(c.id) &&
+          Date.now() - c.createdAtMs < 3 * 60 * 1000 &&
+          c.createdAtMs >= sessionMountedAtRef.current - 60 * 1000,
+      );
+
+      if (freshIncoming) {
+        setIncomingCall({
+          channelId: `call:${freshIncoming.id}`,
+          callId: freshIncoming.id,
+          transport: 'firestore',
+          mode: freshIncoming.mode,
+          callerUid: freshIncoming.callerUid,
+          callerName: freshIncoming.callerName,
+          callerInitials: freshIncoming.callerInitials,
+          callerColor: freshIncoming.callerColor,
+          callerPhotoURL: freshIncoming.callerPhotoURL,
+          offerSdp: freshIncoming.offerSdp,
+        });
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [authUid]);
+
+  // WebSocket signaling for guest/local ?autostart=1 previews
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let disposed = false;
@@ -229,6 +442,7 @@ export function useCallSession(
           if (activeCallRef.current?.channelId === channelId) return;
           setIncomingCall({
             channelId,
+            transport: 'ws',
             mode: msg.mode === 'video' ? 'video' : 'voice',
             callerName: String(msg.callerName || 'Friend'),
             callerInitials: String(msg.callerInitials || 'FR'),
@@ -247,6 +461,7 @@ export function useCallSession(
 
         if (type === 'call:state') {
           const channelId = String(msg.channelId || '');
+          if (activeCallRef.current?.transport === 'firestore') return;
           const list = Array.isArray(msg.participants)
             ? (msg.participants as CallParticipant[])
             : [];
@@ -254,9 +469,16 @@ export function useCallSession(
           setParticipants(list);
           setPaused(Boolean(msg.paused));
 
+          const hasRemote = list.some((p) => myId && p.id !== myId);
+          if (hasRemote) {
+            setActiveCall((prev) =>
+              prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
+            );
+          }
+
           list.forEach((p) => {
             if (myId && p.id !== myId) {
-              createPeerConnection(p.id, channelId, true);
+              createWsPeerConnection(p.id, channelId, true);
             }
           });
           return;
@@ -265,15 +487,29 @@ export function useCallSession(
         if (type === 'call:joined') {
           const channelId = String(msg.channelId || '');
           const participant = msg.participant as CallParticipant | undefined;
-          if (!participant || activeCallRef.current?.channelId !== channelId) return;
+          if (
+            !participant ||
+            activeCallRef.current?.channelId !== channelId ||
+            activeCallRef.current?.transport === 'firestore'
+          ) {
+            return;
+          }
           setParticipants((prev) => upsertCallParticipant(prev, participant));
+          setActiveCall((prev) =>
+            prev && prev.phase === 'ringing' ? { ...prev, phase: 'connected' } : prev,
+          );
           return;
         }
 
         if (type === 'call:left') {
           const channelId = String(msg.channelId || '');
           const participantId = String(msg.participantId || '');
-          if (activeCallRef.current?.channelId !== channelId) return;
+          if (
+            activeCallRef.current?.channelId !== channelId ||
+            activeCallRef.current?.transport === 'firestore'
+          ) {
+            return;
+          }
           setParticipants((prev) => removeCallParticipant(prev, participantId));
           const pc = peersRef.current.get(participantId);
           if (pc) {
@@ -291,7 +527,12 @@ export function useCallSession(
         if (type === 'call:media') {
           const channelId = String(msg.channelId || '');
           const participantId = String(msg.participantId || '');
-          if (activeCallRef.current?.channelId !== channelId) return;
+          if (
+            activeCallRef.current?.channelId !== channelId ||
+            activeCallRef.current?.transport === 'firestore'
+          ) {
+            return;
+          }
           setParticipants((prev) =>
             updateParticipantMedia(prev, participantId, {
               audioEnabled: Boolean(msg.audioEnabled),
@@ -314,10 +555,7 @@ export function useCallSession(
                 : 'Room call is open for new entries again.',
               'info',
             );
-          } else if (
-            msg.action === 'mute-participant' &&
-            msg.targetId === selfIdRef.current
-          ) {
+          } else if (msg.action === 'mute-participant' && msg.targetId === selfIdRef.current) {
             if (localStreamRef.current) {
               localStreamRef.current.getAudioTracks().forEach((t) => {
                 t.enabled = false;
@@ -326,10 +564,7 @@ export function useCallSession(
             setAudioEnabled(false);
             setHandRaised(false);
             onToastRef.current('A room host muted your microphone.', 'warning');
-          } else if (
-            msg.action === 'remove-participant' &&
-            msg.targetId === selfIdRef.current
-          ) {
+          } else if (msg.action === 'remove-participant' && msg.targetId === selfIdRef.current) {
             onToastRef.current('You were removed from the room call by the host.', 'warning');
             endCall(true);
           }
@@ -343,14 +578,21 @@ export function useCallSession(
             sdp?: RTCSessionDescriptionInit;
             candidate?: RTCIceCandidateInit;
           };
-          if (!signal || activeCallRef.current?.channelId !== channelId) return;
+          if (
+            !signal ||
+            activeCallRef.current?.channelId !== channelId ||
+            activeCallRef.current?.transport === 'firestore'
+          ) {
+            return;
+          }
 
-          const pc = createPeerConnection(fromId, channelId, false);
+          const pc = createWsPeerConnection(fromId, channelId, false);
           if (!pc) return;
 
           try {
             if (signal.sdp) {
               await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+              await flushPendingCandidates(fromId, pc);
               if (signal.sdp.type === 'offer') {
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
@@ -363,8 +605,9 @@ export function useCallSession(
                   });
                 }
               }
+              setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
             } else if (signal.candidate) {
-              await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+              await addIceCandidateSafely(fromId, pc, signal.candidate);
             }
           } catch {
             // Ignore transient ICE/SDP races.
@@ -389,10 +632,22 @@ export function useCallSession(
       if (wsRef.current) {
         wsRef.current.close();
       }
+      cleanupFirestoreDirectListeners();
+      cleanupFirestoreRoomListeners();
       stopLocalMedia();
       closeAllPeerConnections();
     };
-  }, [closeAllPeerConnections, createPeerConnection, endCall, sendWs, stopLocalMedia]);
+  }, [
+    addIceCandidateSafely,
+    cleanupFirestoreDirectListeners,
+    cleanupFirestoreRoomListeners,
+    closeAllPeerConnections,
+    createWsPeerConnection,
+    endCall,
+    flushPendingCandidates,
+    sendWs,
+    stopLocalMedia,
+  ]);
 
   useEffect(() => {
     if (!activeCall) return;
@@ -402,29 +657,18 @@ export function useCallSession(
     return () => window.clearInterval(interval);
   }, [activeCall]);
 
-  const startCall = useCallback(
-    async (options: {
-      channelId: string;
-      title: string;
-      mode: CallMode;
-      kind: 'direct' | 'group';
-      isHost?: boolean;
-      startMuted?: boolean;
-      ringPeer?: boolean;
-    }) => {
-      stopLocalMedia();
-      closeAllPeerConnections();
-
+  const acquireUserMedia = useCallback(
+    async (mode: CallMode, startMuted?: boolean) => {
       let acquiredStream: MediaStream | null = null;
       let notice: string | null = null;
-      let audioOn = !options.startMuted;
-      let videoOn = options.mode === 'video';
+      let audioOn = !startMuted;
+      let videoOn = mode === 'video';
 
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         try {
           acquiredStream = await navigator.mediaDevices.getUserMedia({
             audio: true,
-            video: options.mode === 'video',
+            video: mode === 'video',
           });
           acquiredStream.getAudioTracks().forEach((track) => {
             track.enabled = audioOn;
@@ -434,7 +678,7 @@ export function useCallSession(
           });
         } catch (err) {
           const errorName = err instanceof Error ? err.name : 'UnknownError';
-          notice = mapMediaErrorMessage(errorName, options.mode);
+          notice = mapMediaErrorMessage(errorName, mode);
           audioOn = false;
           videoOn = false;
         }
@@ -443,6 +687,99 @@ export function useCallSession(
         audioOn = false;
         videoOn = false;
       }
+
+      return { acquiredStream, notice, audioOn, videoOn };
+    },
+    [],
+  );
+
+  const createFirestoreRoomPeerConnection = useCallback(
+    (roomId: string, myUid: string, remoteUid: string, initiator: boolean) => {
+      const existing = peersRef.current.get(remoteUid);
+      if (existing) return existing;
+      if (typeof RTCPeerConnection === 'undefined') return null;
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      peersRef.current.set(remoteUid, pc);
+
+      attachLocalOrRecvOnlyTracks(pc, localStreamRef.current, true);
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          void sendFirestoreRoomSignal({
+            roomId,
+            senderUid: myUid,
+            targetUid: remoteUid,
+            kind: 'candidate',
+            candidate: event.candidate.toJSON(),
+          });
+        }
+      };
+
+      pc.ontrack = (event) => {
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          peersRef.current.delete(remoteUid);
+          setRemoteStreams((prev) => {
+            const next = { ...prev };
+            delete next[remoteUid];
+            return next;
+          });
+        }
+      };
+
+      if (initiator) {
+        pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
+          .then((offer) => pc.setLocalDescription(offer))
+          .then(() => {
+            if (pc.localDescription?.sdp) {
+              return sendFirestoreRoomSignal({
+                roomId,
+                senderUid: myUid,
+                targetUid: remoteUid,
+                kind: 'offer',
+                sdp: pc.localDescription.sdp,
+              });
+            }
+          })
+          .catch(() => {});
+      }
+
+      return pc;
+    },
+    [],
+  );
+
+  const startCall = useCallback(
+    async (options: {
+      channelId: string;
+      callId?: string;
+      title: string;
+      mode: CallMode;
+      kind: 'direct' | 'group';
+      targetUid?: string;
+      targetName?: string;
+      targetInitials?: string;
+      targetColor?: string;
+      targetPhotoURL?: string;
+      offerSdp?: string;
+      isHost?: boolean;
+      startMuted?: boolean;
+      ringPeer?: boolean;
+    }) => {
+      cleanupFirestoreDirectListeners();
+      cleanupFirestoreRoomListeners();
+      stopLocalMedia();
+      closeAllPeerConnections();
+
+      const { acquiredStream, notice, audioOn, videoOn } = await acquireUserMedia(
+        options.mode,
+        options.startMuted,
+      );
 
       localStreamRef.current = acquiredStream;
       setLocalStream(acquiredStream);
@@ -454,12 +791,336 @@ export function useCallSession(
       setElapsedSeconds(0);
       setIncomingCall(null);
 
+      const uid = authUidRef.current;
+      const peerName = options.targetName || options.title;
+      const peerInitials =
+        options.targetInitials || peerName.trim().slice(0, 2).toUpperCase() || 'FR';
+      const peerColor = options.targetColor || '#22C7B8';
+
+      // --- CROSS-SERVER FIRESTORE DIRECT 1-TO-1 CALL ---
+      if (uid && options.kind === 'direct' && (options.targetUid || options.callId)) {
+        const isAnswering = Boolean(options.callId && options.offerSdp);
+        const callId = options.callId || createDirectCallId();
+        const remoteUid = options.targetUid || 'remote-peer';
+
+        if (typeof RTCPeerConnection === 'undefined') {
+          onToastRef.current('WebRTC is unavailable in this browser.', 'warning');
+          stopLocalMedia();
+          return;
+        }
+
+        const pc = new RTCPeerConnection(RTC_CONFIG);
+        peersRef.current.set(remoteUid, pc);
+        attachLocalOrRecvOnlyTracks(pc, acquiredStream, true);
+
+        const session: ActiveCallSession = {
+          channelId: `call:${callId}`,
+          callId,
+          title: peerName,
+          peerUid: remoteUid,
+          peerName,
+          peerInitials,
+          peerColor,
+          peerPhotoURL: options.targetPhotoURL,
+          mode: options.mode,
+          kind: 'direct',
+          isHost: !isAnswering,
+          isCaller: !isAnswering,
+          phase: isAnswering ? 'connecting' : 'ringing',
+          transport: 'firestore',
+          startedAt: Date.now(),
+        };
+        setActiveCall(session);
+
+        const selfParticipant: CallParticipant = {
+          id: uid,
+          name: profile.displayName,
+          initials: profile.avatarInitials,
+          avatarColor: profile.avatarColor,
+          audioEnabled: audioOn,
+          videoEnabled: videoOn,
+          handRaised: false,
+          isHost: !isAnswering,
+        };
+        const initialRemoteParticipant: CallParticipant = {
+          id: remoteUid,
+          name: peerName,
+          initials: peerInitials,
+          avatarColor: peerColor,
+          audioEnabled: true,
+          videoEnabled: options.mode === 'video',
+          handRaised: false,
+          isHost: isAnswering,
+        };
+        setParticipants(
+          isAnswering ? [selfParticipant, initialRemoteParticipant] : [selfParticipant],
+        );
+
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            void sendCallCandidate({
+              callId,
+              senderUid: uid,
+              targetUid: remoteUid,
+              candidate: event.candidate.toJSON(),
+            });
+          }
+        };
+
+        pc.ontrack = (event) => {
+          const stream = event.streams[0] || new MediaStream([event.track]);
+          setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
+          setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') {
+            setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+          } else if (pc.connectionState === 'failed') {
+            onToastRef.current('Connection dropped. Check network and retry.', 'warning');
+          }
+        };
+
+        try {
+          if (isAnswering && options.offerSdp) {
+            await pc.setRemoteDescription({ type: 'offer', sdp: options.offerSdp });
+            await flushPendingCandidates(remoteUid, pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await answerDirectCall({
+              callId,
+              answerSdp: pc.localDescription?.sdp || answer.sdp || '',
+              calleeAudio: audioOn,
+              calleeVideo: videoOn,
+            });
+            setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+          } else {
+            const offer = await pc.createOffer({
+              offerToReceiveAudio: true,
+              offerToReceiveVideo: true,
+            });
+            await pc.setLocalDescription(offer);
+            await createDirectCallOffer({
+              callId,
+              callerUid: uid,
+              calleeUid: remoteUid,
+              mode: options.mode,
+              callerName: profile.displayName,
+              callerInitials: profile.avatarInitials,
+              callerColor: profile.avatarColor,
+              callerPhotoURL: profile.photoURL,
+              calleeName: peerName,
+              calleeInitials: peerInitials,
+              calleeColor: peerColor,
+              calleePhotoURL: options.targetPhotoURL,
+              offerSdp: pc.localDescription?.sdp || offer.sdp || '',
+              callerAudio: audioOn,
+              callerVideo: videoOn,
+            });
+          }
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : 'Unable to start Firestore call.';
+          onToastRef.current(
+            raw.includes('permission') || raw.includes('PERMISSION_DENIED')
+              ? `${peerName} only accepts calls from connected friends (or has blocked/disabled calls).`
+              : raw,
+            'warning',
+          );
+          endCall(true);
+          return;
+        }
+
+        const unsubDoc = subscribeToDirectCallDoc(callId, async (callDoc) => {
+          if (!callDoc) {
+            endCall(true);
+            return;
+          }
+
+          if (callDoc.status === 'declined') {
+            onToastRef.current(`${peerName} declined the call.`, 'info');
+            endCall(true);
+            return;
+          }
+
+          if (callDoc.status === 'ended') {
+            onToastRef.current('Call ended.', 'info');
+            endCall(true);
+            return;
+          }
+
+          const peerMeta = extractPeerInfoFromCallDoc(callDoc, uid);
+          const remoteParticipant: CallParticipant = {
+            id: peerMeta.peerUid,
+            name: peerMeta.peerName,
+            initials: peerMeta.peerInitials,
+            avatarColor: peerMeta.peerColor,
+            audioEnabled: peerMeta.peerAudio,
+            videoEnabled: peerMeta.peerVideo,
+            handRaised: false,
+            isHost: isAnswering,
+          };
+
+          if (callDoc.status === 'connected') {
+            setParticipants([
+              {
+                id: uid,
+                name: profile.displayName,
+                initials: profile.avatarInitials,
+                avatarColor: profile.avatarColor,
+                audioEnabled: audioEnabledRef.current,
+                videoEnabled: videoEnabledRef.current,
+                handRaised: false,
+                isHost: !isAnswering,
+              },
+              remoteParticipant,
+            ]);
+          }
+
+          if (!isAnswering && callDoc.answerSdp && !pc.currentRemoteDescription) {
+            try {
+              setActiveCall((prev) => (prev ? { ...prev, phase: 'connecting' } : prev));
+              await pc.setRemoteDescription({ type: 'answer', sdp: callDoc.answerSdp });
+              await flushPendingCandidates(remoteUid, pc);
+              setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+            } catch {
+              // Ignore race if description already applied
+            }
+          }
+        });
+
+        const unsubCands = subscribeToCallCandidates(callId, uid, (rec) => {
+          void addIceCandidateSafely(remoteUid, pc, rec.candidate);
+        });
+
+        directUnsubsRef.current = [unsubDoc, unsubCands];
+        return;
+      }
+
+      // --- CROSS-SERVER FIRESTORE GROUP ROOM CALL ---
+      if (uid && options.kind === 'group') {
+        const roomId = options.channelId.replace(/^room:/, '');
+        const selfParticipant: CallParticipant = {
+          id: uid,
+          name: profile.displayName,
+          initials: profile.avatarInitials,
+          avatarColor: profile.avatarColor,
+          audioEnabled: audioOn,
+          videoEnabled: videoOn,
+          handRaised: false,
+          isHost: Boolean(options.isHost),
+        };
+
+        try {
+          const roomMeta = await joinFirestoreRoomCall({ roomId, participant: selfParticipant });
+          setPaused(roomMeta.paused);
+        } catch (err) {
+          onToastRef.current(
+            err instanceof Error ? err.message : 'Could not join room call right now.',
+            'warning',
+          );
+          stopLocalMedia();
+          return;
+        }
+
+        const session: ActiveCallSession = {
+          channelId: options.channelId,
+          title: options.title,
+          peerName: options.title,
+          peerInitials: options.title.slice(0, 2).toUpperCase(),
+          peerColor: '#6C4CF1',
+          mode: options.mode,
+          kind: 'group',
+          isHost: Boolean(options.isHost),
+          isCaller: false,
+          phase: 'connected',
+          transport: 'firestore',
+          startedAt: Date.now(),
+        };
+        setActiveCall(session);
+        setParticipants([selfParticipant]);
+
+        const unsubRoom = subscribeToFirestoreRoomCall(roomId, (roomState) => {
+          if (!roomState) return;
+          setPaused(roomState.paused);
+        });
+
+        const unsubParts = subscribeToFirestoreRoomParticipants(roomId, (list) => {
+          setParticipants(list);
+          const selfRow = list.find((p) => p.id === uid);
+          if (!selfRow && activeCallRef.current?.channelId === options.channelId) {
+            onToastRef.current('You were removed from the room call.', 'warning');
+            endCall(true);
+            return;
+          }
+          if (selfRow && !selfRow.audioEnabled && audioEnabledRef.current) {
+            localStreamRef.current?.getAudioTracks().forEach((t) => {
+              t.enabled = false;
+            });
+            setAudioEnabled(false);
+            setHandRaised(false);
+            onToastRef.current('A room host muted your microphone.', 'warning');
+          }
+
+          list.forEach((p) => {
+            if (p.id !== uid) {
+              const shouldInitiate = uid < p.id;
+              createFirestoreRoomPeerConnection(roomId, uid, p.id, shouldInitiate);
+            }
+          });
+        });
+
+        const unsubSigs = subscribeToFirestoreRoomSignals(roomId, uid, async (sig) => {
+          const pc = createFirestoreRoomPeerConnection(roomId, uid, sig.senderUid, false);
+          if (!pc) return;
+          try {
+            if (sig.kind === 'offer' && sig.sdp) {
+              await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp });
+              await flushPendingCandidates(sig.senderUid, pc);
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              if (pc.localDescription?.sdp) {
+                await sendFirestoreRoomSignal({
+                  roomId,
+                  senderUid: uid,
+                  targetUid: sig.senderUid,
+                  kind: 'answer',
+                  sdp: pc.localDescription.sdp,
+                });
+              }
+            } else if (sig.kind === 'answer' && sig.sdp) {
+              await pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp });
+              await flushPendingCandidates(sig.senderUid, pc);
+            } else if (sig.kind === 'candidate' && sig.candidate) {
+              await addIceCandidateSafely(sig.senderUid, pc, {
+                candidate: sig.candidate,
+                sdpMid: sig.sdpMid ?? '0',
+                sdpMLineIndex: sig.sdpMLineIndex ?? 0,
+              });
+            }
+          } catch {
+            // Ignore race
+          }
+        });
+
+        roomUnsubsRef.current = [unsubRoom, unsubParts, unsubSigs];
+        return;
+      }
+
+      // --- LOCAL / GUEST WEBSOCKET FALLBACK ---
       const session: ActiveCallSession = {
         channelId: options.channelId,
         title: options.title,
+        peerUid: options.targetUid,
+        peerName,
+        peerInitials,
+        peerColor,
+        peerPhotoURL: options.targetPhotoURL,
         mode: options.mode,
         kind: options.kind,
         isHost: Boolean(options.isHost),
+        isCaller: options.kind === 'direct' && Boolean(options.ringPeer),
+        phase: options.kind === 'direct' && options.ringPeer ? 'ringing' : 'connecting',
+        transport: 'ws',
         startedAt: Date.now(),
       };
       setActiveCall(session);
@@ -494,10 +1155,18 @@ export function useCallSession(
       }
     },
     [
+      acquireUserMedia,
+      addIceCandidateSafely,
+      cleanupFirestoreDirectListeners,
+      cleanupFirestoreRoomListeners,
       closeAllPeerConnections,
+      createFirestoreRoomPeerConnection,
+      endCall,
+      flushPendingCandidates,
       profile.avatarColor,
       profile.avatarInitials,
       profile.displayName,
+      profile.photoURL,
       sendWs,
       stopLocalMedia,
     ],
@@ -522,7 +1191,10 @@ export function useCallSession(
               localStreamRef.current.addTrack(micTrack);
             }
             peersRef.current.forEach((pc) => {
-              if (localStreamRef.current) {
+              const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+              if (sender) {
+                void sender.replaceTrack(micTrack);
+              } else if (localStreamRef.current) {
                 pc.addTrack(micTrack, localStreamRef.current);
               }
             });
@@ -547,18 +1219,40 @@ export function useCallSession(
     }
 
     setAudioEnabled(nextAudio);
-    if (selfIdRef.current) {
+    const uid = authUidRef.current;
+    const participantId = uid || selfIdRef.current;
+    if (participantId) {
       setParticipants((prev) =>
-        updateParticipantMedia(prev, selfIdRef.current!, { audioEnabled: nextAudio }),
+        updateParticipantMedia(prev, participantId, { audioEnabled: nextAudio }),
       );
     }
-    sendWs({
-      type: 'call:media',
-      channelId: current.channelId,
-      audioEnabled: nextAudio,
-      videoEnabled: videoEnabledRef.current,
-      handRaised: handRaisedRef.current,
-    });
+
+    if (current.transport === 'firestore' && uid) {
+      if (current.kind === 'direct' && current.callId) {
+        void updateDirectCallMedia({
+          callId: current.callId,
+          role: current.isCaller ? 'caller' : 'callee',
+          audioEnabled: nextAudio,
+          videoEnabled: videoEnabledRef.current,
+        });
+      } else if (current.kind === 'group') {
+        void updateFirestoreRoomCallMedia({
+          roomId: current.channelId.replace(/^room:/, ''),
+          uid,
+          audioEnabled: nextAudio,
+          videoEnabled: videoEnabledRef.current,
+          handRaised: handRaisedRef.current,
+        });
+      }
+    } else {
+      sendWs({
+        type: 'call:media',
+        channelId: current.channelId,
+        audioEnabled: nextAudio,
+        videoEnabled: videoEnabledRef.current,
+        handRaised: handRaisedRef.current,
+      });
+    }
   }, [sendWs]);
 
   const toggleVideo = useCallback(async () => {
@@ -581,7 +1275,17 @@ export function useCallSession(
               setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
             }
             peersRef.current.forEach((pc) => {
-              if (localStreamRef.current) {
+              const videoTransceiver = pc
+                .getTransceivers()
+                .find((t) => t.receiver.track?.kind === 'video');
+              if (videoTransceiver) {
+                try {
+                  videoTransceiver.direction = 'sendrecv';
+                } catch {
+                  // Ignore readonly direction edge case
+                }
+                void videoTransceiver.sender.replaceTrack(camTrack);
+              } else if (localStreamRef.current) {
                 pc.addTrack(camTrack, localStreamRef.current);
               }
             });
@@ -606,18 +1310,40 @@ export function useCallSession(
     }
 
     setVideoEnabled(nextVideo);
-    if (selfIdRef.current) {
+    const uid = authUidRef.current;
+    const participantId = uid || selfIdRef.current;
+    if (participantId) {
       setParticipants((prev) =>
-        updateParticipantMedia(prev, selfIdRef.current!, { videoEnabled: nextVideo }),
+        updateParticipantMedia(prev, participantId, { videoEnabled: nextVideo }),
       );
     }
-    sendWs({
-      type: 'call:media',
-      channelId: current.channelId,
-      audioEnabled: audioEnabledRef.current,
-      videoEnabled: nextVideo,
-      handRaised: handRaisedRef.current,
-    });
+
+    if (current.transport === 'firestore' && uid) {
+      if (current.kind === 'direct' && current.callId) {
+        void updateDirectCallMedia({
+          callId: current.callId,
+          role: current.isCaller ? 'caller' : 'callee',
+          audioEnabled: audioEnabledRef.current,
+          videoEnabled: nextVideo,
+        });
+      } else if (current.kind === 'group') {
+        void updateFirestoreRoomCallMedia({
+          roomId: current.channelId.replace(/^room:/, ''),
+          uid,
+          audioEnabled: audioEnabledRef.current,
+          videoEnabled: nextVideo,
+          handRaised: handRaisedRef.current,
+        });
+      }
+    } else {
+      sendWs({
+        type: 'call:media',
+        channelId: current.channelId,
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: nextVideo,
+        handRaised: handRaisedRef.current,
+      });
+    }
   }, [sendWs]);
 
   const toggleHandRaised = useCallback(() => {
@@ -625,18 +1351,30 @@ export function useCallSession(
     if (!current) return;
     const nextHand = !handRaisedRef.current;
     setHandRaised(nextHand);
-    if (selfIdRef.current) {
+    const uid = authUidRef.current;
+    const participantId = uid || selfIdRef.current;
+    if (participantId) {
       setParticipants((prev) =>
-        updateParticipantMedia(prev, selfIdRef.current!, { handRaised: nextHand }),
+        updateParticipantMedia(prev, participantId, { handRaised: nextHand }),
       );
     }
-    sendWs({
-      type: 'call:media',
-      channelId: current.channelId,
-      audioEnabled: audioEnabledRef.current,
-      videoEnabled: videoEnabledRef.current,
-      handRaised: nextHand,
-    });
+    if (current.transport === 'firestore' && uid && current.kind === 'group') {
+      void updateFirestoreRoomCallMedia({
+        roomId: current.channelId.replace(/^room:/, ''),
+        uid,
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: videoEnabledRef.current,
+        handRaised: nextHand,
+      });
+    } else {
+      sendWs({
+        type: 'call:media',
+        channelId: current.channelId,
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: videoEnabledRef.current,
+        handRaised: nextHand,
+      });
+    }
   }, [sendWs]);
 
   const toggleSpeaker = useCallback(() => {
@@ -647,6 +1385,17 @@ export function useCallSession(
     (action: 'mute-participant' | 'remove-participant' | 'toggle-pause', targetId?: string) => {
       const current = activeCallRef.current;
       if (!current) return;
+      if (current.transport === 'firestore' && current.kind === 'group') {
+        const roomId = current.channelId.replace(/^room:/, '');
+        if (action === 'toggle-pause') {
+          void toggleFirestoreRoomPause(roomId, !paused).catch(() => {});
+        } else if (action === 'mute-participant' && targetId) {
+          void muteFirestoreRoomParticipant(roomId, targetId).catch(() => {});
+        } else if (action === 'remove-participant' && targetId) {
+          void leaveFirestoreRoomCall(roomId, targetId).catch(() => {});
+        }
+        return;
+      }
       sendWs({
         type: 'call:moderate',
         channelId: current.channelId,
@@ -654,22 +1403,28 @@ export function useCallSession(
         targetId,
       });
     },
-    [sendWs],
+    [paused, sendWs],
   );
 
   const declineIncomingCall = useCallback(() => {
     if (!incomingCall) return;
-    sendWs({
-      type: 'call:decline',
-      channelId: incomingCall.channelId,
-      byName: profile.displayName,
-    });
+    const uid = authUidRef.current;
+    if (incomingCall.transport === 'firestore' && incomingCall.callId && uid) {
+      dismissedIncomingCallIdsRef.current.add(incomingCall.callId);
+      void declineDirectCall(incomingCall.callId, uid);
+    } else {
+      sendWs({
+        type: 'call:decline',
+        channelId: incomingCall.channelId,
+        byName: profile.displayName,
+      });
+    }
     setIncomingCall(null);
   }, [incomingCall, profile.displayName, sendWs]);
 
   return {
     wsConnected,
-    selfId,
+    selfId: effectiveSelfId,
     activeCall,
     participants,
     paused,
@@ -690,6 +1445,11 @@ export function useCallSession(
     toggleSpeaker,
     moderateParticipant,
     declineIncomingCall,
-    clearIncomingCall: () => setIncomingCall(null),
+    clearIncomingCall: () => {
+      if (incomingCall?.callId) {
+        dismissedIncomingCallIdsRef.current.add(incomingCall.callId);
+      }
+      setIncomingCall(null);
+    },
   };
 }

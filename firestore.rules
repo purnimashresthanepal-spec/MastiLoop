@@ -13,6 +13,10 @@ service cloud.firestore {
       return name is string && name.size() >= 3 && name.size() <= 24 && name.matches('^[a-z0-9_]+$');
     }
 
+    function isValidHexColor(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -116,9 +120,7 @@ service cloud.firestore {
       && data.interests[0] is string
       && data.interests[0].size() >= 1
       && data.interests[0].size() <= 32
-      && data.avatarColor is string
-      && data.avatarColor.size() == 7
-      && data.avatarColor.matches('^#[0-9a-fA-F]{6}$')
+      && isValidHexColor(data.avatarColor)
       && data.avatarInitials is string
       && data.avatarInitials.size() >= 1
       && data.avatarInitials.size() <= 4
@@ -230,9 +232,7 @@ service cloud.firestore {
       && data.fromName.size() >= 1
       && data.fromName.size() <= 28
       && isValidUsername(data.fromUsername)
-      && data.fromAvatarColor is string
-      && data.fromAvatarColor.size() == 7
-      && data.fromAvatarColor.matches('^#[0-9a-fA-F]{6}$')
+      && isValidHexColor(data.fromAvatarColor)
       && data.fromInitials is string
       && data.fromInitials.size() >= 1
       && data.fromInitials.size() <= 4
@@ -259,6 +259,223 @@ service cloud.firestore {
       && data.users.size() == 2
       && data.users[0] == data.uidA
       && data.users[1] == data.uidB
+      && data.createdAt is timestamp;
+    }
+
+    function isValidDirectCall(data, callId) {
+      return data.keys().hasAll([
+        'id',
+        'callerUid',
+        'calleeUid',
+        'participants',
+        'mode',
+        'status',
+        'callerName',
+        'callerInitials',
+        'callerColor',
+        'calleeName',
+        'calleeInitials',
+        'calleeColor',
+        'offerSdp',
+        'offerType',
+        'callerAudio',
+        'callerVideo',
+        'calleeAudio',
+        'calleeVideo',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'callerUid',
+        'calleeUid',
+        'participants',
+        'mode',
+        'status',
+        'callerName',
+        'callerInitials',
+        'callerColor',
+        'callerPhotoURL',
+        'calleeName',
+        'calleeInitials',
+        'calleeColor',
+        'calleePhotoURL',
+        'offerSdp',
+        'offerType',
+        'answerSdp',
+        'answerType',
+        'callerAudio',
+        'callerVideo',
+        'calleeAudio',
+        'calleeVideo',
+        'endedByUid',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == callId
+      && data.id.size() >= 3
+      && data.id.size() <= 128
+      && isValidId(data.callerUid)
+      && isValidId(data.calleeUid)
+      && data.callerUid != data.calleeUid
+      && data.participants is list
+      && data.participants.size() == 2
+      && data.participants[0] == data.callerUid
+      && data.participants[1] == data.calleeUid
+      && data.mode in ['voice', 'video']
+      && data.status in ['ringing', 'connected', 'declined', 'ended']
+      && data.callerName is string
+      && data.callerName.size() >= 1
+      && data.callerName.size() <= 28
+      && data.callerInitials is string
+      && data.callerInitials.size() >= 1
+      && data.callerInitials.size() <= 4
+      && isValidHexColor(data.callerColor)
+      && (!('callerPhotoURL' in data) || (data.callerPhotoURL is string && data.callerPhotoURL.size() <= 512))
+      && data.calleeName is string
+      && data.calleeName.size() >= 1
+      && data.calleeName.size() <= 28
+      && data.calleeInitials is string
+      && data.calleeInitials.size() >= 1
+      && data.calleeInitials.size() <= 4
+      && isValidHexColor(data.calleeColor)
+      && (!('calleePhotoURL' in data) || (data.calleePhotoURL is string && data.calleePhotoURL.size() <= 512))
+      && data.offerSdp is string
+      && data.offerSdp.size() >= 1
+      && data.offerSdp.size() <= 24000
+      && data.offerType == 'offer'
+      && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() >= 1 && data.answerSdp.size() <= 24000))
+      && (!('answerType' in data) || data.answerType == 'answer')
+      && data.callerAudio is bool
+      && data.callerVideo is bool
+      && data.calleeAudio is bool
+      && data.calleeVideo is bool
+      && (!('endedByUid' in data) || isValidId(data.endedByUid))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCallCandidate(data, candidateId) {
+      return data.keys().hasAll([
+        'id',
+        'senderUid',
+        'targetUid',
+        'candidate',
+        'sdpMid',
+        'sdpMLineIndex',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'senderUid',
+        'targetUid',
+        'candidate',
+        'sdpMid',
+        'sdpMLineIndex',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == candidateId
+      && isValidId(data.senderUid)
+      && data.senderUid == request.auth.uid
+      && isValidId(data.targetUid)
+      && data.senderUid != data.targetUid
+      && data.candidate is string
+      && data.candidate.size() >= 1
+      && data.candidate.size() <= 4096
+      && data.sdpMid is string
+      && data.sdpMid.size() <= 128
+      && data.sdpMLineIndex is int
+      && data.sdpMLineIndex >= 0
+      && data.sdpMLineIndex <= 64
+      && data.createdAt is timestamp;
+    }
+
+    function isValidRoomCall(data, roomId) {
+      return data.keys().hasAll(['id', 'hostUid', 'paused', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'hostUid', 'paused', 'createdAt', 'updatedAt'])
+      && data.id is string
+      && data.id == roomId
+      && isValidId(data.hostUid)
+      && data.paused is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCallParticipant(data, roomId, participantUid) {
+      return data.keys().hasAll([
+        'uid',
+        'roomId',
+        'name',
+        'initials',
+        'avatarColor',
+        'audioEnabled',
+        'videoEnabled',
+        'handRaised',
+        'isHost',
+        'joinedAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'roomId',
+        'name',
+        'initials',
+        'avatarColor',
+        'audioEnabled',
+        'videoEnabled',
+        'handRaised',
+        'isHost',
+        'joinedAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == participantUid
+      && isValidId(data.uid)
+      && data.roomId is string
+      && data.roomId == roomId
+      && data.name is string
+      && data.name.size() >= 1
+      && data.name.size() <= 28
+      && data.initials is string
+      && data.initials.size() >= 1
+      && data.initials.size() <= 4
+      && isValidHexColor(data.avatarColor)
+      && data.audioEnabled is bool
+      && data.videoEnabled is bool
+      && data.handRaised is bool
+      && data.isHost is bool
+      && data.joinedAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCallSignal(data, roomId, signalId) {
+      return data.keys().hasAll(['id', 'roomId', 'senderUid', 'targetUid', 'kind', 'createdAt'])
+      && data.keys().hasOnly([
+        'id',
+        'roomId',
+        'senderUid',
+        'targetUid',
+        'kind',
+        'sdp',
+        'candidate',
+        'sdpMid',
+        'sdpMLineIndex',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == signalId
+      && data.roomId is string
+      && data.roomId == roomId
+      && isValidId(data.senderUid)
+      && isValidId(data.targetUid)
+      && data.senderUid != data.targetUid
+      && data.kind in ['offer', 'answer', 'candidate']
+      && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 24000))
+      && (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 4096))
+      && (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 128))
+      && (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 64))
       && data.createdAt is timestamp;
     }
 
@@ -492,6 +709,230 @@ service cloud.firestore {
         existing().uidA == request.auth.uid
         || existing().uidB == request.auth.uid
       );
+    }
+
+    match /calls/{callId} {
+      allow get: if isValidId(callId) && isVerifiedUser() && (request.auth.uid in existing().participants);
+      allow list: if isVerifiedUser() && (request.auth.uid in existing().participants);
+      allow create: if isValidId(callId)
+        && isVerifiedUser()
+        && isValidDirectCall(incoming(), callId)
+        && incoming().callerUid == request.auth.uid
+        && incoming().status == 'ringing'
+        && !('answerSdp' in incoming())
+        && !('answerType' in incoming())
+        && !('endedByUid' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().callerUid))
+        && exists(/databases/$(database)/documents/users/$(incoming().calleeUid))
+        && !exists(/databases/$(database)/documents/users/$(incoming().calleeUid)/blocks/$(request.auth.uid))
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(incoming().calleeUid))
+        && (
+          get(/databases/$(database)/documents/users/$(incoming().calleeUid)).data.callsAllowedFrom == 'everyone'
+          || (
+            get(/databases/$(database)/documents/users/$(incoming().calleeUid)).data.callsAllowedFrom == 'friends'
+            && exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, incoming().calleeUid)))
+          )
+        );
+      allow update: if isValidId(callId)
+        && isVerifiedUser()
+        && isValidDirectCall(incoming(), callId)
+        && (request.auth.uid in existing().participants)
+        && !(existing().status in ['declined', 'ended'])
+        && incoming().id == existing().id
+        && incoming().callerUid == existing().callerUid
+        && incoming().calleeUid == existing().calleeUid
+        && incoming().participants == existing().participants
+        && incoming().mode == existing().mode
+        && incoming().offerSdp == existing().offerSdp
+        && incoming().offerType == existing().offerType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == existing().calleeUid
+            && existing().status == 'ringing'
+            && incoming().status == 'connected'
+            && ('answerSdp' in incoming())
+            && ('answerType' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'answerSdp',
+              'answerType',
+              'calleeAudio',
+              'calleeVideo',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().callerUid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'callerAudio',
+              'callerVideo',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().calleeUid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'calleeAudio',
+              'calleeVideo',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().calleeUid
+            && existing().status == 'ringing'
+            && incoming().status == 'declined'
+            && ('endedByUid' in incoming())
+            && incoming().endedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'endedByUid',
+              'updatedAt'
+            ])
+          )
+          || (
+            incoming().status == 'ended'
+            && ('endedByUid' in incoming())
+            && incoming().endedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'endedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(callId) && isVerifiedUser() && (request.auth.uid in existing().participants);
+
+      match /candidates/{candidateId} {
+        allow get: if isValidId(callId)
+          && isValidId(candidateId)
+          && isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants);
+        allow list: if isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants);
+        allow create: if isValidId(callId)
+          && isValidId(candidateId)
+          && isVerifiedUser()
+          && isValidCallCandidate(incoming(), candidateId)
+          && incoming().createdAt == request.time
+          && (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants)
+          && (incoming().targetUid in get(/databases/$(database)/documents/calls/$(callId)).data.participants);
+        allow update: if false;
+        allow delete: if isValidId(callId)
+          && isValidId(candidateId)
+          && isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants);
+      }
+    }
+
+    match /roomCalls/{roomId} {
+      allow get: if isValidId(roomId) && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(roomId)
+        && isVerifiedUser()
+        && isValidRoomCall(incoming(), roomId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId)
+        && isVerifiedUser()
+        && isValidRoomCall(incoming(), roomId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == existing().hostUid
+            && incoming().hostUid == existing().hostUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paused', 'updatedAt'])
+          )
+          || (
+            incoming().hostUid == request.auth.uid
+            && !exists(/databases/$(database)/documents/roomCalls/$(roomId)/participants/$(existing().hostUid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'paused', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(roomId) && isVerifiedUser() && request.auth.uid == existing().hostUid;
+
+      match /participants/{participantUid} {
+        allow get: if isValidId(roomId)
+          && isValidId(participantUid)
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/roomCalls/$(roomId));
+        allow list: if isVerifiedUser() && existing().roomId == roomId;
+        allow create: if isValidId(roomId)
+          && isValidId(participantUid)
+          && isOwner(participantUid)
+          && isValidRoomCallParticipant(incoming(), roomId, participantUid)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/roomCalls/$(roomId));
+        allow update: if isValidId(roomId)
+          && isValidId(participantUid)
+          && isVerifiedUser()
+          && isValidRoomCallParticipant(incoming(), roomId, participantUid)
+          && incoming().uid == existing().uid
+          && incoming().roomId == existing().roomId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              request.auth.uid == participantUid
+              && incoming().isHost == existing().isHost
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'audioEnabled',
+                'videoEnabled',
+                'handRaised',
+                'updatedAt'
+              ])
+            )
+            || (
+              request.auth.uid == get(/databases/$(database)/documents/roomCalls/$(roomId)).data.hostUid
+              && incoming().isHost == existing().isHost
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'audioEnabled',
+                'handRaised',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(roomId)
+          && isValidId(participantUid)
+          && isVerifiedUser()
+          && (
+            request.auth.uid == participantUid
+            || request.auth.uid == get(/databases/$(database)/documents/roomCalls/$(roomId)).data.hostUid
+          );
+      }
+
+      match /signals/{signalId} {
+        allow get: if isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
+        allow list: if isVerifiedUser() && (
+          existing().senderUid == request.auth.uid
+          || existing().targetUid == request.auth.uid
+        );
+        allow create: if isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && isValidRoomCallSignal(incoming(), roomId, signalId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/roomCalls/$(roomId)/participants/$(request.auth.uid))
+          && exists(/databases/$(database)/documents/roomCalls/$(roomId)/participants/$(incoming().targetUid));
+        allow update: if false;
+        allow delete: if isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
+      }
     }
   }
 }

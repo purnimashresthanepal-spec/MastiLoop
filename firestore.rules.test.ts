@@ -126,9 +126,63 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
   assert.match(rulesText, /match \/usernames\/\{username\}/);
   assert.match(rulesText, /match \/friendRequests\/\{requestId\}/);
   assert.match(rulesText, /match \/friendships\/\{friendshipId\}/);
+  assert.match(rulesText, /match \/calls\/\{callId\}/);
+  assert.match(rulesText, /match \/candidates\/\{candidateId\}/);
+  assert.match(rulesText, /match \/roomCalls\/\{roomId\}/);
+  assert.match(rulesText, /match \/participants\/\{participantUid\}/);
+  assert.match(rulesText, /match \/signals\/\{signalId\}/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
   assert.ok(!rulesText.includes('allow list: if isSignedIn();'));
 });
+
+function evaluateDirtyDozenDirectCall(params: {
+  auth: MockAuth | null;
+  callId: string;
+  payload: Record<string, unknown>;
+  calleePrivacy?: 'everyone' | 'friends' | 'nobody';
+  areFriends?: boolean;
+  isBlocked?: boolean;
+  existingStatus?: 'ringing' | 'connected' | 'declined' | 'ended';
+}): 'ALLOW' | 'PERMISSION_DENIED' {
+  const {
+    auth,
+    callId,
+    payload,
+    calleePrivacy = 'friends',
+    areFriends = true,
+    isBlocked = false,
+    existingStatus,
+  } = params;
+
+  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(callId) || callId.length < 3 || callId.length > 128) {
+    return 'PERMISSION_DENIED';
+  }
+  const required = blueprint.entities.DirectCall.required ?? [];
+  for (const k of required) {
+    if (!(k in payload)) return 'PERMISSION_DENIED';
+  }
+  if (payload.id !== callId) return 'PERMISSION_DENIED';
+  if (payload.callerUid === payload.calleeUid) return 'PERMISSION_DENIED';
+  if (typeof payload.offerSdp !== 'string' || payload.offerSdp.length > 24000) {
+    return 'PERMISSION_DENIED';
+  }
+
+  if (!existingStatus) {
+    if (payload.callerUid !== auth.uid || payload.status !== 'ringing') return 'PERMISSION_DENIED';
+    if (payload.createdAt !== 'SERVER_TIME' || payload.updatedAt !== 'SERVER_TIME') {
+      return 'PERMISSION_DENIED';
+    }
+    if (isBlocked) return 'PERMISSION_DENIED';
+    if (calleePrivacy === 'nobody') return 'PERMISSION_DENIED';
+    if (calleePrivacy === 'friends' && !areFriends) return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  if (existingStatus === 'declined' || existingStatus === 'ended') return 'PERMISSION_DENIED';
+  if (auth.uid !== payload.callerUid && auth.uid !== payload.calleeUid) return 'PERMISSION_DENIED';
+  return 'ALLOW';
+}
 
 test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
   const baseValid: Record<string, unknown> = {
@@ -232,6 +286,87 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
       auth: { uid: 'user-1', token: { email_verified: true } },
       targetUserId: 'user-1',
       payload: baseValid,
+    }),
+    'ALLOW',
+  );
+
+  const baseCall: Record<string, unknown> = {
+    id: 'call_u1_u2_1',
+    callerUid: 'user-1',
+    calleeUid: 'user-2',
+    participants: ['user-1', 'user-2'],
+    mode: 'video',
+    status: 'ringing',
+    callerName: 'Maya',
+    callerInitials: 'MA',
+    callerColor: '#6C4CF1',
+    calleeName: 'Kenji',
+    calleeInitials: 'KE',
+    calleeColor: '#22C7B8',
+    offerSdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n',
+    offerType: 'offer',
+    callerAudio: true,
+    callerVideo: true,
+    calleeAudio: false,
+    calleeVideo: false,
+    createdAt: 'SERVER_TIME',
+    updatedAt: 'SERVER_TIME',
+  };
+
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      calleePrivacy: 'friends',
+      areFriends: false,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      calleePrivacy: 'nobody',
+      areFriends: true,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      isBlocked: true,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-3', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      existingStatus: 'ringing',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      existingStatus: 'ended',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectCall({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      callId: 'call_u1_u2_1',
+      payload: baseCall,
+      calleePrivacy: 'friends',
+      areFriends: true,
     }),
     'ALLOW',
   );

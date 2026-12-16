@@ -4,15 +4,20 @@ import type { ToastNotice } from '../types';
 
 interface ToastStackProps {
   toasts: ToastNotice[];
+  inCall?: boolean;
 }
 
-export const ToastStack: React.FC<ToastStackProps> = ({ toasts }) => {
+export const ToastStack: React.FC<ToastStackProps> = ({ toasts, inCall = false }) => {
   if (toasts.length === 0) return null;
 
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-24 left-1/2 z-50 flex w-full max-w-sm -translate-x-1/2 flex-col gap-2 px-4 lg:bottom-6 lg:left-auto lg:right-6 lg:translate-x-0"
+      className={
+        inCall
+          ? 'pointer-events-none fixed top-20 left-1/2 z-[60] flex w-full max-w-sm -translate-x-1/2 flex-col gap-2 px-4'
+          : 'pointer-events-none fixed bottom-24 left-1/2 z-50 flex w-full max-w-sm -translate-x-1/2 flex-col gap-2 px-4 lg:bottom-6 lg:left-auto lg:right-6 lg:translate-x-0'
+      }
     >
       {toasts.map((toast) => {
         const icon =

@@ -20,6 +20,7 @@ interface CallStageModalProps {
   peerName: string;
   peerInitials: string;
   peerColor: string;
+  peerPhotoURL?: string;
   participants: CallParticipant[];
   selfId: string | null;
   audioEnabled: boolean;
@@ -48,6 +49,7 @@ const RemoteStreamView: React.FC<{ stream: MediaStream; speakerOn: boolean }> = 
     if (!el) return;
     el.srcObject = stream;
     el.muted = !speakerOn;
+    void el.play().catch(() => {});
   }, [stream, speakerOn]);
 
   const hasVideo = stream.getVideoTracks().some((t) => t.enabled);
@@ -57,7 +59,7 @@ const RemoteStreamView: React.FC<{ stream: MediaStream; speakerOn: boolean }> = 
       ref={videoRef}
       autoPlay
       playsInline
-      className={hasVideo ? 'h-full w-full rounded-2xl object-cover' : 'sr-only'}
+      className={hasVideo ? 'h-full w-full object-cover' : 'sr-only'}
     />
   );
 };
@@ -67,6 +69,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   peerName,
   peerInitials,
   peerColor,
+  peerPhotoURL,
   participants,
   selfId,
   audioEnabled,
@@ -89,6 +92,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
     const el = localVideoRef.current;
     if (!el) return;
     el.srcObject = localStream;
+    void el.play().catch(() => {});
   }, [localStream, videoEnabled]);
 
   const remoteParticipant = participants.find((p) => p.id !== selfId);
@@ -102,103 +106,177 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       ? `${window.location.origin}/?autostart=1&call=${encodeURIComponent(session.channelId)}`
       : '';
 
+  const phaseLabel =
+    session.phase === 'connected' || remoteParticipant
+      ? 'Connected'
+      : session.phase === 'connecting'
+        ? 'Connecting…'
+        : 'Ringing…';
+
+  const statusTone =
+    session.phase === 'connected' || remoteParticipant
+      ? 'text-[#34D399]'
+      : 'text-[#FFC857]';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/70 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-gradient-to-br from-[#1C1630] via-[#241B42] to-[#13292D] text-white"
       role="dialog"
       aria-modal="true"
       aria-labelledby="active-call-title"
     >
-      <div className="w-full max-w-lg rounded-[24px] border border-[#E7E3F3] bg-white p-6 shadow-2xl space-y-5">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-semibold text-[#2BAE7B] tabular-nums">
-              {remoteParticipant ? 'Connected' : 'Waiting for friend to join'} ·{' '}
+      {/* Top Call Bar */}
+      <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
+        <div className="flex items-center gap-3 min-w-0">
+          <Avatar
+            initials={peerInitials}
+            color={peerColor}
+            photoUrl={peerPhotoURL}
+            size="sm"
+            alt={peerName}
+          />
+          <div className="min-w-0">
+            <p className={`text-xs font-semibold tabular-nums flex items-center gap-1.5 ${statusTone}`}>
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  session.phase === 'connected' || remoteParticipant
+                    ? 'bg-[#34D399]'
+                    : 'bg-[#FFC857] animate-pulse'
+                }`}
+              />
+              {phaseLabel} · {session.mode === 'video' ? 'Video call' : 'Voice call'} ·{' '}
               {formatCallDuration(elapsedSeconds)}
             </p>
-            <h2 id="active-call-title" className="font-display text-xl font-semibold text-[#201C2B]">
+            <h2 id="active-call-title" className="truncate font-display text-lg sm:text-xl font-semibold text-white">
               {peerName}
             </h2>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          {session.transport === 'ws' && (
             <button
               type="button"
               onClick={() => onCopyInvite(shareUrl)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 backdrop-blur-xs"
             >
-              <Copy className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+              <Copy className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
               Copy call link
             </button>
-            <button
-              type="button"
-              onClick={onReportAndEnd}
-              aria-label={`Report ${peerName} and end call`}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#D93D43] hover:bg-[#FFF0F0]"
-            >
-              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        {/* Video / Avatar Stage */}
-        <div className="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-[20px] border border-[#E7E3F3] bg-[#F3F0FF]">
-          {remoteStreamEntry && (
-            <RemoteStreamView stream={remoteStreamEntry} speakerOn={speakerOn} />
           )}
+          <button
+            type="button"
+            onClick={onReportAndEnd}
+            aria-label={`Report ${peerName} and end call`}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#FF8C90] hover:bg-[#D93D43]/25"
+          >
+            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
 
-          {!hasRemoteVideo && (
-            <div className="flex flex-col items-center gap-2 text-center px-6 pb-14">
-              <Avatar initials={peerInitials} color={peerColor} size="xl" />
-              <p className="font-display text-base font-semibold text-[#201C2B]">
-                {remoteParticipant ? `${peerName} (camera off)` : `Calling ${peerName}…`}
+      {/* Main Full-Screen Stage */}
+      <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+        {remoteStreamEntry && (
+          <div className="absolute inset-0">
+            <RemoteStreamView stream={remoteStreamEntry} speakerOn={speakerOn} />
+          </div>
+        )}
+
+        {!hasRemoteVideo && (
+          <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center space-y-5">
+            <div className="relative flex items-center justify-center">
+              <span
+                aria-hidden="true"
+                className="absolute h-44 w-44 rounded-full border border-[#6C4CF1]/35 animate-ping"
+                style={{ animationDuration: '2.6s' }}
+              />
+              <span
+                aria-hidden="true"
+                className="absolute h-36 w-36 rounded-full border border-[#22C7B8]/40"
+              />
+              <div className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-[28px] border-2 border-white/25 shadow-2xl">
+                {peerPhotoURL ? (
+                  <img
+                    src={peerPhotoURL}
+                    alt={peerName}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span
+                    className="flex h-full w-full items-center justify-center font-display text-3xl font-bold text-white"
+                    style={{ backgroundColor: peerColor }}
+                  >
+                    {peerInitials.slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-display text-2xl sm:text-3xl font-semibold text-white">
+                {peerName}
               </p>
-              <p className="max-w-xs text-xs leading-relaxed text-[#716D7D]">
+              <p className="text-sm sm:text-base font-medium text-white/80">
                 {remoteParticipant
                   ? remoteParticipant.audioEnabled
-                    ? 'Microphone active'
+                    ? session.mode === 'video'
+                      ? 'Camera off · Microphone active'
+                      : 'Voice connected · Microphone active'
                     : 'Microphone muted'
-                  : 'Share the call link above or open another tab to join live.'}
+                  : session.isCaller
+                    ? `Ringing ${peerName}…`
+                    : 'Connecting audio & video…'}
               </p>
             </div>
-          )}
+          </div>
+        )}
 
-          {/* Local Camera Picture-in-Picture */}
-          <div className="absolute bottom-3 right-3 overflow-hidden rounded-2xl border-2 border-white bg-[#201C2B] shadow-md w-28 h-20 flex items-center justify-center">
+        {/* Local Camera Picture-in-Picture */}
+        {(videoEnabled || session.mode === 'video') && (
+          <div className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 z-20 overflow-hidden rounded-2xl border-2 border-white/30 bg-[#141022] shadow-2xl w-28 h-40 sm:w-36 sm:h-48 flex items-center justify-center">
             {videoEnabled && localStream ? (
               <video
                 ref={localVideoRef}
                 muted
                 autoPlay
                 playsInline
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover scale-x-[-1]"
               />
             ) : (
-              <span className="text-xs font-semibold text-white">You · Cam off</span>
+              <span className="px-2 text-center text-xs font-semibold text-white/75">
+                You · Cam off
+              </span>
             )}
           </div>
-        </div>
+        )}
+      </div>
 
-        {mediaNotice && (
-          <p className="rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2.5 text-sm text-[#82520B]">
+      {/* Media Notice Banner if permissions declined */}
+      {mediaNotice && (
+        <div className="relative z-20 mx-auto mb-2 max-w-xl px-4">
+          <p className="rounded-xl border border-[#FFC857]/40 bg-[#2C2414]/90 px-4 py-2 text-center text-xs sm:text-sm text-[#FFE29D]">
             {mediaNotice}
           </p>
-        )}
+        </div>
+      )}
 
-        {/* Safe Call Controls */}
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+      {/* Bottom Safe-Area Call Controls */}
+      <footer className="relative z-20 px-4 pb-6 pt-3 sm:pb-8 bg-gradient-to-t from-[#120E1F]/90 to-transparent">
+        <div className="mx-auto flex max-w-lg flex-wrap items-center justify-center gap-3 sm:gap-4">
           <button
             type="button"
             onClick={onToggleAudio}
             aria-pressed={audioEnabled}
             aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
-            className={`inline-flex min-h-[48px] items-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition-colors ${
+            className={`inline-flex min-h-[52px] items-center gap-2 rounded-2xl border px-4 sm:px-5 text-sm font-semibold transition-colors ${
               audioEnabled
-                ? 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]'
-                : 'border-[#201C2B] bg-[#201C2B] text-white'
+                ? 'border-white/20 bg-white/15 text-white hover:bg-white/25'
+                : 'border-[#FFC857] bg-[#FFC857] text-[#201C2B]'
             }`}
           >
-            {audioEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            {audioEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
             {audioEnabled ? 'Mute' : 'Muted'}
           </button>
 
@@ -207,13 +285,13 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             onClick={onToggleVideo}
             aria-pressed={videoEnabled}
             aria-label={videoEnabled ? 'Turn camera off' : 'Turn camera on'}
-            className={`inline-flex min-h-[48px] items-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition-colors ${
+            className={`inline-flex min-h-[52px] items-center gap-2 rounded-2xl border px-4 sm:px-5 text-sm font-semibold transition-colors ${
               videoEnabled
-                ? 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]'
-                : 'border-[#201C2B] bg-[#201C2B] text-white'
+                ? 'border-[#6C4CF1] bg-[#6C4CF1] text-white hover:bg-[#5738DB]'
+                : 'border-white/20 bg-white/15 text-white hover:bg-white/25'
             }`}
           >
-            {videoEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+            {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
             {videoEnabled ? 'Camera on' : 'Camera off'}
           </button>
 
@@ -222,10 +300,10 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             onClick={onToggleSpeaker}
             aria-pressed={speakerOn}
             aria-label={speakerOn ? 'Mute speaker output' : 'Enable speaker output'}
-            className={`inline-flex h-[48px] w-[48px] items-center justify-center rounded-2xl border transition-colors ${
+            className={`inline-flex h-[52px] w-[52px] items-center justify-center rounded-2xl border transition-colors ${
               speakerOn
-                ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
-                : 'border-[#DDD7EE] bg-white text-[#716D7D]'
+                ? 'border-[#22C7B8]/60 bg-[#22C7B8]/20 text-[#22C7B8]'
+                : 'border-white/20 bg-white/10 text-white/60'
             }`}
           >
             {speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
@@ -235,13 +313,13 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             type="button"
             onClick={onEndCall}
             aria-label="End call"
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[#D93D43] px-5 text-sm font-semibold text-white hover:bg-[#BF3036]"
+            className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl bg-[#D93D43] px-6 text-sm font-semibold text-white shadow-lg hover:bg-[#BF3036]"
           >
-            <PhoneOff className="h-4 w-4" aria-hidden="true" />
+            <PhoneOff className="h-5 w-5" aria-hidden="true" />
             End call
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 };

@@ -4,6 +4,7 @@ import {
   Check,
   Gamepad2,
   MessageSquare,
+  Phone,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -11,6 +12,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
@@ -43,6 +45,7 @@ interface ExploreViewProps {
   onRemoveFriend?: (person: Person) => void;
   onInviteToGame: (person: Person, gameId: GameId) => void;
   onMessagePerson: (person: Person) => void;
+  onCallPerson?: (person: Person, mode: 'voice' | 'video') => void;
   onToggleJoinCommunity: (communityId: string) => void;
   onOpenCommunityRoom: (roomId: string) => void;
   onBlockPerson: (person: Person) => void;
@@ -71,6 +74,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   onRemoveFriend,
   onInviteToGame,
   onMessagePerson,
+  onCallPerson,
   onToggleJoinCommunity,
   onOpenCommunityRoom,
   onBlockPerson,
@@ -424,6 +428,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 outgoingToSet,
                 friendSet,
               );
+              const targetUid = person.uid || person.id;
+              const incomingReq = incomingRequests.find((r) => r.fromUid === targetUid);
+              const outgoingReqId = selfUid ? getFriendRequestId(selfUid, targetUid) : null;
               return (
                 <article
                   key={person.id}
@@ -477,20 +484,110 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   </p>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#F1EEF8] pt-4">
-                    <button
-                      type="button"
-                      onClick={() => onMessagePerson(person)}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
-                    >
-                      <MessageSquare className="h-4 w-4" aria-hidden="true" />
-                      Say hello
-                    </button>
+                    {status === 'friend' ? (
+                      <>
+                        {onCallPerson && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onCallPerson(person, 'voice')}
+                              aria-label={`Voice call ${person.name}`}
+                              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] bg-[#22C7B8] px-3.5 py-2 text-sm font-semibold text-[#112A27] hover:bg-[#1BB5A7] whitespace-nowrap"
+                            >
+                              <Phone className="h-4 w-4" aria-hidden="true" />
+                              Voice
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCallPerson(person, 'video')}
+                              aria-label={`Video call ${person.name}`}
+                              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                            >
+                              <Video className="h-4 w-4" aria-hidden="true" />
+                              Video
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onMessagePerson(person)}
+                          aria-label={`Chat with ${person.name}`}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                        >
+                          <MessageSquare className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          Chat
+                        </button>
+                      </>
+                    ) : status === 'incoming_pending' && incomingReq ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onAcceptFriendRequest?.(incomingReq)}
+                          className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-[#2BAE7B] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#239367] whitespace-nowrap"
+                        >
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMessagePerson(person)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                        >
+                          <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                          Chat
+                        </button>
+                      </>
+                    ) : status === 'outgoing_pending' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (outgoingReqId && onCancelFriendRequest) {
+                              onCancelFriendRequest(outgoingReqId);
+                            }
+                          }}
+                          disabled={!onCancelFriendRequest}
+                          className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[14px] border border-[#CBEEDA] bg-[#F1FBF6] px-3.5 py-2 text-sm font-semibold text-[#175B40] hover:bg-[#E4F7ED] whitespace-nowrap disabled:opacity-75"
+                        >
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                          Requested
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMessagePerson(person)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                        >
+                          <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                          Chat
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSendFriendRequest(person.id)}
+                          aria-label={`Connect with ${person.name}`}
+                          className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                        >
+                          <UserPlus className="h-4 w-4" aria-hidden="true" />
+                          Connect
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMessagePerson(person)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                        >
+                          <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                          Say hello
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSelectedPersonId(person.id)}
-                      className="min-h-[44px] rounded-[14px] border border-[#DDD7EE] bg-white px-3.5 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                      className="min-h-[42px] rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
                     >
-                      View profile
+                      Profile
                     </button>
                   </div>
                 </article>
@@ -629,13 +726,44 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               </p>
 
               <div className="mt-5 space-y-2.5">
+                {selectedStatus === 'friend' && onCallPerson && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCallPerson(selectedPerson, 'voice');
+                        setSelectedPersonId(null);
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-[14px] bg-[#22C7B8] px-4 py-2.5 text-sm font-semibold text-[#112A27] hover:bg-[#1BB5A7]"
+                    >
+                      <Phone className="h-4 w-4" aria-hidden="true" />
+                      Voice call
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCallPerson(selectedPerson, 'video');
+                        setSelectedPersonId(null);
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-[14px] bg-[#6C4CF1] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#5738DB]"
+                    >
+                      <Video className="h-4 w-4" aria-hidden="true" />
+                      Video call
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     onMessagePerson(selectedPerson);
                     setSelectedPersonId(null);
                   }}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] bg-[#6C4CF1] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#5738DB]"
+                  className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] px-4 py-2.5 text-sm font-semibold ${
+                    selectedStatus === 'friend' && onCallPerson
+                      ? 'border border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F3F0FF]'
+                      : 'bg-[#6C4CF1] text-white hover:bg-[#5738DB]'
+                  }`}
                 >
                   <MessageSquare className="h-4 w-4" aria-hidden="true" />
                   {selectedStatus === 'friend' ? 'Continue in chat' : 'Send message request'}

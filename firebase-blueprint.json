@@ -400,6 +400,402 @@
         }
       },
       "required": ["blockedUid", "blockedName", "createdAt"]
+    },
+    "DirectCall": {
+      "title": "DirectCall",
+      "description": "Cross-server 1-to-1 WebRTC voice/video call session stored at /calls/{callId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Call session document ID."
+        },
+        "callerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Initiating caller Firebase UID."
+        },
+        "calleeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target callee Firebase UID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Two-element list [callerUid, calleeUid] for array-contains queries."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["voice", "video"],
+          "description": "Initial call mode."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "connected", "declined", "ended"],
+          "description": "Call lifecycle state."
+        },
+        "callerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Caller display name."
+        },
+        "callerInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Caller avatar initials."
+        },
+        "callerColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Caller avatar accent hex color."
+        },
+        "callerPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional caller profile photo URL."
+        },
+        "calleeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Callee display name."
+        },
+        "calleeInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Callee avatar initials."
+        },
+        "calleeColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Callee avatar accent hex color."
+        },
+        "calleePhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional callee profile photo URL."
+        },
+        "offerSdp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000,
+          "description": "WebRTC SDP offer string."
+        },
+        "offerType": {
+          "type": "string",
+          "enum": ["offer"],
+          "description": "SDP offer type."
+        },
+        "answerSdp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000,
+          "description": "WebRTC SDP answer string."
+        },
+        "answerType": {
+          "type": "string",
+          "enum": ["answer"],
+          "description": "SDP answer type."
+        },
+        "callerAudio": {
+          "type": "boolean",
+          "description": "Caller microphone enabled flag."
+        },
+        "callerVideo": {
+          "type": "boolean",
+          "description": "Caller camera enabled flag."
+        },
+        "calleeAudio": {
+          "type": "boolean",
+          "description": "Callee microphone enabled flag."
+        },
+        "calleeVideo": {
+          "type": "boolean",
+          "description": "Callee camera enabled flag."
+        },
+        "endedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of participant who declined or ended the call."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of call initiation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest call update."
+        }
+      },
+      "required": [
+        "id",
+        "callerUid",
+        "calleeUid",
+        "participants",
+        "mode",
+        "status",
+        "callerName",
+        "callerInitials",
+        "callerColor",
+        "calleeName",
+        "calleeInitials",
+        "calleeColor",
+        "offerSdp",
+        "offerType",
+        "callerAudio",
+        "callerVideo",
+        "calleeAudio",
+        "calleeVideo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CallCandidate": {
+      "title": "CallCandidate",
+      "description": "Trickle ICE candidate stored at /calls/{callId}/candidates/{candidateId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Candidate document ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender UID."
+        },
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target peer UID."
+        },
+        "candidate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "ICE candidate string."
+        },
+        "sdpMid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Media stream ID."
+        },
+        "sdpMLineIndex": {
+          "type": "integer",
+          "description": "Media line index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["id", "senderUid", "targetUid", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
+    },
+    "RoomCall": {
+      "title": "RoomCall",
+      "description": "Cross-server group room call state stored at /roomCalls/{roomId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Room ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Current host UID for the room call."
+        },
+        "paused": {
+          "type": "boolean",
+          "description": "Whether new call entries are paused."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["id", "hostUid", "paused", "createdAt", "updatedAt"]
+    },
+    "RoomCallParticipant": {
+      "title": "RoomCallParticipant",
+      "description": "Active group call participant stored at /roomCalls/{roomId}/participants/{participantUid}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Participant Firebase UID."
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent room ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Participant display name."
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Participant initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Participant avatar color."
+        },
+        "audioEnabled": {
+          "type": "boolean",
+          "description": "Microphone state."
+        },
+        "videoEnabled": {
+          "type": "boolean",
+          "description": "Camera state."
+        },
+        "handRaised": {
+          "type": "boolean",
+          "description": "Hand raised state."
+        },
+        "isHost": {
+          "type": "boolean",
+          "description": "Host flag."
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of join."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "uid",
+        "roomId",
+        "name",
+        "initials",
+        "avatarColor",
+        "audioEnabled",
+        "videoEnabled",
+        "handRaised",
+        "isHost",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "RoomCallSignal": {
+      "title": "RoomCallSignal",
+      "description": "Mesh WebRTC signaling payload stored at /roomCalls/{roomId}/signals/{signalId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Signal document ID."
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent room ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender UID."
+        },
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Recipient UID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["offer", "answer", "candidate"],
+          "description": "Signal type."
+        },
+        "sdp": {
+          "type": "string",
+          "maxLength": 24000,
+          "description": "Optional SDP payload."
+        },
+        "candidate": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Optional ICE candidate string."
+        },
+        "sdpMid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional media stream ID."
+        },
+        "sdpMLineIndex": {
+          "type": "integer",
+          "description": "Optional media line index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["id", "roomId", "senderUid", "targetUid", "kind", "createdAt"]
     }
   },
   "firestore": {
@@ -426,6 +822,26 @@
     "/friendships/{friendshipId}": {
       "schema": "Friendship",
       "description": "Confirmed bidirectional friendships."
+    },
+    "/calls/{callId}": {
+      "schema": "DirectCall",
+      "description": "Cross-server 1-to-1 WebRTC voice and video call signaling documents."
+    },
+    "/calls/{callId}/candidates/{candidateId}": {
+      "schema": "CallCandidate",
+      "description": "Trickle ICE candidates scoped to a 1-to-1 call."
+    },
+    "/roomCalls/{roomId}": {
+      "schema": "RoomCall",
+      "description": "Cross-server group room call state."
+    },
+    "/roomCalls/{roomId}/participants/{participantUid}": {
+      "schema": "RoomCallParticipant",
+      "description": "Active participants in a group room call."
+    },
+    "/roomCalls/{roomId}/signals/{signalId}": {
+      "schema": "RoomCallSignal",
+      "description": "Directed WebRTC SDP/ICE signaling records inside a group room call."
     }
   }
 }

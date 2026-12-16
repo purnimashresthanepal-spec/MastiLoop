@@ -4,8 +4,10 @@ import {
   Flame,
   MessageCircle,
   MessageCircleHeart,
+  Phone,
   Send,
   Users,
+  Video,
   Check,
   Sparkles,
 } from 'lucide-react';
@@ -38,6 +40,7 @@ interface HomeViewProps {
   onToggleJoinCommunity: (communityId: string) => void;
   onOpenRoomPreview: (room: Room) => void;
   onMessagePerson: (person: Person) => void;
+  onCallPerson?: (person: Person, mode: 'voice' | 'video') => void;
   onOpenProfile: () => void;
 }
 
@@ -57,14 +60,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleJoinCommunity,
   onOpenRoomPreview,
   onMessagePerson,
+  onCallPerson,
   onOpenProfile,
 }) => {
   const [replyDraft, setReplyDraft] = useState('');
 
   const blockedSet = new Set(blockedIds);
-  const activeFriends = people.filter(
-    (p) => p.isFriend && !blockedSet.has(p.id) && p.activityStatus,
-  );
+  const activeFriends = people
+    .filter((p) => p.isFriend && !blockedSet.has(p.uid ?? p.id))
+    .sort((a, b) => Number(Boolean(b.isOnline || b.activityStatus)) - Number(Boolean(a.isOnline || a.activityStatus)));
   const pollResults = useMemo(
     () => computePollResults(DAILY_POLL_OPTIONS, dailyPollVoteId),
     [dailyPollVoteId],
@@ -458,28 +462,63 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ) : (
               activeFriends.map((friend) => (
                 <div key={friend.id} className="flex items-center gap-3 p-4">
-                  <Avatar initials={friend.initials} color={friend.avatarColor} />
+                  <div className="relative shrink-0">
+                    <Avatar
+                      initials={friend.initials}
+                      color={friend.avatarColor}
+                      photoUrl={friend.photoURL}
+                      alt={friend.name}
+                    />
+                    {friend.isOnline && (
+                      <span
+                        aria-label="Online"
+                        className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white bg-[#2BAE7B]"
+                      />
+                    )}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-semibold text-[#201C2B]">
                       {friend.name}
                     </p>
                     <p className="truncate text-sm text-[#716D7D]">
-                      {friend.activityStatus} · {friend.regionLabel}
+                      {friend.activityStatus || (friend.isOnline ? 'Online now' : 'Connected friend')} · {friend.regionLabel}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onMessagePerson(friend)}
-                    className="min-h-[40px] rounded-xl border border-[#E7E3F3] px-3 py-1.5 text-sm font-semibold text-[#6C4CF1] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
-                  >
-                    Message
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onCallPerson && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onCallPerson(friend, 'voice')}
+                          aria-label={`Voice call ${friend.name}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#CBEEDA] bg-[#F1FBF6] text-[#175B40] hover:bg-[#DCF5E8]"
+                        >
+                          <Phone className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCallPerson(friend, 'video')}
+                          aria-label={`Video call ${friend.name}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#6C4CF1] text-white hover:bg-[#5738DB]"
+                        >
+                          <Video className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onMessagePerson(friend)}
+                      className="min-h-[36px] rounded-xl border border-[#E7E3F3] px-3 py-1.5 text-sm font-semibold text-[#6C4CF1] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
+                    >
+                      Message
+                    </button>
+                  </div>
                 </div>
               ))
             )}
           </div>
           <p className="text-sm leading-relaxed text-[#716D7D]">
-            Exact location is never shown. Friends only appear here when they turn on activity status.
+            Exact location is never shown. Connected friends appear here so you can chat or call anytime.
           </p>
         </section>
       </div>

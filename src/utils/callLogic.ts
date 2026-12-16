@@ -100,3 +100,185 @@ export function updateParticipantMedia(
     item.id === participantId ? { ...item, ...patch } : item,
   );
 }
+
+export type DirectCallStatus = 'ringing' | 'connected' | 'declined' | 'ended';
+export type CallPhase = 'ringing' | 'connecting' | 'connected';
+
+export interface FirestoreDirectCallDoc {
+  id: string;
+  callerUid: string;
+  calleeUid: string;
+  participants: [string, string];
+  mode: 'voice' | 'video';
+  status: DirectCallStatus;
+  callerName: string;
+  callerInitials: string;
+  callerColor: string;
+  callerPhotoURL?: string;
+  calleeName: string;
+  calleeInitials: string;
+  calleeColor: string;
+  calleePhotoURL?: string;
+  offerSdp: string;
+  offerType: 'offer';
+  answerSdp?: string;
+  answerType?: 'answer';
+  callerAudio: boolean;
+  callerVideo: boolean;
+  calleeAudio: boolean;
+  calleeVideo: boolean;
+  endedByUid?: string;
+}
+
+export const CALL_LIMITS = {
+  NAME_MAX: 28,
+  INITIALS_MAX: 4,
+  PHOTO_URL_MAX: 512,
+  SDP_MAX: 24000,
+  CANDIDATE_MAX: 4096,
+  SDP_MID_MAX: 128,
+  SDP_MLINE_MAX: 64,
+  HEX_COLOR_RE: /^#[0-9a-fA-F]{6}$/,
+  ID_RE: /^[a-zA-Z0-9_-]{3,128}$/,
+} as const;
+
+export function createDirectCallId(nowMs = Date.now()): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `call_${nowMs}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+export function clampCallDisplayName(name: string | undefined): string {
+  const trimmed = (name || 'Member').trim().slice(0, CALL_LIMITS.NAME_MAX);
+  return trimmed || 'Member';
+}
+
+export function clampCallInitials(initials: string | undefined, fallbackName: string): string {
+  const cleaned = (initials || fallbackName.slice(0, 2) || 'ML').trim().slice(0, CALL_LIMITS.INITIALS_MAX);
+  return cleaned || 'ML';
+}
+
+export function clampHexColor(color: string | undefined, fallback = '#6C4CF1'): string {
+  return color && CALL_LIMITS.HEX_COLOR_RE.test(color) ? color : fallback;
+}
+
+export function clampSdp(sdp: string | undefined): string {
+  return (sdp || '').slice(0, CALL_LIMITS.SDP_MAX);
+}
+
+export function sanitizeIceCandidateInit(candidate: RTCIceCandidateInit): {
+  candidate: string;
+  sdpMid: string;
+  sdpMLineIndex: number;
+} | null {
+  const raw = (candidate.candidate || '').slice(0, CALL_LIMITS.CANDIDATE_MAX);
+  if (!raw) return null;
+  const sdpMid = (candidate.sdpMid ?? '0').slice(0, CALL_LIMITS.SDP_MID_MAX);
+  const rawIndex = typeof candidate.sdpMLineIndex === 'number' ? Math.floor(candidate.sdpMLineIndex) : 0;
+  const sdpMLineIndex = Math.max(0, Math.min(CALL_LIMITS.SDP_MLINE_MAX, rawIndex));
+  return { candidate: raw, sdpMid, sdpMLineIndex };
+}
+
+export function extractPeerInfoFromCallDoc(
+  call: Pick<
+    FirestoreDirectCallDoc,
+    | 'callerUid'
+    | 'calleeUid'
+    | 'callerName'
+    | 'callerInitials'
+    | 'callerColor'
+    | 'callerPhotoURL'
+    | 'calleeName'
+    | 'calleeInitials'
+    | 'calleeColor'
+    | 'calleePhotoURL'
+    | 'callerAudio'
+    | 'callerVideo'
+    | 'calleeAudio'
+    | 'calleeVideo'
+  >,
+  selfUid: string,
+): {
+  peerUid: string;
+  peerName: string;
+  peerInitials: string;
+  peerColor: string;
+  peerPhotoURL?: string;
+  peerAudio: boolean;
+  peerVideo: boolean;
+} {
+  const isCaller = call.callerUid === selfUid;
+  if (isCaller) {
+    return {
+      peerUid: call.calleeUid,
+      peerName: call.calleeName,
+      peerInitials: call.calleeInitials,
+      peerColor: call.calleeColor,
+      peerPhotoURL: call.calleePhotoURL,
+      peerAudio: call.calleeAudio,
+      peerVideo: call.calleeVideo,
+    };
+  }
+  return {
+    peerUid: call.callerUid,
+    peerName: call.callerName,
+    peerInitials: call.callerInitials,
+    peerColor: call.callerColor,
+    peerPhotoURL: call.callerPhotoURL,
+    peerAudio: call.callerAudio,
+    peerVideo: call.callerVideo,
+  };
+}
+
+export function canCallRemotePerson(params: {
+  personName: string;
+  isFriend: boolean;
+  isBlocked: boolean;
+  selfCallsAllowedFrom: PrivacyLevel;
+  remoteCallsAllowedFrom?: PrivacyLevel;
+}): CallEligibilityResult {
+  if (params.isBlocked) {
+    return {
+      allowed: false,
+      reason: `Unblock ${params.personName} before starting a call.`,
+    };
+  }
+  if (params.selfCallsAllowedFrom === 'nobody') {
+    return {
+      allowed: false,
+      reason: 'Calls are currently turned off in your Privacy settings.',
+    };
+  }
+  if (params.remoteCallsAllowedFrom === 'nobody') {
+    return {
+      allowed: false,
+      reason: `${params.personName} is not accepting calls right now.`,
+    };
+  }
+  if (!params.isFriend && params.remoteCallsAllowedFrom !== 'everyone') {
+    return {
+      allowed: false,
+      reason: `Connect with ${params.personName} as a friend first to place voice or video calls.`,
+    };
+  }
+  return { allowed: true };
+}
+
+export function shouldPlayOutgoingRingback(params: {
+  activeCallKind?: 'direct' | 'group';
+  callPhase: CallPhase;
+  isCaller: boolean;
+}): boolean {
+  return (
+    params.activeCallKind === 'direct' &&
+    params.isCaller &&
+    params.callPhase === 'ringing'
+  );
+}
+
+export function shouldPlayIncomingRingtone(params: {
+  hasIncomingCall: boolean;
+  hasActiveCall: boolean;
+}): boolean {
+  return params.hasIncomingCall && !params.hasActiveCall;
+}
+
