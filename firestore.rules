@@ -482,8 +482,10 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedUser() && (
         request.auth.uid == userId
-        || existing().discoverableBy == 'everyone'
-        || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+        || (resource != null && (
+          existing().discoverableBy == 'everyone'
+          || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().uid == request.auth.uid
@@ -645,8 +647,14 @@ service cloud.firestore {
 
     match /friendRequests/{requestId} {
       allow get: if isValidId(requestId) && isVerifiedUser() && (
-        existing().fromUid == request.auth.uid
-        || existing().toUid == request.auth.uid
+        (resource == null && (
+          requestId.matches('^' + request.auth.uid + '_.*')
+          || requestId.matches('.*_' + request.auth.uid + '$')
+        ))
+        || (resource != null && (
+          existing().fromUid == request.auth.uid
+          || existing().toUid == request.auth.uid
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().fromUid == request.auth.uid
@@ -685,8 +693,14 @@ service cloud.firestore {
 
     match /friendships/{friendshipId} {
       allow get: if isValidId(friendshipId) && isVerifiedUser() && (
-        existing().uidA == request.auth.uid
-        || existing().uidB == request.auth.uid
+        (resource == null && (
+          friendshipId.matches('^' + request.auth.uid + '_.*')
+          || friendshipId.matches('.*_' + request.auth.uid + '$')
+        ))
+        || (resource != null && (
+          existing().uidA == request.auth.uid
+          || existing().uidB == request.auth.uid
+        ))
       );
       allow list: if isVerifiedUser() && (request.auth.uid in existing().users);
       allow create: if isValidId(friendshipId)
@@ -712,7 +726,7 @@ service cloud.firestore {
     }
 
     match /calls/{callId} {
-      allow get: if isValidId(callId) && isVerifiedUser() && (request.auth.uid in existing().participants);
+      allow get: if isValidId(callId) && isVerifiedUser() && resource != null && (request.auth.uid in existing().participants);
       allow list: if isVerifiedUser() && (request.auth.uid in existing().participants);
       allow create: if isValidId(callId)
         && isVerifiedUser()
@@ -914,6 +928,7 @@ service cloud.firestore {
         allow get: if isValidId(roomId)
           && isValidId(signalId)
           && isVerifiedUser()
+          && resource != null
           && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
         allow list: if isVerifiedUser() && (
           existing().senderUid == request.auth.uid

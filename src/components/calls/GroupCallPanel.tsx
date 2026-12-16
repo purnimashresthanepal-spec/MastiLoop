@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { ActiveCallSession, CallMode } from '../../hooks/useCallSession';
 import type { CallParticipant } from '../../utils/callLogic';
-import { formatCallDuration } from '../../utils/callLogic';
+import { formatCallDuration, hasLiveTrackOfKind } from '../../utils/callLogic';
 import { Avatar } from '../Avatar';
 
 interface GroupCallPanelProps {
@@ -52,8 +52,10 @@ const ParticipantVideoTile: React.FC<{
   isSelf: boolean;
   stream?: MediaStream;
   speakerOn: boolean;
+  unlockSignal: number;
   canModerate: boolean;
   darkSurface?: boolean;
+  onAudioBlockedChange: (participantId: string, blocked: boolean) => void;
   onMuteParticipant: () => void;
   onRemoveParticipant: () => void;
 }> = ({
@@ -61,24 +63,73 @@ const ParticipantVideoTile: React.FC<{
   isSelf,
   stream,
   speakerOn,
+  unlockSignal,
   canModerate,
   darkSurface = false,
+  onAudioBlockedChange,
   onMuteParticipant,
   onRemoveParticipant,
 }) => {
-  const mediaRef = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    const el = mediaRef.current;
-    if (!el || !stream) return;
-    el.srcObject = stream;
-    el.muted = isSelf || !speakerOn;
-    void el.play().catch(() => {});
-  }, [stream, isSelf, speakerOn]);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const showVideo = Boolean(
-    participant.videoEnabled && stream && stream.getVideoTracks().some((t) => t.enabled),
+    participant.videoEnabled && hasLiveTrackOfKind(stream, 'video'),
   );
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    if (!stream || !showVideo) {
+      videoEl.srcObject = null;
+      return;
+    }
+    const videoTracks = stream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    if (videoTracks.length > 0) {
+      videoEl.srcObject = new MediaStream(videoTracks);
+      videoEl.muted = true;
+      void videoEl.play().catch(() => {});
+    } else {
+      videoEl.srcObject = null;
+    }
+  }, [stream, showVideo]);
+
+  useEffect(() => {
+    if (isSelf) {
+      onAudioBlockedChange(participant.id, false);
+      return;
+    }
+    const audioEl = audioRef.current;
+    if (!audioEl || !stream) {
+      onAudioBlockedChange(participant.id, false);
+      return;
+    }
+    const audioTracks = stream.getAudioTracks().filter((t) => t.readyState !== 'ended');
+    if (audioTracks.length === 0) {
+      audioEl.srcObject = null;
+      onAudioBlockedChange(participant.id, false);
+      return;
+    }
+    audioEl.srcObject = new MediaStream(audioTracks);
+    audioEl.muted = !speakerOn;
+    audioEl.volume = 1;
+    if (!speakerOn) {
+      onAudioBlockedChange(participant.id, false);
+      return;
+    }
+    let cancelled = false;
+    void audioEl
+      .play()
+      .then(() => {
+        if (!cancelled) onAudioBlockedChange(participant.id, false);
+      })
+      .catch(() => {
+        if (!cancelled) onAudioBlockedChange(participant.id, true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stream, isSelf, speakerOn, unlockSignal, participant.id, onAudioBlockedChange]);
 
   return (
     <div
@@ -90,16 +141,19 @@ const ParticipantVideoTile: React.FC<{
     >
       {stream && (
         <video
-          ref={mediaRef}
+          ref={videoRef}
           autoPlay
           playsInline
-          muted={isSelf || !speakerOn}
+          muted
           className={
             showVideo
               ? `absolute inset-0 h-full w-full object-cover ${isSelf ? 'scale-x-[-1]' : ''}`
               : 'sr-only'
           }
         />
+      )}
+      {!isSelf && stream && (
+        <audio ref={audioRef} autoPlay playsInline className="sr-only" />
       )}
 
       {!showVideo && (
@@ -186,7 +240,18 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   const channelId = `room:${roomId}`;
   const inThisCall = activeCall?.channelId === channelId;
   const [isFullscreen, setIsFullscreen] = useState(true);
+  const [unlockSignal, setUnlockSignal] = useState(0);
+  const [blockedAudioPeers, setBlockedAudioPeers] = useState<Record<string, boolean>>({});
   const wasInCallRef = useRef(false);
+
+  const handleAudioBlockedChange = React.useCallback((participantId: string, blocked: boolean) => {
+    setBlockedAudioPeers((prev) => {
+      if (Boolean(prev[participantId]) === blocked) return prev;
+      return { ...prev, [participantId]: blocked };
+    });
+  }, []);
+
+  const hasBlockedAudio = speakerOn && Object.values(blockedAudioPeers).some(Boolean);
 
   useEffect(() => {
     if (inThisCall && !wasInCallRef.current) {
@@ -347,6 +412,19 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
         </p>
       )}
 
+      {hasBlockedAudio && (
+        <div className="mt-2 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setUnlockSignal((n) => n + 1)}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#22C7B8]/60 bg-[#141022]/90 px-4 py-1.5 text-xs font-semibold text-[#22C7B8] shadow-md hover:bg-[#1E1833]"
+          >
+            <Volume2 className="h-4 w-4" aria-hidden="true" />
+            Tap to enable room sound
+          </button>
+        </div>
+      )}
+
       <div
         className={`grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 ${
           isFullscreen ? 'my-4 flex-1 auto-rows-fr overflow-y-auto' : ''
@@ -361,8 +439,10 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
               isSelf={isSelf}
               stream={isSelf ? localStream ?? undefined : remoteStreams[p.id]}
               speakerOn={speakerOn}
+              unlockSignal={unlockSignal}
               canModerate
               darkSurface={isFullscreen}
+              onAudioBlockedChange={handleAudioBlockedChange}
               onMuteParticipant={() => onModerate('mute-participant', p.id)}
               onRemoveParticipant={() => onModerate('remove-participant', p.id)}
             />

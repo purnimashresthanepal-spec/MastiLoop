@@ -22,7 +22,10 @@ import {
   type LiveDirectCallRecord,
 } from '../services/callSignalingService';
 import {
+  buildRtcConfiguration,
   createDirectCallId,
+  createIceCandidateBuffer,
+  deriveCallPhaseFromConnection,
   extractPeerInfoFromCallDoc,
   mapMediaErrorMessage,
   removeCallParticipant,
@@ -68,16 +71,15 @@ export interface IncomingCallAlert {
   offerSdp?: string;
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-  ],
-};
+const RTC_CONFIG: RTCConfiguration = buildRtcConfiguration(
+  import.meta.env as {
+    VITE_TURN_URLS?: string;
+    VITE_TURN_USERNAME?: string;
+    VITE_TURN_CREDENTIAL?: string;
+  },
+);
 
-function attachLocalOrRecvOnlyTracks(
+function attachTracksForOfferer(
   pc: RTCPeerConnection,
   stream: MediaStream | null,
   includeVideo: boolean,
@@ -89,7 +91,7 @@ function attachLocalOrRecvOnlyTracks(
     audioTracks.forEach((track) => pc.addTrack(track, stream));
   } else {
     try {
-      pc.addTransceiver('audio', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'sendrecv' });
     } catch {
       // Ignore in browsers without transceiver support
     }
@@ -99,10 +101,60 @@ function attachLocalOrRecvOnlyTracks(
     videoTracks.forEach((track) => pc.addTrack(track, stream));
   } else if (includeVideo) {
     try {
-      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('video', { direction: 'sendrecv' });
     } catch {
       // Ignore
     }
+  }
+}
+
+async function attachTracksForAnswerer(
+  pc: RTCPeerConnection,
+  stream: MediaStream | null,
+) {
+  if (!stream) return;
+  const usedTransceivers = new Set<RTCRtpTransceiver>();
+  for (const track of stream.getTracks()) {
+    const matching = pc
+      .getTransceivers()
+      .find(
+        (t) =>
+          !usedTransceivers.has(t) &&
+          (t.receiver.track?.kind === track.kind || t.sender.track?.kind === track.kind),
+      );
+    if (matching) {
+      usedTransceivers.add(matching);
+      try {
+        matching.direction = 'sendrecv';
+      } catch {
+        // Ignore if transceiver direction cannot be updated
+      }
+      await matching.sender.replaceTrack(track);
+    } else {
+      pc.addTrack(track, stream);
+    }
+  }
+}
+
+async function replaceOrAttachLocalTrack(
+  pc: RTCPeerConnection,
+  track: MediaStreamTrack,
+  stream: MediaStream,
+) {
+  const transceiver = pc
+    .getTransceivers()
+    .find(
+      (t) => t.sender.track?.kind === track.kind || t.receiver.track?.kind === track.kind,
+    );
+  if (transceiver) {
+    try {
+      transceiver.direction = 'sendrecv';
+    } catch {
+      // Ignore readonly direction edge case
+    }
+    await transceiver.sender.replaceTrack(track);
+  } else {
+    pc.addTrack(track, stream);
   }
 }
 
@@ -130,7 +182,10 @@ export function useCallSession(
   const reconnectTimerRef = useRef<number | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const trackedRemoteMediaRef = useRef<WeakSet<MediaStreamTrack>>(new WeakSet());
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const iceRestartedPeersRef = useRef<Set<string>>(new Set());
   const activeCallRef = useRef<ActiveCallSession | null>(null);
   const selfIdRef = useRef<string | null>(null);
   const authUidRef = useRef<string | null>(null);
@@ -180,9 +235,137 @@ export function useCallSession(
       }
     });
     peersRef.current.clear();
+    remoteStreamsRef.current.clear();
     pendingCandidatesRef.current.clear();
+    iceRestartedPeersRef.current.clear();
     setRemoteStreams({});
   }, []);
+
+  const publishRemoteTrack = useCallback((remoteId: string, event: RTCTrackEvent) => {
+    const acc = remoteStreamsRef.current.get(remoteId) || new MediaStream();
+
+    const addTrackIfNeeded = (track: MediaStreamTrack) => {
+      for (const existing of acc.getTracks()) {
+        if (existing.kind === track.kind && existing.readyState === 'ended' && existing.id !== track.id) {
+          acc.removeTrack(existing);
+        }
+      }
+      if (!acc.getTracks().some((t) => t.id === track.id)) {
+        acc.addTrack(track);
+      }
+      if (!trackedRemoteMediaRef.current.has(track)) {
+        trackedRemoteMediaRef.current.add(track);
+        const refreshSnapshot = () => {
+          const current = remoteStreamsRef.current.get(remoteId);
+          if (!current) return;
+          setRemoteStreams((prev) => ({
+            ...prev,
+            [remoteId]: new MediaStream(current.getTracks()),
+          }));
+        };
+        track.onunmute = refreshSnapshot;
+        track.onmute = refreshSnapshot;
+        track.onended = refreshSnapshot;
+      }
+    };
+
+    addTrackIfNeeded(event.track);
+    if (event.streams[0]) {
+      event.streams[0].getTracks().forEach(addTrackIfNeeded);
+    }
+
+    remoteStreamsRef.current.set(remoteId, acc);
+    setRemoteStreams((prev) => ({
+      ...prev,
+      [remoteId]: new MediaStream(acc.getTracks()),
+    }));
+    setActiveCall((prev) =>
+      prev
+        ? {
+            ...prev,
+            phase: deriveCallPhaseFromConnection({
+              currentPhase: prev.phase,
+              hasRemoteTrack: true,
+            }),
+          }
+        : prev,
+    );
+  }, []);
+
+  const attachConnectionMonitors = useCallback(
+    (pc: RTCPeerConnection, remoteId: string, canAttemptIceRestart: boolean) => {
+      const updateFromStates = () => {
+        const iceState = pc.iceConnectionState;
+        const connState = pc.connectionState;
+
+        if (
+          iceState === 'connected' ||
+          iceState === 'completed' ||
+          connState === 'connected'
+        ) {
+          setActiveCall((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: deriveCallPhaseFromConnection({
+                    currentPhase: prev.phase,
+                    iceConnectionState: iceState,
+                    connectionState: connState,
+                  }),
+                }
+              : prev,
+          );
+          return;
+        }
+
+        if (iceState === 'failed' || connState === 'failed') {
+          if (
+            canAttemptIceRestart &&
+            !iceRestartedPeersRef.current.has(remoteId) &&
+            typeof pc.restartIce === 'function'
+          ) {
+            iceRestartedPeersRef.current.add(remoteId);
+            try {
+              pc.restartIce();
+            } catch {
+              // Ignore if browser rejects restartIce in current state.
+            }
+          }
+          setActiveCall((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: deriveCallPhaseFromConnection({
+                    currentPhase: prev.phase,
+                    iceConnectionState: iceState,
+                    connectionState: connState,
+                  }),
+                }
+              : prev,
+          );
+          setMediaNotice((prev) =>
+            prev ||
+            'Direct media connection is blocked by a strict network or firewall. Try switching networks or adding a TURN relay.',
+          );
+        }
+      };
+
+      pc.oniceconnectionstatechange = updateFromStates;
+      pc.onconnectionstatechange = () => {
+        updateFromStates();
+        if (pc.connectionState === 'closed') {
+          peersRef.current.delete(remoteId);
+          remoteStreamsRef.current.delete(remoteId);
+          setRemoteStreams((prev) => {
+            const next = { ...prev };
+            delete next[remoteId];
+            return next;
+          });
+        }
+      };
+    },
+    [],
+  );
 
   const sendWs = useCallback((payload: unknown) => {
     const ws = wsRef.current;
@@ -230,7 +413,9 @@ export function useCallSession(
       const pc = new RTCPeerConnection(RTC_CONFIG);
       peersRef.current.set(remoteId, pc);
 
-      attachLocalOrRecvOnlyTracks(pc, localStreamRef.current, true);
+      if (initiator) {
+        attachTracksForOfferer(pc, localStreamRef.current, true);
+      }
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -244,23 +429,10 @@ export function useCallSession(
       };
 
       pc.ontrack = (event) => {
-        const stream = event.streams[0] || new MediaStream([event.track]);
-        setRemoteStreams((prev) => ({ ...prev, [remoteId]: stream }));
-        setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+        publishRemoteTrack(remoteId, event);
       };
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          peersRef.current.delete(remoteId);
-          setRemoteStreams((prev) => {
-            const next = { ...prev };
-            delete next[remoteId];
-            return next;
-          });
-        }
-      };
+      attachConnectionMonitors(pc, remoteId, initiator);
 
       if (initiator) {
         pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
@@ -282,7 +454,7 @@ export function useCallSession(
 
       return pc;
     },
-    [sendWs],
+    [attachConnectionMonitors, publishRemoteTrack, sendWs],
   );
 
   const endCall = useCallback(
@@ -496,7 +668,7 @@ export function useCallSession(
           }
           setParticipants((prev) => upsertCallParticipant(prev, participant));
           setActiveCall((prev) =>
-            prev && prev.phase === 'ringing' ? { ...prev, phase: 'connected' } : prev,
+            prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
           );
           return;
         }
@@ -516,6 +688,7 @@ export function useCallSession(
             pc.close();
             peersRef.current.delete(participantId);
           }
+          remoteStreamsRef.current.delete(participantId);
           setRemoteStreams((prev) => {
             const next = { ...prev };
             delete next[participantId];
@@ -592,8 +765,9 @@ export function useCallSession(
           try {
             if (signal.sdp) {
               await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-              await flushPendingCandidates(fromId, pc);
               if (signal.sdp.type === 'offer') {
+                await attachTracksForAnswerer(pc, localStreamRef.current);
+                await flushPendingCandidates(fromId, pc);
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
                 if (pc.localDescription) {
@@ -604,8 +778,12 @@ export function useCallSession(
                     signal: { sdp: pc.localDescription },
                   });
                 }
+              } else {
+                await flushPendingCandidates(fromId, pc);
               }
-              setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+              setActiveCall((prev) =>
+                prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
+              );
             } else if (signal.candidate) {
               await addIceCandidateSafely(fromId, pc, signal.candidate);
             }
@@ -664,11 +842,17 @@ export function useCallSession(
       let audioOn = !startMuted;
       let videoOn = mode === 'video';
 
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         try {
           acquiredStream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: mode === 'video',
+            audio: audioConstraints,
+            video: mode === 'video' ? { facingMode: 'user' } : false,
           });
           acquiredStream.getAudioTracks().forEach((track) => {
             track.enabled = audioOn;
@@ -678,9 +862,28 @@ export function useCallSession(
           });
         } catch (err) {
           const errorName = err instanceof Error ? err.name : 'UnknownError';
-          notice = mapMediaErrorMessage(errorName, mode);
-          audioOn = false;
-          videoOn = false;
+          if (mode === 'video') {
+            try {
+              acquiredStream = await navigator.mediaDevices.getUserMedia({
+                audio: audioConstraints,
+                video: false,
+              });
+              acquiredStream.getAudioTracks().forEach((track) => {
+                track.enabled = audioOn;
+              });
+              videoOn = false;
+              notice =
+                'Camera was unavailable, so you joined with microphone audio only.';
+            } catch {
+              notice = mapMediaErrorMessage(errorName, mode);
+              audioOn = false;
+              videoOn = false;
+            }
+          } else {
+            notice = mapMediaErrorMessage(errorName, mode);
+            audioOn = false;
+            videoOn = false;
+          }
         }
       } else {
         notice = 'Audio/video hardware is unavailable in this browser. Joined in listen-only mode.';
@@ -702,7 +905,9 @@ export function useCallSession(
       const pc = new RTCPeerConnection(RTC_CONFIG);
       peersRef.current.set(remoteUid, pc);
 
-      attachLocalOrRecvOnlyTracks(pc, localStreamRef.current, true);
+      if (initiator) {
+        attachTracksForOfferer(pc, localStreamRef.current, true);
+      }
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -717,20 +922,10 @@ export function useCallSession(
       };
 
       pc.ontrack = (event) => {
-        const stream = event.streams[0] || new MediaStream([event.track]);
-        setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
+        publishRemoteTrack(remoteUid, event);
       };
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          peersRef.current.delete(remoteUid);
-          setRemoteStreams((prev) => {
-            const next = { ...prev };
-            delete next[remoteUid];
-            return next;
-          });
-        }
-      };
+      attachConnectionMonitors(pc, remoteUid, initiator);
 
       if (initiator) {
         pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
@@ -751,7 +946,7 @@ export function useCallSession(
 
       return pc;
     },
-    [],
+    [attachConnectionMonitors, publishRemoteTrack],
   );
 
   const startCall = useCallback(
@@ -811,7 +1006,11 @@ export function useCallSession(
 
         const pc = new RTCPeerConnection(RTC_CONFIG);
         peersRef.current.set(remoteUid, pc);
-        attachLocalOrRecvOnlyTracks(pc, acquiredStream, true);
+        if (!isAnswering) {
+          attachTracksForOfferer(pc, acquiredStream, true);
+        }
+
+        const outgoingIceBuffer = createIceCandidateBuffer(isAnswering);
 
         const session: ActiveCallSession = {
           channelId: `call:${callId}`,
@@ -856,34 +1055,31 @@ export function useCallSession(
           isAnswering ? [selfParticipant, initialRemoteParticipant] : [selfParticipant],
         );
 
+        const dispatchDirectCandidate = (cand: RTCIceCandidateInit) => {
+          void sendCallCandidate({
+            callId,
+            senderUid: uid,
+            targetUid: remoteUid,
+            candidate: cand,
+          });
+        };
+
         pc.onicecandidate = (event) => {
           if (event.candidate) {
-            void sendCallCandidate({
-              callId,
-              senderUid: uid,
-              targetUid: remoteUid,
-              candidate: event.candidate.toJSON(),
-            });
+            outgoingIceBuffer.enqueueOrSend(event.candidate.toJSON(), dispatchDirectCandidate);
           }
         };
 
         pc.ontrack = (event) => {
-          const stream = event.streams[0] || new MediaStream([event.track]);
-          setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
-          setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+          publishRemoteTrack(remoteUid, event);
         };
 
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') {
-            setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
-          } else if (pc.connectionState === 'failed') {
-            onToastRef.current('Connection dropped. Check network and retry.', 'warning');
-          }
-        };
+        attachConnectionMonitors(pc, remoteUid, !isAnswering);
 
         try {
           if (isAnswering && options.offerSdp) {
             await pc.setRemoteDescription({ type: 'offer', sdp: options.offerSdp });
+            await attachTracksForAnswerer(pc, acquiredStream);
             await flushPendingCandidates(remoteUid, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
@@ -893,7 +1089,9 @@ export function useCallSession(
               calleeAudio: audioOn,
               calleeVideo: videoOn,
             });
-            setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
+            setActiveCall((prev) =>
+              prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
+            );
           } else {
             const offer = await pc.createOffer({
               offerToReceiveAudio: true,
@@ -917,8 +1115,10 @@ export function useCallSession(
               callerAudio: audioOn,
               callerVideo: videoOn,
             });
+            outgoingIceBuffer.markReadyAndFlush(dispatchDirectCandidate);
           }
         } catch (err) {
+          outgoingIceBuffer.clear();
           const raw = err instanceof Error ? err.message : 'Unable to start Firestore call.';
           onToastRef.current(
             raw.includes('permission') || raw.includes('PERMISSION_DENIED')
@@ -978,10 +1178,11 @@ export function useCallSession(
 
           if (!isAnswering && callDoc.answerSdp && !pc.currentRemoteDescription) {
             try {
-              setActiveCall((prev) => (prev ? { ...prev, phase: 'connecting' } : prev));
+              setActiveCall((prev) =>
+                prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
+              );
               await pc.setRemoteDescription({ type: 'answer', sdp: callDoc.answerSdp });
               await flushPendingCandidates(remoteUid, pc);
-              setActiveCall((prev) => (prev ? { ...prev, phase: 'connected' } : prev));
             } catch {
               // Ignore race if description already applied
             }
@@ -1075,6 +1276,7 @@ export function useCallSession(
           try {
             if (sig.kind === 'offer' && sig.sdp) {
               await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp });
+              await attachTracksForAnswerer(pc, localStreamRef.current);
               await flushPendingCandidates(sig.senderUid, pc);
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
@@ -1189,15 +1391,12 @@ export function useCallSession(
               setLocalStream(micStream);
             } else {
               localStreamRef.current.addTrack(micTrack);
+              setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
             }
-            peersRef.current.forEach((pc) => {
-              const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-              if (sender) {
-                void sender.replaceTrack(micTrack);
-              } else if (localStreamRef.current) {
-                pc.addTrack(micTrack, localStreamRef.current);
-              }
-            });
+            const activeLocal = localStreamRef.current;
+            for (const pc of peersRef.current.values()) {
+              await replaceOrAttachLocalTrack(pc, micTrack, activeLocal);
+            }
             setMediaNotice(null);
           }
         } catch (err) {
@@ -1274,21 +1473,10 @@ export function useCallSession(
               localStreamRef.current.addTrack(camTrack);
               setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
             }
-            peersRef.current.forEach((pc) => {
-              const videoTransceiver = pc
-                .getTransceivers()
-                .find((t) => t.receiver.track?.kind === 'video');
-              if (videoTransceiver) {
-                try {
-                  videoTransceiver.direction = 'sendrecv';
-                } catch {
-                  // Ignore readonly direction edge case
-                }
-                void videoTransceiver.sender.replaceTrack(camTrack);
-              } else if (localStreamRef.current) {
-                pc.addTrack(camTrack, localStreamRef.current);
-              }
-            });
+            const activeLocal = localStreamRef.current;
+            for (const pc of peersRef.current.values()) {
+              await replaceOrAttachLocalTrack(pc, camTrack, activeLocal);
+            }
             setMediaNotice(null);
           }
         } catch (err) {

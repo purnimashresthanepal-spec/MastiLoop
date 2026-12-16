@@ -131,6 +131,8 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
   assert.match(rulesText, /match \/roomCalls\/\{roomId\}/);
   assert.match(rulesText, /match \/participants\/\{participantUid\}/);
   assert.match(rulesText, /match \/signals\/\{signalId\}/);
+  assert.match(rulesText, /resource == null/);
+  assert.match(rulesText, /resource != null/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
   assert.ok(!rulesText.includes('allow list: if isSignedIn();'));
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Mic,
@@ -12,7 +12,11 @@ import {
 } from 'lucide-react';
 import type { ActiveCallSession } from '../../hooks/useCallSession';
 import type { CallParticipant } from '../../utils/callLogic';
-import { formatCallDuration } from '../../utils/callLogic';
+import {
+  formatCallDuration,
+  hasLiveTrackOfKind,
+  resolveRemoteStreamForCall,
+} from '../../utils/callLogic';
 import { Avatar } from '../Avatar';
 
 interface CallStageModalProps {
@@ -38,29 +42,88 @@ interface CallStageModalProps {
   onCopyInvite: (link: string) => void;
 }
 
-const RemoteStreamView: React.FC<{ stream: MediaStream; speakerOn: boolean }> = ({
+const RemoteStreamView: React.FC<{
+  stream: MediaStream;
+  speakerOn: boolean;
+  showVideo: boolean;
+  unlockSignal: number;
+  onAudioAutoplayBlocked: (blocked: boolean) => void;
+  onVideoFrameReady: (ready: boolean) => void;
+}> = ({
   stream,
   speakerOn,
+  showVideo,
+  unlockSignal,
+  onAudioAutoplayBlocked,
+  onVideoFrameReady,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    const el = videoRef.current;
-    if (!el) return;
-    el.srcObject = stream;
-    el.muted = !speakerOn;
-    void el.play().catch(() => {});
-  }, [stream, speakerOn]);
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    const videoTracks = stream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    if (videoTracks.length > 0 && showVideo) {
+      videoEl.srcObject = new MediaStream(videoTracks);
+      videoEl.muted = true;
+      void videoEl.play().catch(() => {});
+      if (videoEl.readyState >= 2) {
+        onVideoFrameReady(true);
+      }
+    } else {
+      videoEl.srcObject = null;
+      onVideoFrameReady(false);
+    }
+  }, [stream, showVideo, onVideoFrameReady]);
 
-  const hasVideo = stream.getVideoTracks().some((t) => t.enabled);
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (!audioEl) return;
+    const audioTracks = stream.getAudioTracks().filter((t) => t.readyState !== 'ended');
+    if (audioTracks.length === 0) {
+      audioEl.srcObject = null;
+      onAudioAutoplayBlocked(false);
+      return;
+    }
+
+    audioEl.srcObject = new MediaStream(audioTracks);
+    audioEl.muted = !speakerOn;
+    audioEl.volume = 1;
+
+    if (!speakerOn) {
+      onAudioAutoplayBlocked(false);
+      return;
+    }
+
+    let cancelled = false;
+    void audioEl
+      .play()
+      .then(() => {
+        if (!cancelled) onAudioAutoplayBlocked(false);
+      })
+      .catch(() => {
+        if (!cancelled) onAudioAutoplayBlocked(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [stream, speakerOn, unlockSignal, onAudioAutoplayBlocked]);
 
   return (
-    <video
-      ref={videoRef}
-      autoPlay
-      playsInline
-      className={hasVideo ? 'h-full w-full object-cover' : 'sr-only'}
-    />
+    <>
+      <video
+        ref={videoRef}
+        autoPlay
+        muted
+        playsInline
+        onLoadedData={() => onVideoFrameReady(true)}
+        onPlaying={() => onVideoFrameReady(true)}
+        className={showVideo ? 'h-full w-full object-cover' : 'sr-only'}
+      />
+      <audio ref={audioRef} autoPlay playsInline className="sr-only" />
+    </>
   );
 };
 
@@ -87,18 +150,37 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   onCopyInvite,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
+  const [remoteVideoFrameReady, setRemoteVideoFrameReady] = useState(false);
+  const [unlockSignal, setUnlockSignal] = useState(0);
+
+  const handleUnlockAudio = useCallback(() => {
+    setUnlockSignal((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     const el = localVideoRef.current;
     if (!el) return;
-    el.srcObject = localStream;
-    void el.play().catch(() => {});
+    if (localStream && videoEnabled) {
+      el.srcObject = localStream;
+      el.muted = true;
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
   }, [localStream, videoEnabled]);
 
   const remoteParticipant = participants.find((p) => p.id !== selfId);
-  const remoteStreamEntry = remoteParticipant ? remoteStreams[remoteParticipant.id] : undefined;
-  const hasRemoteVideo = Boolean(
-    remoteStreamEntry && remoteStreamEntry.getVideoTracks().some((t) => t.enabled),
+  const remoteStreamEntry = resolveRemoteStreamForCall({
+    remoteStreams,
+    remoteParticipantId: remoteParticipant?.id,
+    peerUid: session.peerUid,
+  });
+
+  const hasRemoteVideoTrack = hasLiveTrackOfKind(remoteStreamEntry, 'video');
+  const remoteCameraOff = remoteParticipant ? !remoteParticipant.videoEnabled : false;
+  const shouldShowRemoteVideo = Boolean(
+    remoteStreamEntry && hasRemoteVideoTrack && !remoteCameraOff,
   );
 
   const shareUrl =
@@ -107,16 +189,14 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       : '';
 
   const phaseLabel =
-    session.phase === 'connected' || remoteParticipant
+    session.phase === 'connected'
       ? 'Connected'
       : session.phase === 'connecting'
-        ? 'Connecting…'
+        ? 'Connecting media…'
         : 'Ringing…';
 
   const statusTone =
-    session.phase === 'connected' || remoteParticipant
-      ? 'text-[#34D399]'
-      : 'text-[#FFC857]';
+    session.phase === 'connected' ? 'text-[#34D399]' : 'text-[#FFC857]';
 
   return (
     <div
@@ -124,6 +204,11 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="active-call-title"
+      onPointerDown={() => {
+        if (audioAutoplayBlocked && speakerOn) {
+          handleUnlockAudio();
+        }
+      }}
     >
       {/* Top Call Bar */}
       <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
@@ -139,7 +224,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             <p className={`text-xs font-semibold tabular-nums flex items-center gap-1.5 ${statusTone}`}>
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
-                  session.phase === 'connected' || remoteParticipant
+                  session.phase === 'connected'
                     ? 'bg-[#34D399]'
                     : 'bg-[#FFC857] animate-pulse'
                 }`}
@@ -178,12 +263,19 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       {/* Main Full-Screen Stage */}
       <div className="relative flex-1 flex items-center justify-center overflow-hidden">
         {remoteStreamEntry && (
-          <div className="absolute inset-0">
-            <RemoteStreamView stream={remoteStreamEntry} speakerOn={speakerOn} />
+          <div className="absolute inset-0 z-0">
+            <RemoteStreamView
+              stream={remoteStreamEntry}
+              speakerOn={speakerOn}
+              showVideo={shouldShowRemoteVideo}
+              unlockSignal={unlockSignal}
+              onAudioAutoplayBlocked={setAudioAutoplayBlocked}
+              onVideoFrameReady={setRemoteVideoFrameReady}
+            />
           </div>
         )}
 
-        {!hasRemoteVideo && (
+        {(!shouldShowRemoteVideo || !remoteVideoFrameReady) && (
           <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center space-y-5">
             <div className="relative flex items-center justify-center">
               <span
@@ -219,17 +311,34 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
                 {peerName}
               </p>
               <p className="text-sm sm:text-base font-medium text-white/80">
-                {remoteParticipant
-                  ? remoteParticipant.audioEnabled
-                    ? session.mode === 'video'
-                      ? 'Camera off · Microphone active'
-                      : 'Voice connected · Microphone active'
-                    : 'Microphone muted'
-                  : session.isCaller
-                    ? `Ringing ${peerName}…`
-                    : 'Connecting audio & video…'}
+                {session.phase === 'connected'
+                  ? remoteParticipant && !remoteParticipant.audioEnabled
+                    ? 'Microphone muted'
+                    : shouldShowRemoteVideo
+                      ? 'Loading video feed…'
+                      : session.mode === 'video'
+                        ? 'Camera off · Microphone active'
+                        : 'Voice connected · Microphone active'
+                  : session.phase === 'connecting'
+                    ? 'Connecting audio & video…'
+                    : session.isCaller
+                      ? `Ringing ${peerName}…`
+                      : 'Connecting audio & video…'}
               </p>
             </div>
+          </div>
+        )}
+
+        {audioAutoplayBlocked && speakerOn && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30">
+            <button
+              type="button"
+              onClick={handleUnlockAudio}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-[#22C7B8]/60 bg-[#141022]/90 px-4 py-2 text-xs sm:text-sm font-semibold text-[#22C7B8] shadow-xl hover:bg-[#1E1833]"
+            >
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              Tap to hear {peerName}
+            </button>
           </div>
         )}
 

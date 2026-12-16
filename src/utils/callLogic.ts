@@ -282,3 +282,136 @@ export function shouldPlayIncomingRingtone(params: {
   return params.hasIncomingCall && !params.hasActiveCall;
 }
 
+export interface TurnEnvInput {
+  VITE_TURN_URLS?: string;
+  VITE_TURN_USERNAME?: string;
+  VITE_TURN_CREDENTIAL?: string;
+}
+
+export function buildRtcConfiguration(env?: TurnEnvInput): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
+  ];
+
+  const rawUrls = (env?.VITE_TURN_URLS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (rawUrls.length > 0) {
+    const turnServer: RTCIceServer = {
+      urls: rawUrls.length === 1 ? rawUrls[0] : rawUrls,
+    };
+    if (env?.VITE_TURN_USERNAME?.trim()) {
+      turnServer.username = env.VITE_TURN_USERNAME.trim();
+    }
+    if (env?.VITE_TURN_CREDENTIAL?.trim()) {
+      turnServer.credential = env.VITE_TURN_CREDENTIAL.trim();
+    }
+    iceServers.push(turnServer);
+  }
+
+  return {
+    iceServers,
+    iceCandidatePoolSize: 4,
+  };
+}
+
+export interface IceCandidateBuffer {
+  enqueueOrSend: (
+    candidate: RTCIceCandidateInit,
+    sendFn: (candidate: RTCIceCandidateInit) => void,
+  ) => void;
+  markReadyAndFlush: (sendFn: (candidate: RTCIceCandidateInit) => void) => number;
+  clear: () => void;
+  pendingCount: () => number;
+  isReady: () => boolean;
+}
+
+export function createIceCandidateBuffer(initiallyReady = false): IceCandidateBuffer {
+  let ready = initiallyReady;
+  let queue: RTCIceCandidateInit[] = [];
+
+  return {
+    enqueueOrSend(candidate, sendFn) {
+      if (!candidate?.candidate) return;
+      if (ready) {
+        sendFn(candidate);
+      } else {
+        queue.push(candidate);
+      }
+    },
+    markReadyAndFlush(sendFn) {
+      ready = true;
+      const items = queue;
+      queue = [];
+      for (const item of items) {
+        sendFn(item);
+      }
+      return items.length;
+    },
+    clear() {
+      ready = false;
+      queue = [];
+    },
+    pendingCount() {
+      return queue.length;
+    },
+    isReady() {
+      return ready;
+    },
+  };
+}
+
+export function deriveCallPhaseFromConnection(params: {
+  currentPhase: CallPhase;
+  iceConnectionState?: RTCIceConnectionState;
+  connectionState?: RTCPeerConnectionState;
+  hasRemoteTrack?: boolean;
+}): CallPhase {
+  if (
+    params.iceConnectionState === 'failed' ||
+    params.connectionState === 'failed'
+  ) {
+    return params.currentPhase === 'ringing' ? 'ringing' : 'connecting';
+  }
+  if (
+    params.hasRemoteTrack ||
+    params.iceConnectionState === 'connected' ||
+    params.iceConnectionState === 'completed' ||
+    params.connectionState === 'connected'
+  ) {
+    return 'connected';
+  }
+  return params.currentPhase;
+}
+
+export function resolveRemoteStreamForCall(params: {
+  remoteStreams: Record<string, MediaStream>;
+  remoteParticipantId?: string;
+  peerUid?: string;
+}): MediaStream | undefined {
+  if (params.remoteParticipantId && params.remoteStreams[params.remoteParticipantId]) {
+    return params.remoteStreams[params.remoteParticipantId];
+  }
+  if (params.peerUid && params.remoteStreams[params.peerUid]) {
+    return params.remoteStreams[params.peerUid];
+  }
+  const values = Object.values(params.remoteStreams);
+  return values[0];
+}
+
+export function hasLiveTrackOfKind(
+  stream: Pick<MediaStream, 'getAudioTracks' | 'getVideoTracks'> | null | undefined,
+  kind: 'audio' | 'video',
+): boolean {
+  if (!stream) return false;
+  const tracks = kind === 'video' ? stream.getVideoTracks() : stream.getAudioTracks();
+  return tracks.some((track) => track.enabled && track.readyState !== 'ended');
+}
+
+

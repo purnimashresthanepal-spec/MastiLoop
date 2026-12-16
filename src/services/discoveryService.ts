@@ -261,9 +261,12 @@ export async function sendFriendRequestToUser(
     fromAvatarColor: PROFILE_LIMITS.AVATAR_COLOR_PATTERN.test(selfProfile.avatarColor)
       ? selfProfile.avatarColor
       : '#6C4CF1',
-    fromInitials: (selfProfile.avatarInitials || 'ML').slice(0, PROFILE_LIMITS.AVATAR_INITIALS_MAX),
-    fromRegion: (selfProfile.country || 'Worldwide').slice(0, PROFILE_LIMITS.COUNTRY_MAX),
-    fromLanguage: (selfProfile.language || 'English').slice(0, PROFILE_LIMITS.LANGUAGE_MAX),
+    fromInitials:
+      (selfProfile.avatarInitials || 'ML').trim().slice(0, PROFILE_LIMITS.AVATAR_INITIALS_MAX) || 'ML',
+    fromRegion:
+      (selfProfile.country || 'Worldwide').trim().slice(0, PROFILE_LIMITS.COUNTRY_MAX) || 'Worldwide',
+    fromLanguage:
+      (selfProfile.language || 'English').trim().slice(0, PROFILE_LIMITS.LANGUAGE_MAX) || 'English',
     status: 'pending',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -274,13 +277,17 @@ export async function sendFriendRequestToUser(
 
   try {
     const reqRef = doc(db, 'friendRequests', requestId);
-    const existingSnap = await getDoc(reqRef);
-    if (existingSnap.exists()) {
-      const existingStatus = existingSnap.data()?.status;
-      if (existingStatus === 'pending') {
-        return;
+    try {
+      const existingSnap = await getDoc(reqRef);
+      if (existingSnap.exists()) {
+        const existingStatus = existingSnap.data()?.status;
+        if (existingStatus === 'pending') {
+          return;
+        }
+        await deleteDoc(reqRef);
       }
-      await deleteDoc(reqRef);
+    } catch {
+      // Proceed to create if pre-check lookup was blocked
     }
     await setDoc(reqRef, payload);
   } catch (error) {
