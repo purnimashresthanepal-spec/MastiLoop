@@ -30,6 +30,7 @@ interface OnboardingViewProps {
   authBusy: boolean;
   authError: string | null;
   onGoogleSignIn: () => Promise<void>;
+  onOpenAuthPage?: () => void;
   onSignOut: () => Promise<void>;
   onComplete: (profile: UserProfile, initialTab?: TabId) => void;
 }
@@ -43,6 +44,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   authBusy,
   authError,
   onGoogleSignIn,
+  onOpenAuthPage,
   onSignOut,
   onComplete,
 }) => {
@@ -229,6 +231,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   Get started
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
+                {!authUser && onOpenAuthPage && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuthPage}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-[14px] border border-[#6C4CF1] bg-[#F3F0FF] px-5 py-3 text-[15px] font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] transition-colors"
+                  >
+                    Log in with ID & password
+                  </button>
+                )}
                 {!authUser && (
                   <button
                     type="button"
@@ -236,7 +247,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       void onGoogleSignIn().then(() => setStep(2));
                     }}
                     disabled={authBusy}
-                    className="inline-flex min-h-[48px] items-center justify-center rounded-[14px] border border-[#6C4CF1] bg-[#F3F0FF] px-5 py-3 text-[15px] font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] disabled:opacity-60 transition-colors"
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white px-5 py-3 text-[15px] font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60 transition-colors"
                   >
                     {authBusy ? 'Signing in…' : 'Continue with Google'}
                   </button>
@@ -320,6 +331,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    {onOpenAuthPage && (
+                      <button
+                        type="button"
+                        onClick={onOpenAuthPage}
+                        className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-[14px] bg-[#6C4CF1] px-5 py-3 text-[15px] font-semibold text-white hover:bg-[#5738DB] transition-colors"
+                      >
+                        Log in or Sign up with Email & Password
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

@@ -4,6 +4,8 @@ import {
   Compass,
   Gamepad2,
   Home,
+  LogIn,
+  LogOut,
   MessageCircle,
   ShieldCheck,
   Users,
@@ -29,7 +31,12 @@ import {
   deleteUserAccountData,
   fetchUserProfile,
   migrateStage1UserProfile,
+  refreshCurrentAuthUser,
+  registerWithEmailPassword,
+  resendCurrentUserVerification,
   saveUserAccountAndProfile,
+  sendPasswordReset,
+  signInWithEmailPassword,
   signInWithGoogle,
   signOutFromFirebase,
   syncFriendsCountToFirestore,
@@ -67,8 +74,10 @@ import {
   mergeAuthAndFirestoreProfile,
   needsStage2Migration,
 } from './utils/profileSyncLogic';
+import type { AuthViewMode } from './utils/authFormLogic';
 import { OrbitLogo } from './components/OrbitLogo';
 import { Avatar } from './components/Avatar';
+import { AuthView } from './components/AuthView';
 import { OnboardingView } from './components/OnboardingView';
 import { HomeView } from './components/HomeView';
 import { ExploreView } from './components/ExploreView';
@@ -102,10 +111,15 @@ const NAV_ITEMS: { id: TabId; label: string; Icon: React.FC<{ className?: string
   { id: 'inbox', label: 'Inbox', Icon: MessageCircle },
 ];
 
-function loadInitialState(): AppState {
-  const autostart =
+function isAutostartMode(): boolean {
+  return (
     typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('autostart') === '1';
+    new URLSearchParams(window.location.search).get('autostart') === '1'
+  );
+}
+
+function loadInitialState(): AppState {
+  const autostart = isAutostartMode();
 
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -141,6 +155,10 @@ function loadInitialState(): AppState {
 
 export default function App() {
   const [state, setState] = useState<AppState>(loadInitialState);
+  const [authScreenOpen, setAuthScreenOpen] = useState<boolean>(
+    () => !isAutostartMode() && !state.onboardingComplete,
+  );
+  const [authInitialMode, setAuthInitialMode] = useState<AuthViewMode>('login');
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
@@ -232,7 +250,71 @@ export default function App() {
     };
   }, []);
 
-  const callSession = useCallSession(state.profile, authUser?.uid ?? null, showToast);
+  const verifiedAuthUser = authUser?.emailVerified ? authUser : null;
+
+  const callSession = useCallSession(state.profile, verifiedAuthUser?.uid ?? null, showToast);
+
+  const syncVerifiedFirebaseAccount = useCallback(
+    async (account: AuthAccountInfo) => {
+      const remoteDoc = await fetchUserProfile(account.uid);
+      if (remoteDoc) {
+        hasRemoteProfileDocRef.current = true;
+        let hydratedRemote = remoteDoc;
+        const initialMerged = mergeAuthAndFirestoreProfile(
+          stateRef.current.profile,
+          account,
+          remoteDoc,
+        );
+        syncedUsernameRef.current = initialMerged.username;
+        setState((prev) => ({
+          ...prev,
+          onboardingComplete: true,
+          profile: mergeAuthAndFirestoreProfile(prev.profile, account, remoteDoc),
+        }));
+
+        if (needsStage2Migration(remoteDoc)) {
+          const migrated = await migrateStage1UserProfile(account, remoteDoc);
+          hydratedRemote = { ...remoteDoc, ...migrated };
+          const migratedProfile = mergeAuthAndFirestoreProfile(
+            stateRef.current.profile,
+            account,
+            hydratedRemote,
+          );
+          syncedUsernameRef.current = migratedProfile.username;
+          setState((prev) => ({
+            ...prev,
+            onboardingComplete: true,
+            profile: mergeAuthAndFirestoreProfile(prev.profile, account, hydratedRemote),
+          }));
+        }
+        void updatePresenceStatus(account.uid, true).catch(() => {});
+      } else {
+        hasRemoteProfileDocRef.current = false;
+        const merged = mergeAuthAndFirestoreProfile(stateRef.current.profile, account, null);
+        setState((prev) => ({
+          ...prev,
+          onboardingComplete: true,
+          profile: mergeAuthAndFirestoreProfile(prev.profile, account, null),
+        }));
+        const savedUsername = await saveUserAccountAndProfile(account, merged, false);
+        hasRemoteProfileDocRef.current = true;
+        syncedUsernameRef.current = savedUsername;
+        setState((prev) => ({
+          ...prev,
+          onboardingComplete: true,
+          profile: {
+            ...prev.profile,
+            username: savedUsername,
+            friendsCount: 0,
+            postsCount: 0,
+          },
+        }));
+        showToast('Account profile created and synced to Firebase.');
+      }
+      setAuthScreenOpen(false);
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -253,60 +335,21 @@ export default function App() {
       setAuthUser(account);
       setAuthError(null);
 
-      try {
-        const remoteDoc = await fetchUserProfile(account.uid);
-        if (remoteDoc) {
-          hasRemoteProfileDocRef.current = true;
-          let hydratedRemote = remoteDoc;
-          const initialMerged = mergeAuthAndFirestoreProfile(
-            stateRef.current.profile,
-            account,
-            remoteDoc,
-          );
-          syncedUsernameRef.current = initialMerged.username;
-          setState((prev) => ({
-            ...prev,
-            onboardingComplete: true,
-            profile: mergeAuthAndFirestoreProfile(prev.profile, account, remoteDoc),
-          }));
+      if (!account.emailVerified) {
+        hasRemoteProfileDocRef.current = false;
+        syncedUsernameRef.current = undefined;
+        setRemoteUsers([]);
+        setFriendRequests([]);
+        setFriendships([]);
+        setFriendshipsLoaded(false);
+        setBlockedRecords([]);
+        setAuthScreenOpen(true);
+        setAuthReady(true);
+        return;
+      }
 
-          if (needsStage2Migration(remoteDoc)) {
-            const migrated = await migrateStage1UserProfile(account, remoteDoc);
-            hydratedRemote = { ...remoteDoc, ...migrated };
-            const migratedProfile = mergeAuthAndFirestoreProfile(
-              stateRef.current.profile,
-              account,
-              hydratedRemote,
-            );
-            syncedUsernameRef.current = migratedProfile.username;
-            setState((prev) => ({
-              ...prev,
-              onboardingComplete: true,
-              profile: mergeAuthAndFirestoreProfile(prev.profile, account, hydratedRemote),
-            }));
-          }
-          void updatePresenceStatus(account.uid, true).catch(() => {});
-        } else {
-          hasRemoteProfileDocRef.current = false;
-          const merged = mergeAuthAndFirestoreProfile(stateRef.current.profile, account, null);
-          setState((prev) => ({
-            ...prev,
-            profile: mergeAuthAndFirestoreProfile(prev.profile, account, null),
-          }));
-          const savedUsername = await saveUserAccountAndProfile(account, merged, false);
-          hasRemoteProfileDocRef.current = true;
-          syncedUsernameRef.current = savedUsername;
-          setState((prev) => ({
-            ...prev,
-            profile: {
-              ...prev.profile,
-              username: savedUsername,
-              friendsCount: 0,
-              postsCount: 0,
-            },
-          }));
-          showToast('Google profile created and synced to Firebase.');
-        }
+      try {
+        await syncVerifiedFirebaseAccount(account);
       } catch (error) {
         const msg = formatFirebaseErrorMessage(error, 'Unable to sync profile to Firebase.');
         console.error(error);
@@ -318,10 +361,10 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [showToast]);
+  }, [showToast, syncVerifiedFirebaseAccount]);
 
   const loadRemoteDirectory = useCallback(async () => {
-    if (!authUser) return;
+    if (!verifiedAuthUser) return;
     setLoadingRemoteUsers(true);
     setRemoteUsersError(null);
     try {
@@ -333,10 +376,10 @@ export default function App() {
     } finally {
       setLoadingRemoteUsers(false);
     }
-  }, [authUser]);
+  }, [verifiedAuthUser]);
 
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (!authReady || !verifiedAuthUser) return;
 
     setLoadingRemoteUsers(true);
     setRemoteUsersError(null);
@@ -354,14 +397,14 @@ export default function App() {
       },
     );
 
-    const unsubRequests = subscribeToFriendRequests(authUser.uid, (reqs) => {
+    const unsubRequests = subscribeToFriendRequests(verifiedAuthUser.uid, (reqs) => {
       setFriendRequests(reqs);
     });
-    const unsubFriendships = subscribeToFriendships(authUser.uid, (records) => {
+    const unsubFriendships = subscribeToFriendships(verifiedAuthUser.uid, (records) => {
       setFriendships(records);
       setFriendshipsLoaded(true);
     });
-    const unsubBlocks = subscribeToBlocks(authUser.uid, (blocks) => {
+    const unsubBlocks = subscribeToBlocks(verifiedAuthUser.uid, (blocks) => {
       setBlockedRecords(blocks);
     });
 
@@ -371,14 +414,14 @@ export default function App() {
       unsubFriendships();
       unsubBlocks();
     };
-  }, [authReady, authUser]);
+  }, [authReady, verifiedAuthUser]);
 
   useEffect(() => {
-    if (!authReady || !authUser || !friendshipsLoaded) return;
-    const friendUids = friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA));
+    if (!authReady || !verifiedAuthUser || !friendshipsLoaded) return;
+    const friendUids = friendships.map((f) => (f.uidA === verifiedAuthUser.uid ? f.uidB : f.uidA));
     const requestCounterpartyUids = friendRequests
       .filter((r) => r.status === 'pending')
-      .map((r) => (r.fromUid === authUser.uid ? r.toUid : r.fromUid));
+      .map((r) => (r.fromUid === verifiedAuthUser.uid ? r.toUid : r.fromUid));
     const targetUids = Array.from(new Set([...friendUids, ...requestCounterpartyUids]));
     const loadedSet = new Set(remoteUsers.map((u) => u.uid));
     const missing = targetUids.filter((uid) => !loadedSet.has(uid));
@@ -403,34 +446,34 @@ export default function App() {
         ...prev,
         profile: { ...prev.profile, friendsCount: friendUids.length },
       }));
-      void syncFriendsCountToFirestore(authUser.uid, friendUids.length).catch(() => {});
+      void syncFriendsCountToFirestore(verifiedAuthUser.uid, friendUids.length).catch(() => {});
     }
-  }, [authReady, authUser, friendRequests, friendships, friendshipsLoaded, remoteUsers]);
+  }, [authReady, verifiedAuthUser, friendRequests, friendships, friendshipsLoaded, remoteUsers]);
 
   useEffect(() => {
-    if (!authReady || !authUser || typeof document === 'undefined') return;
+    if (!authReady || !verifiedAuthUser || typeof document === 'undefined') return;
     let lastOnlineState = document.visibilityState === 'visible';
     const handleVisibility = () => {
       if (!hasRemoteProfileDocRef.current) return;
       const nextOnline = document.visibilityState === 'visible';
       if (nextOnline === lastOnlineState) return;
       lastOnlineState = nextOnline;
-      void updatePresenceStatus(authUser.uid, nextOnline).catch(() => {});
+      void updatePresenceStatus(verifiedAuthUser.uid, nextOnline).catch(() => {});
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [authReady, authUser]);
+  }, [authReady, verifiedAuthUser]);
 
   const syncProgressIfSignedIn = useCallback(
     (nextProfile: UserProfile) => {
-      if (!authUser || !hasRemoteProfileDocRef.current) return;
-      void syncProgressToFirestore(authUser.uid, nextProfile).catch((err) => {
+      if (!verifiedAuthUser || !hasRemoteProfileDocRef.current) return;
+      void syncProgressToFirestore(verifiedAuthUser.uid, nextProfile).catch((err) => {
         console.error(err);
       });
     },
-    [authUser],
+    [verifiedAuthUser],
   );
 
   const handleGoogleSignIn = useCallback(async () => {
@@ -438,6 +481,9 @@ export default function App() {
     setAuthError(null);
     try {
       const account = await signInWithGoogle();
+      if (account.emailVerified) {
+        setAuthScreenOpen(false);
+      }
       showToast(`Signed in as ${account.displayName || account.email || 'Google user'}.`);
     } catch (error) {
       const message =
@@ -449,31 +495,180 @@ export default function App() {
     }
   }, [showToast]);
 
-  const handleSignOut = useCallback(async () => {
-    callSession.endCall(true);
-    setPendingPermission(null);
+  const handleEmailSignIn = useCallback(
+    async (email: string, password: string) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        const account = await signInWithEmailPassword(email, password);
+        setAuthUser(account);
+        if (account.emailVerified) {
+          setAuthScreenOpen(false);
+          showToast(`Logged in as ${account.displayName || account.email}.`);
+        } else {
+          setAuthScreenOpen(true);
+          showToast('Please verify your email address before continuing.', 'info');
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to log in right now.';
+        setAuthError(message);
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleEmailSignUp = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        setState((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            displayName: displayName.trim() || prev.profile.displayName,
+            ageConfirmed: true,
+          },
+        }));
+        const result = await registerWithEmailPassword(email, password, displayName);
+        setAuthUser(result.account);
+        showToast(
+          result.verificationSent
+            ? 'Account created! Check your inbox for the verification link.'
+            : 'Account created! Use Resend verification email to confirm your inbox.',
+          'info',
+        );
+        return { verificationSent: result.verificationSent };
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to create account right now.';
+        setAuthError(message);
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleSendPasswordReset = useCallback(
+    async (email: string) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        await sendPasswordReset(email);
+        showToast(`Password reset link sent to ${email}.`);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to send reset email right now.';
+        setAuthError(message);
+        throw error;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleResendVerification = useCallback(async () => {
     setAuthBusy(true);
+    setAuthError(null);
     try {
-      await signOutFromFirebase(hasRemoteProfileDocRef.current ? authUser?.uid : undefined);
-      hasRemoteProfileDocRef.current = false;
-      setAuthUser(null);
-      setState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          uid: undefined,
-          photoURL: undefined,
-          isOnline: false,
-        },
-      }));
-      showToast('Signed out of Google.', 'info');
+      await resendCurrentUserVerification();
+      showToast('Verification email sent. Check your inbox and spam folder.', 'info');
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to sign out right now.';
+      const message =
+        error instanceof Error ? error.message : 'Unable to send verification email right now.';
+      setAuthError(message);
       showToast(message, 'warning');
     } finally {
       setAuthBusy(false);
     }
-  }, [authUser, showToast]);
+  }, [showToast]);
+
+  const handleRefreshVerification = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const refreshed = await refreshCurrentAuthUser();
+      if (!refreshed) {
+        setAuthUser(null);
+        setAuthInitialMode('login');
+        setAuthScreenOpen(true);
+        return;
+      }
+      setAuthUser(refreshed);
+      if (refreshed.emailVerified) {
+        await syncVerifiedFirebaseAccount(refreshed);
+        showToast('Email verified! Welcome to MastiLoop.');
+      } else {
+        setAuthError(
+          'Your email is not verified yet. Open the verification email link first, then click Continue.',
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to verify account status right now.';
+      setAuthError(message);
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [showToast, syncVerifiedFirebaseAccount]);
+
+  const handleSignOut = useCallback(async () => {
+    callSession.endCall(true);
+    setPendingPermission(null);
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signOutFromFirebase(hasRemoteProfileDocRef.current ? authUser?.uid : undefined);
+      hasRemoteProfileDocRef.current = false;
+      syncedUsernameRef.current = undefined;
+      setAuthUser(null);
+      setRemoteUsers([]);
+      setFriendRequests([]);
+      setFriendships([]);
+      setFriendshipsLoaded(false);
+      setBlockedRecords([]);
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setState(INITIAL_APP_STATE);
+      setProfileOpen(false);
+      setActiveTab('home');
+      setActiveGame(null);
+      setActiveRoomId(null);
+      setActiveConversationId(null);
+      setAuthInitialMode('login');
+      setAuthScreenOpen(true);
+      showToast('Logged out. You can log in with another account.', 'info');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to log out right now.';
+      showToast(message, 'warning');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [authUser, callSession, showToast]);
+
+  const handleOpenAuthPage = useCallback((mode: AuthViewMode = 'login') => {
+    setAuthError(null);
+    setProfileOpen(false);
+    setAuthInitialMode(mode);
+    setAuthScreenOpen(true);
+  }, []);
+
+  const handleContinueGuest = useCallback(() => {
+    setAuthError(null);
+    setAuthScreenOpen(false);
+    setState((prev) => ({
+      ...prev,
+      onboardingComplete: true,
+    }));
+  }, []);
 
   useEffect(() => {
     if (!state.onboardingComplete || handledCallParamRef.current || typeof window === 'undefined') {
@@ -533,29 +728,29 @@ export default function App() {
     state.rooms,
   ]);
 
-  const liveFriendUids = authUser
-    ? friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA))
+  const liveFriendUids = verifiedAuthUser
+    ? friendships.map((f) => (f.uidA === verifiedAuthUser.uid ? f.uidB : f.uidA))
     : state.people.filter((p) => p.isFriend).map((p) => p.id);
 
-  const liveSplitRequests = authUser
-    ? splitFriendRequestsForUser(friendRequests, authUser.uid)
+  const liveSplitRequests = verifiedAuthUser
+    ? splitFriendRequestsForUser(friendRequests, verifiedAuthUser.uid)
     : { incomingPending: [] as FriendRequestItem[], outgoingPending: [] as FriendRequestItem[] };
 
-  const liveOutgoingUids = authUser
+  const liveOutgoingUids = verifiedAuthUser
     ? liveSplitRequests.outgoingPending.map((r) => r.toUid)
     : state.people.filter((p) => p.friendRequestSent).map((p) => p.id);
 
-  const effectiveBlockedIds = authUser
+  const effectiveBlockedIds = verifiedAuthUser
     ? blockedRecords.map((b) => b.blockedUid)
     : state.blockedPersonIds;
 
-  const effectivePeople: Person[] = authUser
+  const effectivePeople: Person[] = verifiedAuthUser
     ? mergeRemoteAndRequestPeople(
         remoteUsers,
         liveSplitRequests.incomingPending,
         new Set(liveFriendUids),
         new Set(liveOutgoingUids),
-        authUser.uid,
+        verifiedAuthUser.uid,
       )
     : state.people;
 
@@ -564,8 +759,8 @@ export default function App() {
     .reduce((sum, c) => sum + c.unreadCount, 0);
 
   const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
-    const mergedProfile = authUser
-      ? mergeAuthAndFirestoreProfile(profile, authUser, null)
+    const mergedProfile = verifiedAuthUser
+      ? mergeAuthAndFirestoreProfile(profile, verifiedAuthUser, null)
       : profile;
     setState((prev) => ({
       ...prev,
@@ -574,9 +769,9 @@ export default function App() {
     }));
     setActiveTab(initialTab ?? 'home');
     setActiveGame(null);
-    if (authUser) {
+    if (verifiedAuthUser) {
       void saveUserAccountAndProfile(
-        authUser,
+        verifiedAuthUser,
         mergedProfile,
         hasRemoteProfileDocRef.current,
         syncedUsernameRef.current,
@@ -704,13 +899,13 @@ export default function App() {
   };
 
   const handleSendFriendRequest = (personId: string) => {
-    if (authUser) {
+    if (verifiedAuthUser) {
       const target = remoteUsers.find((u) => u.uid === personId);
       const personPayload: Pick<Person, 'id' | 'uid'> = {
         id: personId,
         uid: target?.uid ?? personId,
       };
-      void sendFriendRequestToUser(authUser.uid, state.profile, personPayload)
+      void sendFriendRequestToUser(verifiedAuthUser.uid, state.profile, personPayload)
         .then(() => {
           showToast('Friend request sent!');
         })
@@ -763,15 +958,15 @@ export default function App() {
 
   const handleRemoveFriend = (person: Person) => {
     const targetUid = person.uid || person.id;
-    if (authUser) {
+    if (verifiedAuthUser) {
       const matchingReqIds = friendRequests
         .filter(
           (r) =>
-            (r.fromUid === authUser.uid && r.toUid === targetUid) ||
-            (r.toUid === authUser.uid && r.fromUid === targetUid),
+            (r.fromUid === verifiedAuthUser.uid && r.toUid === targetUid) ||
+            (r.toUid === verifiedAuthUser.uid && r.fromUid === targetUid),
         )
         .map((r) => r.id);
-      void removeFriendshipDoc(authUser.uid, targetUid, matchingReqIds)
+      void removeFriendshipDoc(verifiedAuthUser.uid, targetUid, matchingReqIds)
         .then(() => {
           showToast(`Removed ${person.name} from your friends.`, 'info');
         })
@@ -834,8 +1029,8 @@ export default function App() {
         callSession.endCall(true);
       }
     }
-    if (authUser && hasRemoteProfileDocRef.current) {
-      void blockUserDoc(authUser.uid, personId, personName).catch((err) => {
+    if (verifiedAuthUser && hasRemoteProfileDocRef.current) {
+      void blockUserDoc(verifiedAuthUser.uid, personId, personName).catch((err) => {
         console.error(err);
       });
     }
@@ -850,8 +1045,8 @@ export default function App() {
   };
 
   const handleUnblockPerson = (personId: string) => {
-    if (authUser && hasRemoteProfileDocRef.current) {
-      void unblockUserDoc(authUser.uid, personId).catch((err) => {
+    if (verifiedAuthUser && hasRemoteProfileDocRef.current) {
+      void unblockUserDoc(verifiedAuthUser.uid, personId).catch((err) => {
         console.error(err);
       });
     }
@@ -1133,16 +1328,16 @@ export default function App() {
   };
 
   const handleUpdateProfile = async (next: UserProfile): Promise<string | boolean> => {
-    if (authUser) {
+    if (verifiedAuthUser) {
       if (!auth.currentUser) {
-        const msg = 'Your Google session expired. Please sign in again to sync to Firebase.';
+        const msg = 'Your session expired. Please log in again to sync to Firebase.';
         setState((prev) => ({ ...prev, profile: next }));
         showToast(msg, 'warning');
         return msg;
       }
       try {
         const savedHandle = await saveUserAccountAndProfile(
-          authUser,
+          verifiedAuthUser,
           next,
           hasRemoteProfileDocRef.current,
           syncedUsernameRef.current,
@@ -1171,8 +1366,8 @@ export default function App() {
   const handleResetApp = () => {
     callSession.endCall(true);
     setPendingPermission(null);
-    if (authUser && hasRemoteProfileDocRef.current) {
-      const uid = authUser.uid;
+    if (verifiedAuthUser && hasRemoteProfileDocRef.current) {
+      const uid = verifiedAuthUser.uid;
       const username = syncedUsernameRef.current;
       void deleteUserAccountData(uid, username)
         .then(() => signOutFromFirebase())
@@ -1194,6 +1389,8 @@ export default function App() {
     setActiveGame(null);
     setActiveRoomId(null);
     setActiveConversationId(null);
+    setAuthInitialMode('login');
+    setAuthScreenOpen(true);
     showToast('Account and local data cleared.', 'info');
   };
 
@@ -1203,7 +1400,7 @@ export default function App() {
     const isFriend = Boolean(person.isFriend) || liveFriendUids.includes(targetUid);
 
     let remoteCallsAllowedFrom = remoteUsers.find((u) => u.uid === targetUid)?.callsAllowedFrom;
-    if (authUser && person.uid && !remoteCallsAllowedFrom) {
+    if (verifiedAuthUser && person.uid && !remoteCallsAllowedFrom) {
       const fetched = await fetchUserDocByUid(person.uid);
       remoteCallsAllowedFrom = fetched?.callsAllowedFrom;
     }
@@ -1224,7 +1421,7 @@ export default function App() {
 
     setPendingPermission({
       channelId:
-        authUser && person.uid
+        verifiedAuthUser && person.uid
           ? `call:pending_${person.uid}`
           : existingConv
             ? `dm:${existingConv.id}`
@@ -1257,7 +1454,7 @@ export default function App() {
       return;
     }
 
-    if (authUser) {
+    if (verifiedAuthUser) {
       const targetUid = matchedPerson?.uid ?? conversation.personId;
       const remoteDoc = remoteUsers.find((u) => u.uid === targetUid);
       const remoteEligibility = canCallRemotePerson({
@@ -1279,7 +1476,7 @@ export default function App() {
       mode,
       kind: 'direct',
       personId: conversation.personId,
-      targetUid: matchedPerson?.uid ?? (authUser ? conversation.personId : undefined),
+      targetUid: matchedPerson?.uid ?? (verifiedAuthUser ? conversation.personId : undefined),
       targetName: conversation.personName,
       targetInitials: conversation.personInitials,
       targetColor: conversation.avatarColor,
@@ -1349,16 +1546,41 @@ export default function App() {
       ? state.conversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
       : null;
 
+  if (authScreenOpen || (authUser && !authUser.emailVerified)) {
+    return (
+      <>
+        <AuthView
+          authUser={authUser}
+          authBusy={authBusy}
+          authError={authError}
+          initialMode={authInitialMode}
+          canReturnToApp={Boolean(state.onboardingComplete && (!authUser || authUser.emailVerified))}
+          onEmailSignIn={handleEmailSignIn}
+          onEmailSignUp={handleEmailSignUp}
+          onSendPasswordReset={handleSendPasswordReset}
+          onGoogleSignIn={handleGoogleSignIn}
+          onResendVerification={handleResendVerification}
+          onRefreshVerification={handleRefreshVerification}
+          onSignOut={handleSignOut}
+          onContinueGuest={handleContinueGuest}
+          onBackToApp={() => setAuthScreenOpen(false)}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
   if (!state.onboardingComplete) {
     return (
       <>
         <OnboardingView
           initialProfile={state.profile}
-          authUser={authUser}
+          authUser={verifiedAuthUser}
           authReady={authReady}
           authBusy={authBusy}
           authError={authError}
           onGoogleSignIn={handleGoogleSignIn}
+          onOpenAuthPage={() => handleOpenAuthPage('login')}
           onSignOut={handleSignOut}
           onComplete={handleOnboardingComplete}
         />
@@ -1434,10 +1656,30 @@ export default function App() {
               </span>
               <span className="inline-flex items-center gap-1 text-xs text-[#716D7D]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#2BAE7B]" aria-hidden="true" />
-                {authUser ? 'Synced · Profile' : 'Profile & Safety'}
+                {verifiedAuthUser ? 'Synced · Profile' : 'Profile & Safety'}
               </span>
             </span>
           </button>
+          {verifiedAuthUser ? (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={authBusy}
+              className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] border border-[#E7E3F3] bg-[#F8F7FC] px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#201C2B] disabled:opacity-60 transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Log out / Switch account
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleOpenAuthPage('login')}
+              className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] border border-[#6C4CF1]/30 bg-[#F3F0FF] px-3 text-xs font-semibold text-[#6C4CF1] hover:bg-[#E8E2FF] transition-colors"
+            >
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              Log in / Switch account
+            </button>
+          )}
         </div>
       </aside>
 
@@ -1460,6 +1702,25 @@ export default function App() {
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => (verifiedAuthUser ? void handleSignOut() : handleOpenAuthPage('login'))}
+              disabled={authBusy}
+              aria-label={verifiedAuthUser ? 'Log out and switch account' : 'Log in with another account'}
+              className="inline-flex h-10 items-center gap-1 rounded-xl border border-[#E7E3F3] bg-[#F8F7FC] px-2.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+            >
+              {verifiedAuthUser ? (
+                <>
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  Log out
+                </>
+              ) : (
+                <>
+                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  Log in
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
@@ -1488,9 +1749,9 @@ export default function App() {
               blockedIds={effectiveBlockedIds}
               dailyPollVoteId={state.dailyPollVoteId}
               dailyPromptReplies={state.dailyPromptReplies}
-              selfUid={authUser?.uid}
-              isLiveMode={Boolean(authUser)}
-              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
+              selfUid={verifiedAuthUser?.uid}
+              isLiveMode={Boolean(verifiedAuthUser)}
+              loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}
@@ -1517,10 +1778,10 @@ export default function App() {
               communities={state.communities}
               joinedCommunityIds={state.joinedCommunityIds}
               blockedIds={effectiveBlockedIds}
-              selfUid={authUser?.uid}
-              isLiveMode={Boolean(authUser)}
-              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
-              peopleError={authUser ? remoteUsersError : null}
+              selfUid={verifiedAuthUser?.uid}
+              isLiveMode={Boolean(verifiedAuthUser)}
+              loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
+              peopleError={verifiedAuthUser ? remoteUsersError : null}
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}
@@ -1603,9 +1864,9 @@ export default function App() {
               activeConversationId={activeConversationId}
               blockedIds={effectiveBlockedIds}
               callsAllowedFrom={state.profile.privacy.callsAllowedFrom}
-              selfUid={authUser?.uid}
-              isLiveMode={Boolean(authUser)}
-              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
+              selfUid={verifiedAuthUser?.uid}
+              isLiveMode={Boolean(verifiedAuthUser)}
+              loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}
@@ -1711,16 +1972,21 @@ export default function App() {
       {profileOpen && (
         <ProfileSafetyDrawer
           profile={state.profile}
-          authUser={authUser}
+          authUser={verifiedAuthUser}
           authReady={authReady}
           authBusy={authBusy}
           people={effectivePeople}
           blockedIds={effectiveBlockedIds}
           blockedRecords={blockedRecords}
-          friendsCount={authUser ? liveFriendUids.length : state.people.filter((p) => p.isFriend).length}
+          friendsCount={
+            verifiedAuthUser
+              ? liveFriendUids.length
+              : state.people.filter((p) => p.isFriend).length
+          }
           reports={state.reports}
           onClose={() => setProfileOpen(false)}
           onGoogleSignIn={handleGoogleSignIn}
+          onOpenAuthPage={() => handleOpenAuthPage('login')}
           onSignOut={handleSignOut}
           onUpdateProfile={handleUpdateProfile}
           onUnblockPerson={handleUnblockPerson}
@@ -1748,8 +2014,8 @@ export default function App() {
           targetName={pendingPermission.title}
           isGroup={pendingPermission.kind === 'group'}
           onCancel={() => {
-            if (pendingPermission.callId && pendingPermission.offerSdp && authUser) {
-              void declineDirectCall(pendingPermission.callId, authUser.uid);
+            if (pendingPermission.callId && pendingPermission.offerSdp && verifiedAuthUser) {
+              void declineDirectCall(pendingPermission.callId, verifiedAuthUser.uid);
             }
             setPendingPermission(null);
           }}

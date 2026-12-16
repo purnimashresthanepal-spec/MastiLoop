@@ -1,4 +1,14 @@
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import {
   doc,
   getDoc,
@@ -14,6 +24,7 @@ import {
   OperationType,
 } from '../firebase';
 import type { AuthAccountInfo, UserProfile } from '../types';
+import { formatFirebaseAuthError } from '../utils/authFormLogic';
 import {
   buildPrivateAccountPayload,
   generateDefaultUsername,
@@ -40,19 +51,91 @@ export async function signInWithGoogle(): Promise<AuthAccountInfo> {
     const credential = await signInWithPopup(auth, googleProvider);
     return toAuthAccountInfo(credential.user);
   } catch (error) {
-    const code = (error as { code?: string })?.code ?? '';
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new Error('Google sign-in was cancelled before finishing.');
+    throw new Error(formatFirebaseAuthError(error, 'Unable to sign in with Google right now.'));
+  }
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<AuthAccountInfo> {
+  try {
+    const credential = await signInWithEmailAndPassword(auth, email, password);
+    try {
+      await reload(credential.user);
+    } catch {
+      // Ignore reload failure right after sign-in and use credential user
     }
-    if (code === 'auth/popup-blocked') {
-      throw new Error('Pop-up was blocked by your browser. Please allow pop-ups and try again.');
+    return toAuthAccountInfo(auth.currentUser ?? credential.user);
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error, 'Unable to log in with email and password.'));
+  }
+}
+
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<{ account: AuthAccountInfo; verificationSent: boolean }> {
+  try {
+    const credential = await createUserWithEmailAndPassword(auth, email, password);
+    const trimmedName = displayName.trim();
+    if (trimmedName) {
+      try {
+        await updateProfile(credential.user, { displayName: trimmedName });
+      } catch {
+        // Ignore profile name update issues right after account creation
+      }
     }
-    if (code === 'auth/unauthorized-domain') {
-      throw new Error('This app domain is not yet authorized in Firebase Authentication.');
+
+    let verificationSent = false;
+    try {
+      await sendEmailVerification(credential.user);
+      verificationSent = true;
+    } catch {
+      verificationSent = false;
     }
-    throw new Error(
-      error instanceof Error ? error.message : 'Unable to sign in with Google right now.',
-    );
+
+    return {
+      account: {
+        ...toAuthAccountInfo(credential.user),
+        displayName: trimmedName || credential.user.displayName,
+      },
+      verificationSent,
+    };
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error, 'Unable to create your account right now.'));
+  }
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error, 'Unable to send password reset email right now.'));
+  }
+}
+
+export async function resendCurrentUserVerification(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Your session ended. Please log in again.');
+  }
+  try {
+    await sendEmailVerification(user);
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error, 'Unable to resend verification email right now.'));
+  }
+}
+
+export async function refreshCurrentAuthUser(): Promise<AuthAccountInfo | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    await reload(user);
+    return toAuthAccountInfo(auth.currentUser ?? user);
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error, 'Unable to check verification status right now.'));
   }
 }
 

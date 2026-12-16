@@ -45,6 +45,7 @@ interface ProfileSafetyDrawerProps {
   reports: SafetyReport[];
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
+  onOpenAuthPage?: () => void;
   onSignOut: () => Promise<void>;
   onUpdateProfile: (next: UserProfile) => Promise<string | boolean | void> | void;
   onUnblockPerson: (personId: string) => void;
@@ -62,6 +63,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   reports,
   onClose,
   onGoogleSignIn,
+  onOpenAuthPage,
   onSignOut,
   onUpdateProfile,
   onUnblockPerson,
@@ -282,12 +284,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         className={`h-4 w-4 shrink-0 ${authUser ? 'text-[#2BAE7B]' : 'text-[#6C4CF1]'}`}
                         aria-hidden="true"
                       />
-                      {authUser ? 'Google account synced' : 'Local preview account'}
+                      {authUser ? 'Account synced' : 'Local preview account'}
                     </p>
                     <p className="mt-0.5 text-xs leading-relaxed text-[#716D7D] break-words">
                       {authUser
                         ? `${authUser.email || authUser.uid} · Online`
-                        : 'Sign in with Google to save your profile across devices.'}
+                        : 'Log in with your email & password or Google to save across devices.'}
                     </p>
                   </div>
                   {authUser ? (
@@ -298,17 +300,29 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60"
                     >
                       <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      Sign out
+                      Log out
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => void onGoogleSignIn()}
-                      disabled={authBusy}
-                      className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
-                    >
-                      {authBusy ? 'Connecting…' : 'Sign in with Google'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenAuthPage && (
+                        <button
+                          type="button"
+                          onClick={onOpenAuthPage}
+                          disabled={authBusy}
+                          className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
+                        >
+                          Log in / Sign up
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void onGoogleSignIn()}
+                        disabled={authBusy}
+                        className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60"
+                      >
+                        {authBusy ? 'Connecting…' : 'Google'}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
