@@ -182,10 +182,13 @@ export interface Conversation {
   personName: string;
   personInitials: string;
   avatarColor: string;
+  personPhotoURL?: string;
   regionLabel: string;
   language: string;
   isRequest: boolean;
+  awaitingRequestAccept?: boolean;
   requestNote?: string;
+  lastMessagePreview?: string;
   unreadCount: number;
   lastActivityMinutes: number;
   messages: ChatMessage[];

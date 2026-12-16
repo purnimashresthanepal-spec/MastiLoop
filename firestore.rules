@@ -479,6 +479,156 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidDirectThread(data, threadId) {
+      return data.keys().hasAll([
+        'id',
+        'uidA',
+        'uidB',
+        'participants',
+        'status',
+        'requestedByUid',
+        'uidAName',
+        'uidAInitials',
+        'uidAColor',
+        'uidARegion',
+        'uidALanguage',
+        'uidBName',
+        'uidBInitials',
+        'uidBColor',
+        'uidBRegion',
+        'uidBLanguage',
+        'lastMessageText',
+        'lastMessageSenderUid',
+        'lastMessageAt',
+        'unreadForA',
+        'unreadForB',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'uidA',
+        'uidB',
+        'participants',
+        'status',
+        'requestedByUid',
+        'uidAName',
+        'uidAInitials',
+        'uidAColor',
+        'uidAPhotoURL',
+        'uidARegion',
+        'uidALanguage',
+        'uidBName',
+        'uidBInitials',
+        'uidBColor',
+        'uidBPhotoURL',
+        'uidBRegion',
+        'uidBLanguage',
+        'lastMessageText',
+        'lastMessageSenderUid',
+        'lastMessageAt',
+        'unreadForA',
+        'unreadForB',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == threadId
+      && data.id.size() >= 3
+      && data.id.size() <= 260
+      && isValidId(data.uidA)
+      && isValidId(data.uidB)
+      && data.uidA < data.uidB
+      && data.id == (data.uidA + '_' + data.uidB)
+      && data.participants is list
+      && data.participants.size() == 2
+      && data.participants[0] == data.uidA
+      && data.participants[1] == data.uidB
+      && data.status in ['active', 'request']
+      && isValidId(data.requestedByUid)
+      && (data.requestedByUid == data.uidA || data.requestedByUid == data.uidB)
+      && data.uidAName is string
+      && data.uidAName.size() >= 1
+      && data.uidAName.size() <= 28
+      && data.uidAInitials is string
+      && data.uidAInitials.size() >= 1
+      && data.uidAInitials.size() <= 4
+      && isValidHexColor(data.uidAColor)
+      && (!('uidAPhotoURL' in data) || (data.uidAPhotoURL is string && data.uidAPhotoURL.size() <= 512))
+      && data.uidARegion is string
+      && data.uidARegion.size() <= 64
+      && data.uidALanguage is string
+      && data.uidALanguage.size() <= 48
+      && data.uidBName is string
+      && data.uidBName.size() >= 1
+      && data.uidBName.size() <= 28
+      && data.uidBInitials is string
+      && data.uidBInitials.size() >= 1
+      && data.uidBInitials.size() <= 4
+      && isValidHexColor(data.uidBColor)
+      && (!('uidBPhotoURL' in data) || (data.uidBPhotoURL is string && data.uidBPhotoURL.size() <= 512))
+      && data.uidBRegion is string
+      && data.uidBRegion.size() <= 64
+      && data.uidBLanguage is string
+      && data.uidBLanguage.size() <= 48
+      && data.lastMessageText is string
+      && data.lastMessageText.size() >= 1
+      && data.lastMessageText.size() <= 1000
+      && isValidId(data.lastMessageSenderUid)
+      && (data.lastMessageSenderUid == data.uidA || data.lastMessageSenderUid == data.uidB)
+      && data.lastMessageAt is timestamp
+      && data.unreadForA is int
+      && data.unreadForA >= 0
+      && data.unreadForA <= 10000
+      && data.unreadForB is int
+      && data.unreadForB >= 0
+      && data.unreadForB <= 10000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDirectMessage(data, threadId, messageId) {
+      return data.keys().hasAll([
+        'id',
+        'threadId',
+        'senderUid',
+        'targetUid',
+        'text',
+        'isVoiceNote',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'threadId',
+        'senderUid',
+        'targetUid',
+        'text',
+        'isVoiceNote',
+        'voiceDuration',
+        'originalLanguage',
+        'reaction',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == messageId
+      && isValidId(data.id)
+      && data.threadId is string
+      && data.threadId == threadId
+      && isValidId(data.threadId)
+      && isValidId(data.senderUid)
+      && isValidId(data.targetUid)
+      && data.senderUid != data.targetUid
+      && data.threadId == orderedFriendshipId(data.senderUid, data.targetUid)
+      && data.text is string
+      && data.text.size() >= 1
+      && data.text.size() <= 1000
+      && data.isVoiceNote is bool
+      && (!('voiceDuration' in data) || (data.voiceDuration is string && data.voiceDuration.size() <= 16))
+      && (!('originalLanguage' in data) || (data.originalLanguage is string && data.originalLanguage.size() <= 48))
+      && (!('reaction' in data) || (data.reaction is string && data.reaction.size() <= 16))
+      && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedUser() && (
         request.auth.uid == userId
@@ -945,6 +1095,155 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(roomId)
           && isValidId(signalId)
+          && isVerifiedUser()
+          && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
+      }
+    }
+
+    match /directThreads/{threadId} {
+      allow get: if isValidId(threadId) && isVerifiedUser() && (
+        (resource == null && (
+          threadId.matches('^' + request.auth.uid + '_.*')
+          || threadId.matches('.*_' + request.auth.uid + '$')
+        ))
+        || (resource != null && (request.auth.uid in existing().participants))
+      );
+      allow list: if isVerifiedUser() && (request.auth.uid in existing().participants);
+      allow create: if isValidId(threadId)
+        && isVerifiedUser()
+        && isValidDirectThread(incoming(), threadId)
+        && (request.auth.uid in incoming().participants)
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().lastMessageSenderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastMessageAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().uidA))
+        && exists(/databases/$(database)/documents/users/$(incoming().uidB))
+        && !exists(/databases/$(database)/documents/users/$(incoming().uidA)/blocks/$(incoming().uidB))
+        && !exists(/databases/$(database)/documents/users/$(incoming().uidB)/blocks/$(incoming().uidA))
+        && (
+          (
+            exists(/databases/$(database)/documents/friendships/$(threadId))
+            && incoming().status == 'active'
+          )
+          || (
+            !exists(/databases/$(database)/documents/friendships/$(threadId))
+            && incoming().status == 'request'
+            && (
+              (
+                request.auth.uid == incoming().uidA
+                && get(/databases/$(database)/documents/users/$(incoming().uidB)).data.messageRequests == 'requests'
+              )
+              || (
+                request.auth.uid == incoming().uidB
+                && get(/databases/$(database)/documents/users/$(incoming().uidA)).data.messageRequests == 'requests'
+              )
+            )
+          )
+        );
+      allow update: if isValidId(threadId)
+        && isVerifiedUser()
+        && isValidDirectThread(incoming(), threadId)
+        && (request.auth.uid in existing().participants)
+        && incoming().id == existing().id
+        && incoming().uidA == existing().uidA
+        && incoming().uidB == existing().uidB
+        && incoming().participants == existing().participants
+        && incoming().requestedByUid == existing().requestedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/users/$(existing().uidA)/blocks/$(existing().uidB))
+        && !exists(/databases/$(database)/documents/users/$(existing().uidB)/blocks/$(existing().uidA))
+        && (
+          (
+            incoming().lastMessageSenderUid == request.auth.uid
+            && incoming().lastMessageAt == request.time
+            && (
+              incoming().status == existing().status
+              || (
+                existing().status == 'request'
+                && incoming().status == 'active'
+                && (
+                  request.auth.uid != existing().requestedByUid
+                  || exists(/databases/$(database)/documents/friendships/$(threadId))
+                )
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'lastMessageText',
+              'lastMessageSenderUid',
+              'lastMessageAt',
+              'unreadForA',
+              'unreadForB',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'request'
+            && request.auth.uid != existing().requestedByUid
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'unreadForA',
+              'unreadForB',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().uidA
+            && incoming().unreadForA == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'unreadForA',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().uidB
+            && incoming().unreadForB == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'unreadForB',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(threadId) && isVerifiedUser() && (request.auth.uid in existing().participants);
+
+      match /messages/{messageId} {
+        allow get: if isValidId(threadId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && resource != null
+          && (request.auth.uid in get(/databases/$(database)/documents/directThreads/$(threadId)).data.participants);
+        allow list: if isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/directThreads/$(threadId)).data.participants);
+        allow create: if isValidId(threadId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && isValidDirectMessage(incoming(), threadId, messageId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (request.auth.uid in getAfter(/databases/$(database)/documents/directThreads/$(threadId)).data.participants)
+          && (incoming().targetUid in getAfter(/databases/$(database)/documents/directThreads/$(threadId)).data.participants)
+          && !exists(/databases/$(database)/documents/users/$(incoming().targetUid)/blocks/$(request.auth.uid))
+          && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(incoming().targetUid));
+        allow update: if isValidId(threadId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && isValidDirectMessage(incoming(), threadId, messageId)
+          && request.auth.uid == existing().targetUid
+          && (request.auth.uid in get(/databases/$(database)/documents/directThreads/$(threadId)).data.participants)
+          && incoming().id == existing().id
+          && incoming().threadId == existing().threadId
+          && incoming().senderUid == existing().senderUid
+          && incoming().targetUid == existing().targetUid
+          && incoming().text == existing().text
+          && incoming().isVoiceNote == existing().isVoiceNote
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reaction']);
+        allow delete: if isValidId(threadId)
+          && isValidId(messageId)
           && isVerifiedUser()
           && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
       }

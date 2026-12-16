@@ -62,9 +62,25 @@ import {
   type RemotePublicUserDoc,
 } from './services/discoveryService';
 import { declineDirectCall } from './services/callSignalingService';
+import {
+  acceptDirectThreadRequestInFirestore,
+  ignoreDirectThreadRequestInFirestore,
+  markDirectThreadReadInFirestore,
+  reactToDirectMessageInFirestore,
+  sendDirectMessageToFirestore,
+  subscribeToDirectThreads,
+  subscribeToThreadMessages,
+} from './services/chatService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
+import {
+  buildDraftConversationForPerson,
+  getDirectThreadId,
+  mergeFirestoreThreadsIntoConversations,
+  type FirestoreDirectMessageDoc,
+  type FirestoreDirectThreadDoc,
+} from './utils/chatLogic';
 import {
   mergeRemoteAndRequestPeople,
   splitFriendRequestsForUser,
@@ -182,6 +198,11 @@ export default function App() {
   const [friendships, setFriendships] = useState<FriendshipRecord[]>([]);
   const [friendshipsLoaded, setFriendshipsLoaded] = useState(false);
   const [blockedRecords, setBlockedRecords] = useState<BlockedUserRecord[]>([]);
+  const [liveThreads, setLiveThreads] = useState<FirestoreDirectThreadDoc[]>([]);
+  const [liveMessagesByThread, setLiveMessagesByThread] = useState<
+    Record<string, FirestoreDirectMessageDoc[]>
+  >({});
+  const [liveDraftConversations, setLiveDraftConversations] = useState<Conversation[]>([]);
   const hasRemoteProfileDocRef = useRef(false);
   const syncedUsernameRef = useRef<string | undefined>(undefined);
   const stateRef = useRef(state);
@@ -327,6 +348,9 @@ export default function App() {
         setFriendships([]);
         setFriendshipsLoaded(false);
         setBlockedRecords([]);
+        setLiveThreads([]);
+        setLiveMessagesByThread({});
+        setLiveDraftConversations([]);
         setAuthReady(true);
         return;
       }
@@ -343,6 +367,9 @@ export default function App() {
         setFriendships([]);
         setFriendshipsLoaded(false);
         setBlockedRecords([]);
+        setLiveThreads([]);
+        setLiveMessagesByThread({});
+        setLiveDraftConversations([]);
         setAuthScreenOpen(true);
         setAuthReady(true);
         return;
@@ -407,14 +434,48 @@ export default function App() {
     const unsubBlocks = subscribeToBlocks(verifiedAuthUser.uid, (blocks) => {
       setBlockedRecords(blocks);
     });
+    const unsubThreads = subscribeToDirectThreads(verifiedAuthUser.uid, (threads) => {
+      setLiveThreads(threads);
+    });
 
     return () => {
       unsubUsers();
       unsubRequests();
       unsubFriendships();
       unsubBlocks();
+      unsubThreads();
     };
   }, [authReady, verifiedAuthUser]);
+
+  const activeLiveThread = verifiedAuthUser
+    ? liveThreads.find((t) => t.id === activeConversationId) ?? null
+    : null;
+  const activeLiveThreadId = activeLiveThread?.id ?? null;
+
+  useEffect(() => {
+    if (!authReady || !verifiedAuthUser || !activeLiveThreadId) return;
+    return subscribeToThreadMessages(activeLiveThreadId, (messages) => {
+      setLiveMessagesByThread((prev) => ({
+        ...prev,
+        [activeLiveThreadId]: messages,
+      }));
+    });
+  }, [authReady, verifiedAuthUser, activeLiveThreadId]);
+
+  useEffect(() => {
+    if (!authReady || !verifiedAuthUser || activeTab !== 'inbox' || !activeLiveThread) return;
+    const unread =
+      verifiedAuthUser.uid === activeLiveThread.uidA
+        ? activeLiveThread.unreadForA
+        : activeLiveThread.unreadForB;
+    if (unread > 0) {
+      void markDirectThreadReadInFirestore(
+        activeLiveThread.id,
+        verifiedAuthUser.uid,
+        activeLiveThread.uidA,
+      ).catch(() => {});
+    }
+  }, [authReady, verifiedAuthUser, activeTab, activeLiveThread]);
 
   useEffect(() => {
     if (!authReady || !verifiedAuthUser || !friendshipsLoaded) return;
@@ -632,6 +693,9 @@ export default function App() {
       setFriendships([]);
       setFriendshipsLoaded(false);
       setBlockedRecords([]);
+      setLiveThreads([]);
+      setLiveMessagesByThread({});
+      setLiveDraftConversations([]);
       try {
         window.localStorage.removeItem(STORAGE_KEY);
       } catch {
@@ -754,7 +818,18 @@ export default function App() {
       )
     : state.people;
 
-  const unreadTotal = state.conversations
+  const effectiveConversations: Conversation[] = verifiedAuthUser
+    ? mergeFirestoreThreadsIntoConversations({
+        threads: liveThreads,
+        messagesByThreadId: liveMessagesByThread,
+        draftConversations: liveDraftConversations,
+        people: effectivePeople,
+        selfUid: verifiedAuthUser.uid,
+        blockedIds: effectiveBlockedIds,
+      })
+    : state.conversations;
+
+  const unreadTotal = effectiveConversations
     .filter((c) => !effectiveBlockedIds.includes(c.personId))
     .reduce((sum, c) => sum + c.unreadCount, 0);
 
@@ -991,6 +1066,21 @@ export default function App() {
   };
 
   const handleMessagePerson = (person: Person) => {
+    if (verifiedAuthUser) {
+      const targetUid = person.uid || person.id;
+      const threadId = getDirectThreadId(verifiedAuthUser.uid, targetUid);
+      const existing = effectiveConversations.find((c) => c.id === threadId);
+      if (!existing) {
+        const draft = buildDraftConversationForPerson(person, verifiedAuthUser.uid);
+        setLiveDraftConversations((prev) =>
+          prev.some((c) => c.id === draft.id) ? prev : [draft, ...prev],
+        );
+      }
+      setActiveConversationId(threadId);
+      setActiveTab('inbox');
+      return;
+    }
+
     const existing = state.conversations.find((c) => c.personId === person.id);
     if (existing) {
       setActiveConversationId(existing.id);
@@ -1244,18 +1334,75 @@ export default function App() {
 
   const handleSelectConversation = (id: string | null) => {
     setActiveConversationId(id);
-    if (id) {
-      setState((prev) => ({
-        ...prev,
-        conversations: prev.conversations.map((c) =>
-          c.id === id ? { ...c, unreadCount: 0 } : c,
-        ),
-      }));
+    if (!id) return;
+    if (verifiedAuthUser) {
+      const matched = liveThreads.find((t) => t.id === id);
+      if (matched) {
+        const unread =
+          verifiedAuthUser.uid === matched.uidA ? matched.unreadForA : matched.unreadForB;
+        if (unread > 0) {
+          void markDirectThreadReadInFirestore(
+            matched.id,
+            verifiedAuthUser.uid,
+            matched.uidA,
+          ).catch(() => {});
+        }
+      }
+      return;
     }
+
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === id ? { ...c, unreadCount: 0 } : c,
+      ),
+    }));
   };
 
   const handleSendChatMessage = (conversationId: string, text: string, isVoiceNote = false) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    if (verifiedAuthUser) {
+      const conv = effectiveConversations.find((c) => c.id === conversationId);
+      if (!conv) return;
+      const matchedPerson = effectivePeople.find((p) => (p.uid || p.id) === conv.personId);
+      const areFriends =
+        Boolean(matchedPerson?.isFriend) || liveFriendUids.includes(conv.personId);
+      const nextStreak = streakPreview.streak;
+
+      void sendDirectMessageToFirestore({
+        selfUid: verifiedAuthUser.uid,
+        selfProfile: state.profile,
+        peer: {
+          uid: conv.personId,
+          name: matchedPerson?.name || conv.personName,
+          initials: matchedPerson?.initials || conv.personInitials,
+          avatarColor: matchedPerson?.avatarColor || conv.avatarColor,
+          photoURL: matchedPerson?.photoURL || conv.personPhotoURL,
+          regionLabel: matchedPerson?.regionLabel || conv.regionLabel,
+          language: matchedPerson?.language || conv.language,
+        },
+        text,
+        isVoiceNote,
+        areFriends,
+      })
+        .then((threadId) => {
+          setLiveDraftConversations((prev) => prev.filter((d) => d.id !== threadId));
+          setState((prev) => ({
+            ...prev,
+            profile: { ...prev.profile, streak: nextStreak },
+          }));
+          syncProgressIfSignedIn({ ...stateRef.current.profile, streak: nextStreak });
+          if (streakPreview.incremented) {
+            showToast(`Sent! ${nextStreak.current}-day streak active today.`);
+          }
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not send message.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -1285,14 +1432,19 @@ export default function App() {
         ),
       };
     });
-    showToast(
-      streakPreview.incremented
-        ? `Sent! ${streakPreview.streak.current}-day streak active today.`
-        : 'Sent!',
-    );
+    if (streakPreview.incremented) {
+      showToast(`Sent! ${streakPreview.streak.current}-day streak active today.`);
+    }
   };
 
   const handleReactMessage = (conversationId: string, messageId: string, emoji: string) => {
+    if (verifiedAuthUser) {
+      void reactToDirectMessageInFirestore(conversationId, messageId, emoji).catch((error) => {
+        const msg = formatFirebaseErrorMessage(error, 'Could not react to message.');
+        showToast(msg, 'warning');
+      });
+      return;
+    }
     setState((prev) => ({
       ...prev,
       conversations: prev.conversations.map((c) =>
@@ -1309,6 +1461,17 @@ export default function App() {
   };
 
   const handleAcceptRequest = (conversationId: string) => {
+    if (verifiedAuthUser) {
+      void acceptDirectThreadRequestInFirestore(conversationId)
+        .then(() => {
+          showToast('Request accepted. Say hello whenever you’re ready.');
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not accept message request.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
     setState((prev) => ({
       ...prev,
       conversations: prev.conversations.map((c) =>
@@ -1319,6 +1482,18 @@ export default function App() {
   };
 
   const handleIgnoreRequest = (conversationId: string) => {
+    if (verifiedAuthUser) {
+      void ignoreDirectThreadRequestInFirestore(conversationId)
+        .then(() => {
+          setActiveConversationId(null);
+          showToast('Message request ignored.', 'info');
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not ignore message request.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
     setState((prev) => ({
       ...prev,
       conversations: prev.conversations.filter((c) => c.id !== conversationId),
@@ -1382,6 +1557,9 @@ export default function App() {
     setFriendRequests([]);
     setFriendships([]);
     setBlockedRecords([]);
+    setLiveThreads([]);
+    setLiveMessagesByThread({});
+    setLiveDraftConversations([]);
     window.localStorage.removeItem(STORAGE_KEY);
     setState(INITIAL_APP_STATE);
     setProfileOpen(false);
@@ -1417,7 +1595,7 @@ export default function App() {
       return;
     }
 
-    const existingConv = state.conversations.find((c) => c.personId === targetUid);
+    const existingConv = effectiveConversations.find((c) => c.personId === targetUid);
 
     setPendingPermission({
       channelId:
@@ -1543,7 +1721,7 @@ export default function App() {
 
   const activeDirectConversation =
     callSession.activeCall?.kind === 'direct'
-      ? state.conversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
+      ? effectiveConversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
       : null;
 
   if (authScreenOpen || (authUser && !authUser.emailVerified)) {
@@ -1738,7 +1916,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:px-10 lg:py-8 lg:pb-10">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-4 pb-20 sm:px-6 sm:py-6 sm:pb-24 lg:px-10 lg:py-8 lg:pb-10">
           {activeTab === 'home' && (
             <HomeView
               profile={state.profile}
@@ -1858,7 +2036,7 @@ export default function App() {
 
           {activeTab === 'inbox' && (
             <InboxView
-              conversations={state.conversations}
+              conversations={effectiveConversations}
               people={effectivePeople}
               profile={state.profile}
               activeConversationId={activeConversationId}

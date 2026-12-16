@@ -106,6 +106,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [icebreakerOffset, setIcebreakerOffset] = useState(0);
   const [showIcebreakersDrawer, setShowIcebreakersDrawer] = useState(false);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
   const blockedSet = new Set(blockedIds);
   const visibleAll = conversations.filter((c) => !blockedSet.has(c.personId));
@@ -180,6 +181,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
     setDraft('');
   }, [activeConversationId]);
 
+  const messageCount = activeConversation?.messages.length ?? 0;
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeConversationId, messageCount]);
+
   const handleSend = (event: React.FormEvent) => {
     event.preventDefault();
     if (!activeConversation || !draft.trim()) return;
@@ -207,8 +215,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-5">
+      <header
+        className={`flex-wrap items-center justify-between gap-4 ${
+          activeConversation ? 'hidden lg:flex' : 'flex'
+        }`}
+      >
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
             Inbox
@@ -275,7 +287,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
       {incomingRequests.length > 0 && (
         <section
           aria-label="Friend requests"
-          className="rounded-[20px] border border-[#DDD7EE] bg-[#F3F0FF]/70 p-4 space-y-3"
+          className={`rounded-[20px] border border-[#DDD7EE] bg-[#F3F0FF]/70 p-4 space-y-3 ${
+            activeConversation ? 'hidden lg:block' : 'block'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-[#201C2B]">
@@ -368,6 +382,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     <Avatar
                       initials={conv.personInitials}
                       color={conv.avatarColor}
+                      photoUrl={conv.personPhotoURL}
                       alt={conv.personName}
                     />
                     <div className="min-w-0 flex-1">
@@ -382,7 +397,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       <p className="mt-0.5 truncate text-sm text-[#716D7D]">
                         {conv.isRequest && conv.requestNote
                           ? conv.requestNote
-                          : lastMessage?.text || 'Start a conversation'}
+                          : conv.lastMessagePreview || lastMessage?.text || 'Start a conversation'}
                       </p>
                     </div>
                     {conv.unreadCount > 0 && (
@@ -399,8 +414,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
         {/* Thread pane */}
         <section
-          className={`lg:col-span-7 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden flex flex-col min-h-[460px] ${
-            activeConversation ? 'flex' : 'hidden lg:flex'
+          className={`lg:col-span-7 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden flex flex-col min-w-0 ${
+            activeConversation
+              ? 'h-[calc(100dvh-9.5rem)] min-h-[380px] max-h-[660px] lg:h-[620px] flex'
+              : 'min-h-[460px] lg:h-[620px] hidden lg:flex'
           }`}
         >
           {!activeConversation ? (
@@ -414,19 +431,20 @@ export const InboxView: React.FC<InboxViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFEBF9] p-4">
-                <div className="flex items-center gap-3 min-w-0">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFEBF9] p-3 sm:gap-3 sm:p-4">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => onSelectConversation(null)}
                     aria-label="Back to conversations"
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] lg:hidden"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] lg:hidden"
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
                   <Avatar
                     initials={activeConversation.personInitials}
                     color={activeConversation.avatarColor}
+                    photoUrl={activeConversation.personPhotoURL}
                     size="sm"
                     alt={activeConversation.personName}
                   />
@@ -528,7 +546,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </div>
               )}
 
-              <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              {activeConversation.awaitingRequestAccept && !activeConversation.isRequest && (
+                <div className="shrink-0 border-b border-[#EFEBF9] bg-[#F8F7FC] px-4 py-2.5 text-xs text-[#524E5E]">
+                  Message request sent to <span className="font-semibold text-[#201C2B]">{activeConversation.personName}</span>. They’ll see your message in their Requests tab.
+                </div>
+              )}
+
+              <div ref={messagesContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
                 {isNewConversation && (
                   <section
                     aria-label="Icebreaker prompt suggestions"
@@ -698,7 +722,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
               {!activeConversation.isRequest && (
                 <form
                   onSubmit={handleSend}
-                  className="flex items-center gap-2 border-t border-[#EFEBF9] p-3.5"
+                  className="flex w-full min-w-0 shrink-0 items-center gap-1.5 border-t border-[#EFEBF9] bg-white p-2.5 sm:gap-2 sm:p-3.5"
                 >
                   {!isNewConversation && (
                     <button
@@ -707,7 +731,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       aria-pressed={showIcebreakersDrawer}
                       aria-label="Toggle icebreaker prompts"
                       title="Icebreaker prompts"
-                      className={`inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] border transition-colors ${
+                      className={`inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border transition-colors ${
                         showIcebreakersDrawer
                           ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
                           : 'border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]'
@@ -720,7 +744,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     type="button"
                     onClick={() => onSendMessage(activeConversation.id, 'Sent a quick voice note', true)}
                     aria-label="Send voice note"
-                    className="inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                    className="inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
                   >
                     <Mic className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -735,17 +759,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={
                       isNewConversation
-                        ? `Write a hello or pick an icebreaker for ${activeConversation.personName}…`
-                        : 'Write a friendly message…'
+                        ? `Say hi to ${activeConversation.personName}…`
+                        : 'Write a message…'
                     }
-                    className="min-h-[46px] flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                    className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
                   />
                   <button
                     type="submit"
                     aria-label="Send message"
-                    className="inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-[#6C4CF1] text-white hover:bg-[#5738DB]"
+                    className="inline-flex h-[44px] sm:h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB]"
                   >
-                    <Send className="h-4 w-4" aria-hidden="true" />
+                    <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Send</span>
                   </button>
                 </form>
               )}

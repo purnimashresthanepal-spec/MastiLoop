@@ -796,6 +796,245 @@
         }
       },
       "required": ["id", "roomId", "senderUid", "targetUid", "kind", "createdAt"]
+    },
+    "DirectThread": {
+      "title": "DirectThread",
+      "description": "Cross-server 1-to-1 conversation metadata stored at /directThreads/{threadId} with sorted UIDs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sorted deterministic thread ID {uidA}_{uidB}."
+        },
+        "uidA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Lexicographically smaller participant UID."
+        },
+        "uidB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Lexicographically larger participant UID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Two-element list [uidA, uidB] for array-contains queries."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "request"],
+          "description": "Conversation status: active or pending message request."
+        },
+        "requestedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who initiated the thread."
+        },
+        "uidAName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Display name of uidA."
+        },
+        "uidAInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Avatar initials of uidA."
+        },
+        "uidAColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Avatar color of uidA."
+        },
+        "uidAPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional photo URL of uidA."
+        },
+        "uidARegion": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Country or region of uidA."
+        },
+        "uidALanguage": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Primary language of uidA."
+        },
+        "uidBName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Display name of uidB."
+        },
+        "uidBInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Avatar initials of uidB."
+        },
+        "uidBColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Avatar color of uidB."
+        },
+        "uidBPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional photo URL of uidB."
+        },
+        "uidBRegion": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Country or region of uidB."
+        },
+        "uidBLanguage": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Primary language of uidB."
+        },
+        "lastMessageText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Preview text of latest message."
+        },
+        "lastMessageSenderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of latest message sender."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest message."
+        },
+        "unreadForA": {
+          "type": "integer",
+          "description": "Unread message count for uidA."
+        },
+        "unreadForB": {
+          "type": "integer",
+          "description": "Unread message count for uidB."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of thread creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "id",
+        "uidA",
+        "uidB",
+        "participants",
+        "status",
+        "requestedByUid",
+        "uidAName",
+        "uidAInitials",
+        "uidAColor",
+        "uidARegion",
+        "uidALanguage",
+        "uidBName",
+        "uidBInitials",
+        "uidBColor",
+        "uidBRegion",
+        "uidBLanguage",
+        "lastMessageText",
+        "lastMessageSenderUid",
+        "lastMessageAt",
+        "unreadForA",
+        "unreadForB",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Direct message record stored at /directThreads/{threadId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message document ID."
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent directThread ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender Firebase UID."
+        },
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Recipient Firebase UID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Message body."
+        },
+        "isVoiceNote": {
+          "type": "boolean",
+          "description": "Whether message represents a voice note."
+        },
+        "voiceDuration": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional voice note duration label."
+        },
+        "originalLanguage": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Optional source language tag for LoopTranslate."
+        },
+        "reaction": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional reaction emoji from recipient."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of message creation."
+        }
+      },
+      "required": ["id", "threadId", "senderUid", "targetUid", "text", "isVoiceNote", "createdAt"]
     }
   },
   "firestore": {
@@ -842,6 +1081,14 @@
     "/roomCalls/{roomId}/signals/{signalId}": {
       "schema": "RoomCallSignal",
       "description": "Directed WebRTC SDP/ICE signaling records inside a group room call."
+    },
+    "/directThreads/{threadId}": {
+      "schema": "DirectThread",
+      "description": "Cross-server 1-to-1 direct conversation metadata and unread counters."
+    },
+    "/directThreads/{threadId}/messages/{messageId}": {
+      "schema": "DirectMessage",
+      "description": "Messages belonging to a direct conversation thread."
     }
   }
 }

@@ -131,11 +131,81 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
   assert.match(rulesText, /match \/roomCalls\/\{roomId\}/);
   assert.match(rulesText, /match \/participants\/\{participantUid\}/);
   assert.match(rulesText, /match \/signals\/\{signalId\}/);
+  assert.match(rulesText, /match \/directThreads\/\{threadId\}/);
+  assert.match(rulesText, /match \/messages\/\{messageId\}/);
   assert.match(rulesText, /resource == null/);
   assert.match(rulesText, /resource != null/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
   assert.ok(!rulesText.includes('allow list: if isSignedIn();'));
 });
+
+function evaluateDirtyDozenDirectMessage(params: {
+  auth: MockAuth | null;
+  threadId: string;
+  messageId: string;
+  payload: Record<string, unknown>;
+  participants: string[];
+  isBlocked?: boolean;
+  isUpdate?: boolean;
+  existing?: Record<string, unknown>;
+}): 'ALLOW' | 'PERMISSION_DENIED' {
+  const {
+    auth,
+    threadId,
+    messageId,
+    payload,
+    participants,
+    isBlocked = false,
+    isUpdate = false,
+    existing,
+  } = params;
+
+  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(threadId) || threadId.length < 3 || threadId.length > 260) {
+    return 'PERMISSION_DENIED';
+  }
+  if (!VALID_ID_RE.test(messageId) || messageId.length > 128) return 'PERMISSION_DENIED';
+  if (!participants.includes(auth.uid)) return 'PERMISSION_DENIED';
+  if (isBlocked) return 'PERMISSION_DENIED';
+
+  const required = blueprint.entities.DirectMessage.required ?? [];
+  for (const key of required) {
+    if (!(key in payload)) return 'PERMISSION_DENIED';
+  }
+  const allowedKeys = new Set([
+    'id',
+    'threadId',
+    'senderUid',
+    'targetUid',
+    'text',
+    'isVoiceNote',
+    'voiceDuration',
+    'originalLanguage',
+    'reaction',
+    'createdAt',
+  ]);
+  for (const key of Object.keys(payload)) {
+    if (!allowedKeys.has(key)) return 'PERMISSION_DENIED';
+  }
+  if (payload.id !== messageId || payload.threadId !== threadId) return 'PERMISSION_DENIED';
+  if (payload.senderUid === payload.targetUid) return 'PERMISSION_DENIED';
+  if (typeof payload.text !== 'string' || payload.text.length < 1 || payload.text.length > 1000) {
+    return 'PERMISSION_DENIED';
+  }
+
+  if (!isUpdate) {
+    if (payload.senderUid !== auth.uid) return 'PERMISSION_DENIED';
+    if (payload.createdAt !== 'SERVER_TIME') return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  if (!existing) return 'PERMISSION_DENIED';
+  if (auth.uid !== existing.targetUid) return 'PERMISSION_DENIED';
+  if (payload.text !== existing.text || payload.senderUid !== existing.senderUid) {
+    return 'PERMISSION_DENIED';
+  }
+  return 'ALLOW';
+}
 
 function evaluateDirtyDozenDirectCall(params: {
   auth: MockAuth | null;
@@ -369,6 +439,78 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
       payload: baseCall,
       calleePrivacy: 'friends',
       areFriends: true,
+    }),
+    'ALLOW',
+  );
+
+  const baseMessage: Record<string, unknown> = {
+    id: 'msg_1',
+    threadId: 'user-1_user-2',
+    senderUid: 'user-1',
+    targetUid: 'user-2',
+    text: 'Namaste! Want to play a round?',
+    isVoiceNote: false,
+    createdAt: 'SERVER_TIME',
+  };
+
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-3', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: baseMessage,
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-2', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: baseMessage,
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: { ...baseMessage, text: 'A'.repeat(1001) },
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: { ...baseMessage, isModerator: true },
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: baseMessage,
+      participants: ['user-1', 'user-2'],
+      isBlocked: true,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      payload: baseMessage,
+      participants: ['user-1', 'user-2'],
     }),
     'ALLOW',
   );
