@@ -530,6 +530,13 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          onClick={() => onRejectFriendRequest?.(incomingReq.id)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43] whitespace-nowrap"
+                        >
+                          Decline
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onMessagePerson(person)}
                           className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
                         >
@@ -566,11 +573,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSendFriendRequest(person.id)}
-                          aria-label={`Connect with ${person.name}`}
+                          aria-label={`Add friend ${person.name}`}
                           className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
                         >
                           <UserPlus className="h-4 w-4" aria-hidden="true" />
-                          Connect
+                          Add friend
                         </button>
                         <button
                           type="button"
@@ -796,17 +803,30 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 )}
 
                 {selectedStatus === 'incoming_pending' && incomingMatch && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onAcceptFriendRequest?.(incomingMatch);
-                      setSelectedPersonId(null);
-                    }}
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[#2BAE7B] bg-[#F1FBF6] px-4 py-2.5 text-sm font-semibold text-[#175B40]"
-                  >
-                    <Check className="h-4 w-4" aria-hidden="true" />
-                    Accept friend request
-                  </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAcceptFriendRequest?.(incomingMatch);
+                        setSelectedPersonId(null);
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-[14px] bg-[#2BAE7B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#239367]"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRejectFriendRequest?.(incomingMatch.id);
+                        setSelectedPersonId(null);
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2.5 text-sm font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                      Decline
+                    </button>
+                  </div>
                 )}
 
                 {selectedStatus === 'outgoing_pending' && (
@@ -832,7 +852,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2.5 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                   >
                     <UserPlus className="h-4 w-4" aria-hidden="true" />
-                    Add to circle
+                    Add friend
                   </button>
                 )}
               </div>

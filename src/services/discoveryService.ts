@@ -36,7 +36,7 @@ export async function fetchDiscoverableUsers(): Promise<RemotePublicUserDoc[]> {
     const q = query(
       collection(db, 'users'),
       where('discoverableBy', '==', 'everyone'),
-      limit(40),
+      limit(100),
     );
     const snap = await getDocs(q);
     return snap.docs.map((docSnap) => ({
@@ -55,7 +55,7 @@ export function subscribeToDiscoverableUsers(
   const q = query(
     collection(db, 'users'),
     where('discoverableBy', '==', 'everyone'),
-    limit(40),
+    limit(100),
   );
   return onSnapshot(
     q,
@@ -94,7 +94,9 @@ export async function fetchMissingFriendProfiles(
   friendUids: string[],
   alreadyLoadedUids: Set<string>,
 ): Promise<RemotePublicUserDoc[]> {
-  const missing = friendUids.filter((uid) => !alreadyLoadedUids.has(uid)).slice(0, 20);
+  const missing = Array.from(new Set(friendUids))
+    .filter((uid) => !alreadyLoadedUids.has(uid))
+    .slice(0, 50);
   if (missing.length === 0) return [];
 
   const results: RemotePublicUserDoc[] = [];
@@ -107,8 +109,8 @@ export async function fetchMissingFriendProfiles(
           uid: snap.id,
         });
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+    } catch {
+      // Non-friends with restricted discovery are skipped safely; embedded request data handles display.
     }
   }
   return results;
@@ -132,12 +134,12 @@ export function subscribeToFriendRequests(
   const incomingQuery = query(
     collection(db, 'friendRequests'),
     where('toUid', '==', uid),
-    limit(50),
+    limit(100),
   );
   const outgoingQuery = query(
     collection(db, 'friendRequests'),
     where('fromUid', '==', uid),
-    limit(50),
+    limit(100),
   );
 
   const logSnapshotError = (error: unknown, path: string) => {
@@ -185,7 +187,7 @@ export function subscribeToFriendships(
   const q = query(
     collection(db, 'friendships'),
     where('users', 'array-contains', uid),
-    limit(50),
+    limit(100),
   );
 
   return onSnapshot(
@@ -212,7 +214,7 @@ export function subscribeToBlocks(
   uid: string,
   onUpdate: (blocks: BlockedUserRecord[]) => void,
 ): () => void {
-  const q = query(collection(db, 'users', uid, 'blocks'), limit(50));
+  const q = query(collection(db, 'users', uid, 'blocks'), limit(100));
 
   return onSnapshot(
     q,

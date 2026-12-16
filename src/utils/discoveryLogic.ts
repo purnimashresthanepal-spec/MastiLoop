@@ -147,3 +147,94 @@ export function splitFriendRequestsForUser(
 
   return { incomingPending, outgoingPending };
 }
+
+export function searchPeopleDirectory(people: Person[], query: string): Person[] {
+  const normalizedQuery = query.trim().toLowerCase().replace(/^@/, '');
+  if (!normalizedQuery) return people;
+
+  return people.filter((person) => {
+    const haystack = [
+      person.name,
+      person.username ?? '',
+      person.country ?? '',
+      person.regionLabel,
+      person.language,
+      person.intro,
+      ...person.interests,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+export function sortPeopleForDirectory(
+  people: Person[],
+  incomingPendingFromUids: Set<string>,
+  outgoingPendingToUids: Set<string>,
+  friendUids: Set<string>,
+): Person[] {
+  const rank = (person: Person): number => {
+    const status = getRelationshipStatus(
+      person,
+      incomingPendingFromUids,
+      outgoingPendingToUids,
+      friendUids,
+    );
+    if (status === 'incoming_pending') return 0;
+    if (status === 'friend') return 1;
+    if (status === 'outgoing_pending') return 2;
+    return 3;
+  };
+
+  return [...people].sort((a, b) => {
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const onlineDiff = Number(Boolean(b.isOnline)) - Number(Boolean(a.isOnline));
+    if (onlineDiff !== 0) return onlineDiff;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function mergeRemoteAndRequestPeople(
+  remoteUsers: (Partial<FirestoreUserProfileDoc> & { uid: string })[],
+  incomingPending: FriendRequestItem[],
+  friendUids: Set<string>,
+  outgoingRequestUids: Set<string>,
+  selfUid?: string,
+): Person[] {
+  const byUid = new Map<string, Person>();
+
+  for (const user of remoteUsers) {
+    if (selfUid && user.uid === selfUid) continue;
+    byUid.set(user.uid, mapRemoteUserToPerson(user, friendUids, outgoingRequestUids));
+  }
+
+  for (const req of incomingPending) {
+    if (selfUid && req.fromUid === selfUid) continue;
+    if (byUid.has(req.fromUid)) continue;
+    const region = req.fromRegion || 'Worldwide';
+    byUid.set(req.fromUid, {
+      id: req.fromUid,
+      uid: req.fromUid,
+      username: req.fromUsername,
+      name: req.fromName || 'MastiLoop Member',
+      initials: req.fromInitials || (req.fromName || 'ML').slice(0, 2).toUpperCase(),
+      avatarColor: req.fromAvatarColor || '#6C4CF1',
+      photoURL: req.fromPhotoURL,
+      country: region,
+      regionLabel: region,
+      regionGroup: inferRegionGroup(region),
+      language: req.fromLanguage || 'English',
+      interests: [],
+      intro: 'Sent you a friend request on MastiLoop.',
+      isOnline: false,
+      isFriend: friendUids.has(req.fromUid),
+      friendRequestSent: outgoingRequestUids.has(req.fromUid),
+      favoriteGame: 'world-quiz',
+    });
+  }
+
+  return Array.from(byUid.values());
+}
+

@@ -7,6 +7,9 @@ import {
   getOrderedFriendshipId,
   getRelationshipStatus,
   mapRemoteUserToPerson,
+  mergeRemoteAndRequestPeople,
+  searchPeopleDirectory,
+  sortPeopleForDirectory,
   splitFriendRequestsForUser,
 } from './discoveryLogic';
 
@@ -225,3 +228,52 @@ test('getRelationshipStatus and splitFriendRequestsForUser map incoming/outgoing
     'none',
   );
 });
+
+test('searchPeopleDirectory, sortPeopleForDirectory, and mergeRemoteAndRequestPeople handle all logged-in users', () => {
+  const merged = mergeRemoteAndRequestPeople(
+    [
+      { uid: 'u_self', displayName: 'Self User', username: 'self_u' },
+      { uid: 'u_alpha', displayName: 'Zara', username: 'zara_np', country: 'Nepal', isOnline: true, showActivityStatus: true },
+      { uid: 'u_friend', displayName: 'Bina', username: 'bina_ktm', country: 'Nepal', isOnline: false },
+    ],
+    [
+      {
+        id: 'u_hidden_u_self',
+        fromUid: 'u_hidden',
+        toUid: 'u_self',
+        fromName: 'Aarav',
+        fromUsername: 'aarav_ktm',
+        fromAvatarColor: '#22C7B8',
+        fromInitials: 'AA',
+        fromRegion: 'Nepal',
+        fromLanguage: 'Nepali',
+        status: 'pending',
+      },
+    ],
+    new Set(['u_friend']),
+    new Set(),
+    'u_self',
+  );
+
+  assert.equal(merged.length, 3);
+  assert.ok(merged.every((p) => p.uid !== 'u_self'));
+  assert.ok(merged.some((p) => p.uid === 'u_hidden' && p.name === 'Aarav'));
+
+  const sorted = sortPeopleForDirectory(
+    merged,
+    new Set(['u_hidden']),
+    new Set(),
+    new Set(['u_friend']),
+  );
+  assert.deepEqual(
+    sorted.map((p) => p.uid),
+    ['u_hidden', 'u_friend', 'u_alpha'],
+  );
+
+  assert.deepEqual(
+    searchPeopleDirectory(sorted, '@zara_np').map((p) => p.uid),
+    ['u_alpha'],
+  );
+  assert.equal(searchPeopleDirectory(sorted, '').length, 3);
+});
+

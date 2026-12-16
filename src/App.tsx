@@ -58,7 +58,10 @@ import { declineDirectCall } from './services/callSignalingService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
-import { mapRemoteUserToPerson, splitFriendRequestsForUser } from './utils/discoveryLogic';
+import {
+  mergeRemoteAndRequestPeople,
+  splitFriendRequestsForUser,
+} from './utils/discoveryLogic';
 import {
   formatFirebaseErrorMessage,
   mergeAuthAndFirestoreProfile,
@@ -373,10 +376,14 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authUser || !friendshipsLoaded) return;
     const friendUids = friendships.map((f) => (f.uidA === authUser.uid ? f.uidB : f.uidA));
+    const requestCounterpartyUids = friendRequests
+      .filter((r) => r.status === 'pending')
+      .map((r) => (r.fromUid === authUser.uid ? r.toUid : r.fromUid));
+    const targetUids = Array.from(new Set([...friendUids, ...requestCounterpartyUids]));
     const loadedSet = new Set(remoteUsers.map((u) => u.uid));
-    const missing = friendUids.filter((uid) => !loadedSet.has(uid));
+    const missing = targetUids.filter((uid) => !loadedSet.has(uid));
     if (missing.length > 0) {
-      void fetchMissingFriendProfiles(friendUids, loadedSet)
+      void fetchMissingFriendProfiles(targetUids, loadedSet)
         .then((extra) => {
           if (extra.length === 0) return;
           setRemoteUsers((prev) => {
@@ -398,7 +405,7 @@ export default function App() {
       }));
       void syncFriendsCountToFirestore(authUser.uid, friendUids.length).catch(() => {});
     }
-  }, [authReady, authUser, friendships, friendshipsLoaded, remoteUsers]);
+  }, [authReady, authUser, friendRequests, friendships, friendshipsLoaded, remoteUsers]);
 
   useEffect(() => {
     if (!authReady || !authUser || typeof document === 'undefined') return;
@@ -543,11 +550,13 @@ export default function App() {
     : state.blockedPersonIds;
 
   const effectivePeople: Person[] = authUser
-    ? remoteUsers
-        .filter((u) => u.uid !== authUser.uid)
-        .map((u) =>
-          mapRemoteUserToPerson(u, new Set(liveFriendUids), new Set(liveOutgoingUids)),
-        )
+    ? mergeRemoteAndRequestPeople(
+        remoteUsers,
+        liveSplitRequests.incomingPending,
+        new Set(liveFriendUids),
+        new Set(liveOutgoingUids),
+        authUser.uid,
+      )
     : state.people;
 
   const unreadTotal = state.conversations
@@ -1385,6 +1394,14 @@ export default function App() {
                   <Icon className="h-5 w-5" aria-hidden="true" />
                   {label}
                 </span>
+                {id === 'explore' && liveSplitRequests.incomingPending.length > 0 && (
+                  <span
+                    aria-label={`${liveSplitRequests.incomingPending.length} friend requests`}
+                    className="relative unread-badge-pulse unread-badge-pulse-purple inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#6C4CF1] px-1.5 text-xs font-semibold text-white tabular-nums"
+                  >
+                    {liveSplitRequests.incomingPending.length}
+                  </span>
+                )}
                 {id === 'inbox' && unreadTotal > 0 && (
                   <span
                     aria-label={`${unreadTotal} unread messages`}
@@ -1471,6 +1488,17 @@ export default function App() {
               blockedIds={effectiveBlockedIds}
               dailyPollVoteId={state.dailyPollVoteId}
               dailyPromptReplies={state.dailyPromptReplies}
+              selfUid={authUser?.uid}
+              isLiveMode={Boolean(authUser)}
+              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
+              incomingRequests={liveSplitRequests.incomingPending}
+              outgoingRequestUids={liveOutgoingUids}
+              friendUids={liveFriendUids}
+              onRefreshPeople={() => void loadRemoteDirectory()}
+              onSendFriendRequest={handleSendFriendRequest}
+              onAcceptFriendRequest={handleAcceptFriendRequest}
+              onRejectFriendRequest={handleRejectFriendRequest}
+              onCancelFriendRequest={handleCancelFriendRequest}
               onNavigate={handleNavigate}
               onStartGame={handleStartGame}
               onVoteDailyPoll={handleVoteDailyPoll}
@@ -1575,6 +1603,17 @@ export default function App() {
               activeConversationId={activeConversationId}
               blockedIds={effectiveBlockedIds}
               callsAllowedFrom={state.profile.privacy.callsAllowedFrom}
+              selfUid={authUser?.uid}
+              isLiveMode={Boolean(authUser)}
+              loadingPeople={Boolean(authUser) && loadingRemoteUsers}
+              incomingRequests={liveSplitRequests.incomingPending}
+              outgoingRequestUids={liveOutgoingUids}
+              friendUids={liveFriendUids}
+              onRefreshPeople={() => void loadRemoteDirectory()}
+              onSendFriendRequest={handleSendFriendRequest}
+              onAcceptFriendRequest={handleAcceptFriendRequest}
+              onRejectFriendRequest={handleRejectFriendRequest}
+              onCancelFriendRequest={handleCancelFriendRequest}
               onSelectConversation={handleSelectConversation}
               onStartConversationWithPerson={handleMessagePerson}
               onSendMessage={handleSendChatMessage}
@@ -1611,6 +1650,11 @@ export default function App() {
               >
                 <Icon className="h-5 w-5" aria-hidden="true" />
                 <span>{label}</span>
+                {id === 'explore' && liveSplitRequests.incomingPending.length > 0 && (
+                  <span className="unread-badge-pulse unread-badge-pulse-purple absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold text-white tabular-nums">
+                    {liveSplitRequests.incomingPending.length}
+                  </span>
+                )}
                 {id === 'inbox' && unreadTotal > 0 && (
                   <span className="unread-badge-pulse absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
                     {unreadTotal}

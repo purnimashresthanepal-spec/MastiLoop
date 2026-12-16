@@ -1,28 +1,44 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
+  Check,
   Languages,
   Lightbulb,
+  MessageSquare,
   MessageSquarePlus,
   Mic,
   Phone,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
-  Video,
-  Ban,
-  Check,
   Smile,
+  UserCheck,
+  UserPlus,
+  Video,
   X,
 } from 'lucide-react';
 import type { CallMode } from '../hooks/useCallSession';
-import type { Conversation, Person, PrivacyLevel, UserProfile } from '../types';
+import type {
+  Conversation,
+  FriendRequestItem,
+  Person,
+  PrivacyLevel,
+  UserProfile,
+} from '../types';
 import {
   formatRelativeMinutes,
   getIcebreakerSuggestions,
   getLoopTranslateText,
 } from '../utils/appLogic';
 import { canStartDirectCall } from '../utils/callLogic';
+import {
+  getFriendRequestId,
+  getRelationshipStatus,
+  searchPeopleDirectory,
+  sortPeopleForDirectory,
+} from '../utils/discoveryLogic';
 import { Avatar } from './Avatar';
 
 interface InboxViewProps {
@@ -32,6 +48,17 @@ interface InboxViewProps {
   activeConversationId: string | null;
   blockedIds: string[];
   callsAllowedFrom: PrivacyLevel;
+  selfUid?: string;
+  isLiveMode?: boolean;
+  loadingPeople?: boolean;
+  incomingRequests?: FriendRequestItem[];
+  outgoingRequestUids?: string[];
+  friendUids?: string[];
+  onRefreshPeople?: () => void;
+  onSendFriendRequest?: (personId: string) => void;
+  onAcceptFriendRequest?: (request: FriendRequestItem) => void;
+  onRejectFriendRequest?: (requestId: string) => void;
+  onCancelFriendRequest?: (requestId: string) => void;
   onSelectConversation: (id: string | null) => void;
   onStartConversationWithPerson: (person: Person) => void;
   onSendMessage: (conversationId: string, text: string, isVoiceNote?: boolean) => void;
@@ -50,6 +77,17 @@ export const InboxView: React.FC<InboxViewProps> = ({
   activeConversationId,
   blockedIds,
   callsAllowedFrom,
+  selfUid,
+  isLiveMode = false,
+  loadingPeople = false,
+  incomingRequests = [],
+  outgoingRequestUids = [],
+  friendUids = [],
+  onRefreshPeople,
+  onSendFriendRequest,
+  onAcceptFriendRequest,
+  onRejectFriendRequest,
+  onCancelFriendRequest,
   onSelectConversation,
   onStartConversationWithPerson,
   onSendMessage,
@@ -64,6 +102,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [draft, setDraft] = useState('');
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatQuery, setNewChatQuery] = useState('');
   const [icebreakerOffset, setIcebreakerOffset] = useState(0);
   const [showIcebreakersDrawer, setShowIcebreakersDrawer] = useState(false);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
@@ -95,21 +134,45 @@ export const InboxView: React.FC<InboxViewProps> = ({
     [activePerson, profile, icebreakerOffset],
   );
 
+  const incomingFromSet = useMemo(
+    () => new Set(incomingRequests.map((r) => r.fromUid)),
+    [incomingRequests],
+  );
+  const outgoingToSet = useMemo(() => new Set(outgoingRequestUids), [outgoingRequestUids]);
+  const friendSet = useMemo(() => new Set(friendUids), [friendUids]);
+
   const availablePeopleForNewChat = useMemo(() => {
     const blocked = new Set(blockedIds);
     const existingByPerson = new Map(visibleAll.map((c) => [c.personId, c]));
-    return people
-      .filter((p) => !blocked.has(p.id))
-      .sort((a, b) => {
-        const aHas = existingByPerson.has(a.id) ? 1 : 0;
-        const bHas = existingByPerson.has(b.id) ? 1 : 0;
-        return aHas - bHas;
-      })
-      .map((person) => ({
-        person,
-        existingConversation: existingByPerson.get(person.id) ?? null,
-      }));
-  }, [people, visibleAll, blockedIds]);
+    const visiblePeople = people.filter((p) => {
+      const uid = p.uid ?? p.id;
+      if (selfUid && uid === selfUid) return false;
+      return !blocked.has(uid);
+    });
+    const searched = searchPeopleDirectory(visiblePeople, newChatQuery);
+    const sorted = sortPeopleForDirectory(
+      searched,
+      incomingFromSet,
+      outgoingToSet,
+      friendSet,
+    );
+    return sorted.map((person) => ({
+      person,
+      existingConversation:
+        existingByPerson.get(person.id) ??
+        (person.uid ? existingByPerson.get(person.uid) : undefined) ??
+        null,
+    }));
+  }, [
+    people,
+    visibleAll,
+    blockedIds,
+    selfUid,
+    newChatQuery,
+    incomingFromSet,
+    outgoingToSet,
+    friendSet,
+  ]);
 
   useEffect(() => {
     setIcebreakerOffset(0);
@@ -158,7 +221,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setNewChatOpen(true)}
+            onClick={() => {
+              setNewChatQuery('');
+              setNewChatOpen(true);
+              if (isLiveMode && onRefreshPeople) {
+                onRefreshPeople();
+              }
+            }}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] bg-[#6C4CF1] px-4 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap shrink-0"
           >
             <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
@@ -202,6 +271,65 @@ export const InboxView: React.FC<InboxViewProps> = ({
           </div>
         </div>
       </header>
+
+      {incomingRequests.length > 0 && (
+        <section
+          aria-label="Friend requests"
+          className="rounded-[20px] border border-[#DDD7EE] bg-[#F3F0FF]/70 p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-[#201C2B]">
+              Friend requests ({incomingRequests.length})
+            </h2>
+            <span className="text-xs font-medium text-[#6C4CF1]">
+              Accept to unlock friend calls
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {incomingRequests.map((req) => (
+              <div
+                key={req.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7E3F3] bg-white p-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar
+                    initials={req.fromInitials}
+                    color={req.fromAvatarColor}
+                    photoUrl={req.fromPhotoURL}
+                    size="sm"
+                    alt={req.fromName}
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[#201C2B]">
+                      {req.fromName}
+                    </p>
+                    <p className="truncate text-xs text-[#716D7D]">
+                      @{req.fromUsername} · {req.fromRegion}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onAcceptFriendRequest?.(req)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#2BAE7B] px-3 text-xs font-semibold text-white hover:bg-[#239367]"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRejectFriendRequest?.(req.id)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* List pane */}
@@ -633,69 +761,204 @@ export const InboxView: React.FC<InboxViewProps> = ({
           aria-modal="true"
           aria-labelledby="new-chat-modal-title"
         >
-          <div className="w-full max-w-md rounded-[22px] border border-[#E7E3F3] bg-white p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-lg rounded-[22px] border border-[#E7E3F3] bg-white p-5 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="new-chat-modal-title" className="font-display text-xl font-semibold text-[#201C2B]">
-                  Start a new conversation
+                  {isLiveMode ? 'All logged-in people' : 'Start a new conversation'}
                 </h2>
                 <p className="mt-1 text-sm text-[#716D7D]">
-                  Choose someone to message — new chats include fun icebreaker prompts.
+                  {isLiveMode
+                    ? `Send a Facebook-style friend request or start a chat (${availablePeopleForNewChat.length} shown).`
+                    : `Add friends or start a conversation (${availablePeopleForNewChat.length} members).`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setNewChatOpen(false)}
-                aria-label="Close new conversation dialog"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isLiveMode && onRefreshPeople && (
+                  <button
+                    type="button"
+                    onClick={onRefreshPeople}
+                    disabled={loadingPeople}
+                    aria-label="Refresh logged-in people"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E7E3F3] text-[#524E5E] hover:bg-[#F3F0FF] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-4 w-4 ${loadingPeople ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setNewChatOpen(false)}
+                  aria-label="Close new conversation dialog"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
-            <div className="max-h-[340px] divide-y divide-[#F1EEF8] overflow-y-auto rounded-2xl border border-[#E7E3F3]">
-              {availablePeopleForNewChat.length === 0 ? (
+            <div className="relative">
+              <label htmlFor="new-chat-search" className="sr-only">
+                Search people by name or @username
+              </label>
+              <Search
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#716D7D]"
+                aria-hidden="true"
+              />
+              <input
+                id="new-chat-search"
+                type="search"
+                value={newChatQuery}
+                onChange={(e) => setNewChatQuery(e.target.value)}
+                placeholder="Search by name, @username, or country…"
+                className="min-h-[44px] w-full rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] pl-10 pr-4 text-sm text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="max-h-[380px] divide-y divide-[#F1EEF8] overflow-y-auto rounded-2xl border border-[#E7E3F3]">
+              {loadingPeople && availablePeopleForNewChat.length === 0 ? (
                 <div className="p-6 text-center text-sm text-[#716D7D]">
-                  No other members discovered yet. Open Explore to connect with someone first.
+                  Loading signed-in members…
+                </div>
+              ) : availablePeopleForNewChat.length === 0 ? (
+                <div className="p-6 text-center space-y-2 text-sm text-[#716D7D]">
+                  <p>
+                    {newChatQuery.trim()
+                      ? `No people matched “${newChatQuery.trim()}”.`
+                      : 'No other signed-in members found yet.'}
+                  </p>
+                  {newChatQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setNewChatQuery('')}
+                      className="text-xs font-semibold text-[#6C4CF1] hover:underline"
+                    >
+                      Clear search
+                    </button>
+                  )}
                 </div>
               ) : (
-                availablePeopleForNewChat.map(({ person, existingConversation }) => (
-                  <button
-                    key={person.id}
-                    type="button"
-                    onClick={() => {
-                      setNewChatOpen(false);
-                      setFilterTab(existingConversation?.isRequest ? 'requests' : 'chats');
-                      onStartConversationWithPerson(person);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 p-3.5 text-left hover:bg-[#F8F7FC] transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar
-                        initials={person.initials}
-                        color={person.avatarColor}
-                        photoUrl={person.photoURL}
-                        size="sm"
-                        alt={person.name}
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#201C2B]">
-                          {person.name}
-                          {person.isFriend ? (
-                            <span className="ml-2 text-xs font-semibold text-[#175B40]">· Friend</span>
-                          ) : null}
-                        </p>
-                        <p className="truncate text-xs text-[#716D7D]">
-                          {person.username ? `@${person.username} · ` : ''}
-                          {person.regionLabel} · {person.interests.slice(0, 2).join(', ')}
-                        </p>
+                availablePeopleForNewChat.map(({ person, existingConversation }) => {
+                  const status = getRelationshipStatus(
+                    person,
+                    incomingFromSet,
+                    outgoingToSet,
+                    friendSet,
+                  );
+                  const targetUid = person.uid ?? person.id;
+                  const incomingMatch = incomingRequests.find((r) => r.fromUid === targetUid);
+                  const outgoingReqId = selfUid ? getFriendRequestId(selfUid, targetUid) : null;
+
+                  return (
+                    <div
+                      key={person.id}
+                      className="flex flex-col gap-2.5 p-3.5 hover:bg-[#F8F7FC] transition-colors sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 sm:flex-1">
+                        <div className="relative shrink-0">
+                          <Avatar
+                            initials={person.initials}
+                            color={person.avatarColor}
+                            photoUrl={person.photoURL}
+                            size="sm"
+                            alt={person.name}
+                          />
+                          {person.isOnline && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#2BAE7B]"
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-sm font-semibold text-[#201C2B]">
+                              {person.name}
+                            </p>
+                            {status === 'friend' && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#F1FBF6] px-1.5 py-0.5 text-[11px] font-semibold text-[#175B40]">
+                                <UserCheck className="h-3 w-3" aria-hidden="true" />
+                                Friends
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-[#716D7D]">
+                            {person.username ? `@${person.username} · ` : ''}
+                            {person.regionLabel}
+                            {person.interests.length > 0
+                              ? ` · ${person.interests.slice(0, 2).join(', ')}`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pl-12 sm:pl-0 sm:shrink-0">
+                        {status === 'incoming_pending' && incomingMatch && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onAcceptFriendRequest?.(incomingMatch)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#2BAE7B] px-3 text-xs font-semibold text-white hover:bg-[#239367] whitespace-nowrap"
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              Accept
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRejectFriendRequest?.(incomingMatch.id)}
+                              className="inline-flex min-h-[36px] items-center rounded-xl border border-[#DDD7EE] bg-white px-2.5 text-xs font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43] whitespace-nowrap"
+                            >
+                              Decline
+                            </button>
+                          </>
+                        )}
+
+                        {status === 'outgoing_pending' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (outgoingReqId && onCancelFriendRequest) {
+                                onCancelFriendRequest(outgoingReqId);
+                              }
+                            }}
+                            disabled={!onCancelFriendRequest}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#CBEEDA] bg-[#F1FBF6] px-3 text-xs font-semibold text-[#175B40] hover:bg-[#E4F7ED] whitespace-nowrap disabled:opacity-75"
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            Requested
+                          </button>
+                        )}
+
+                        {status === 'none' && onSendFriendRequest && (
+                          <button
+                            type="button"
+                            onClick={() => onSendFriendRequest(person.id)}
+                            aria-label={`Add friend ${person.name}`}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            Add friend
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewChatOpen(false);
+                            setFilterTab(existingConversation?.isRequest ? 'requests' : 'chats');
+                            onStartConversationWithPerson(person);
+                          }}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] hover:text-[#6C4CF1] whitespace-nowrap"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                          {existingConversation ? 'Open chat' : 'Chat'}
+                        </button>
                       </div>
                     </div>
-                    <span className="text-xs font-semibold text-[#6C4CF1] whitespace-nowrap shrink-0">
-                      {existingConversation ? 'Open chat' : 'Say hello'}
-                    </span>
-                  </button>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

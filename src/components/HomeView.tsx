@@ -1,20 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   Compass,
   Flame,
   MessageCircle,
   MessageCircleHeart,
   Phone,
+  RefreshCw,
   Send,
+  Sparkles,
+  UserPlus,
   Users,
   Video,
-  Check,
-  Sparkles,
+  X,
 } from 'lucide-react';
 import { DAILY_POLL_OPTIONS, DAILY_PROMPT_TITLE } from '../data/seedData';
 import type {
   Community,
   DailyPromptReply,
+  FriendRequestItem,
   GameId,
   Person,
   Room,
@@ -22,6 +26,11 @@ import type {
   UserProfile,
 } from '../types';
 import { computePollResults, getStreakSnapshot } from '../utils/appLogic';
+import {
+  getFriendRequestId,
+  getRelationshipStatus,
+  sortPeopleForDirectory,
+} from '../utils/discoveryLogic';
 import { Avatar } from './Avatar';
 
 interface HomeViewProps {
@@ -33,6 +42,17 @@ interface HomeViewProps {
   blockedIds: string[];
   dailyPollVoteId: string | null;
   dailyPromptReplies: DailyPromptReply[];
+  selfUid?: string;
+  isLiveMode?: boolean;
+  loadingPeople?: boolean;
+  incomingRequests?: FriendRequestItem[];
+  outgoingRequestUids?: string[];
+  friendUids?: string[];
+  onRefreshPeople?: () => void;
+  onSendFriendRequest?: (personId: string) => void;
+  onAcceptFriendRequest?: (request: FriendRequestItem) => void;
+  onRejectFriendRequest?: (requestId: string) => void;
+  onCancelFriendRequest?: (requestId: string) => void;
   onNavigate: (tab: TabId) => void;
   onStartGame: (gameId: GameId) => void;
   onVoteDailyPoll: (optionId: string) => void;
@@ -53,6 +73,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
   blockedIds,
   dailyPollVoteId,
   dailyPromptReplies,
+  selfUid,
+  isLiveMode = false,
+  loadingPeople = false,
+  incomingRequests = [],
+  outgoingRequestUids = [],
+  friendUids = [],
+  onRefreshPeople,
+  onSendFriendRequest,
+  onAcceptFriendRequest,
+  onRejectFriendRequest,
+  onCancelFriendRequest,
   onNavigate,
   onStartGame,
   onVoteDailyPoll,
@@ -66,9 +97,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [replyDraft, setReplyDraft] = useState('');
 
   const blockedSet = new Set(blockedIds);
+  const incomingFromSet = useMemo(
+    () => new Set(incomingRequests.map((r) => r.fromUid)),
+    [incomingRequests],
+  );
+  const outgoingToSet = useMemo(() => new Set(outgoingRequestUids), [outgoingRequestUids]);
+  const friendSet = useMemo(() => new Set(friendUids), [friendUids]);
+
   const activeFriends = people
-    .filter((p) => p.isFriend && !blockedSet.has(p.uid ?? p.id))
+    .filter((p) => (p.isFriend || friendSet.has(p.uid ?? p.id)) && !blockedSet.has(p.uid ?? p.id))
     .sort((a, b) => Number(Boolean(b.isOnline || b.activityStatus)) - Number(Boolean(a.isOnline || a.activityStatus)));
+
+  const peopleToConnect = useMemo(() => {
+    const candidates = people.filter((p) => {
+      const uid = p.uid ?? p.id;
+      if (selfUid && uid === selfUid) return false;
+      if (blockedSet.has(uid)) return false;
+      return getRelationshipStatus(p, incomingFromSet, outgoingToSet, friendSet) !== 'friend';
+    });
+    return sortPeopleForDirectory(candidates, incomingFromSet, outgoingToSet, friendSet);
+  }, [people, selfUid, blockedIds, incomingFromSet, outgoingToSet, friendSet]);
   const pollResults = useMemo(
     () => computePollResults(DAILY_POLL_OPTIONS, dailyPollVoteId),
     [dailyPollVoteId],
@@ -438,87 +486,278 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </section>
 
-        <section className="lg:col-span-4 space-y-4" aria-labelledby="active-friends-heading">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 id="active-friends-heading" className="font-display text-lg font-semibold text-[#201C2B]">
-              Friends are active
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('inbox')}
-              className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap shrink-0"
-            >
-              Inbox
-            </button>
-          </div>
-          <div className="rounded-[18px] border border-[#E7E3F3] bg-white divide-y divide-[#F1EEF8]">
-            {activeFriends.length === 0 ? (
-              <div className="p-6 text-center space-y-2">
-                <MessageCircleHeart className="mx-auto h-7 w-7 text-[#6C4CF1]" aria-hidden="true" />
-                <p className="text-sm text-[#716D7D]">
-                  Your circle starts here. Say hello to someone in Explore or a hangout room.
-                </p>
+        <section className="lg:col-span-4 space-y-5" aria-labelledby="active-friends-heading">
+          {incomingRequests.length > 0 && (
+            <div className="space-y-3" aria-label="Friend requests">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="font-display text-lg font-semibold text-[#201C2B]">
+                  Friend requests ({incomingRequests.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('explore')}
+                  className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap shrink-0"
+                >
+                  See all
+                </button>
               </div>
-            ) : (
-              activeFriends.map((friend) => (
-                <div key={friend.id} className="flex items-center gap-3 p-4">
-                  <div className="relative shrink-0">
-                    <Avatar
-                      initials={friend.initials}
-                      color={friend.avatarColor}
-                      photoUrl={friend.photoURL}
-                      alt={friend.name}
-                    />
-                    {friend.isOnline && (
-                      <span
-                        aria-label="Online"
-                        className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white bg-[#2BAE7B]"
+              <div className="rounded-[18px] border border-[#DDD7EE] bg-[#F3F0FF]/55 divide-y divide-[#E7E3F3]">
+                {incomingRequests.map((req) => (
+                  <div key={req.id} className="p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        initials={req.fromInitials}
+                        color={req.fromAvatarColor}
+                        photoUrl={req.fromPhotoURL}
+                        size="sm"
+                        alt={req.fromName}
                       />
-                    )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-[#201C2B]">
+                          {req.fromName}
+                        </p>
+                        <p className="truncate text-xs text-[#716D7D]">
+                          @{req.fromUsername} · {req.fromRegion}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onAcceptFriendRequest?.(req)}
+                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB]"
+                      >
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRejectFriendRequest?.(req.id)}
+                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        Decline
+                      </button>
+                    </div>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-semibold text-[#201C2B]">
-                      {friend.name}
-                    </p>
-                    <p className="truncate text-sm text-[#716D7D]">
-                      {friend.activityStatus || (friend.isOnline ? 'Online now' : 'Connected friend')} · {friend.regionLabel}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {onCallPerson && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onCallPerson(friend, 'voice')}
-                          aria-label={`Voice call ${friend.name}`}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#CBEEDA] bg-[#F1FBF6] text-[#175B40] hover:bg-[#DCF5E8]"
-                        >
-                          <Phone className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onCallPerson(friend, 'video')}
-                          aria-label={`Video call ${friend.name}`}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#6C4CF1] text-white hover:bg-[#5738DB]"
-                        >
-                          <Video className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onMessagePerson(friend)}
-                      className="min-h-[36px] rounded-xl border border-[#E7E3F3] px-3 py-1.5 text-sm font-semibold text-[#6C4CF1] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
-                    >
-                      Message
-                    </button>
-                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 id="active-friends-heading" className="font-display text-lg font-semibold text-[#201C2B]">
+                Friends are active
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('inbox')}
+                className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap shrink-0"
+              >
+                Inbox
+              </button>
+            </div>
+            <div className="rounded-[18px] border border-[#E7E3F3] bg-white divide-y divide-[#F1EEF8]">
+              {activeFriends.length === 0 ? (
+                <div className="p-5 text-center space-y-2">
+                  <MessageCircleHeart className="mx-auto h-7 w-7 text-[#6C4CF1]" aria-hidden="true" />
+                  <p className="text-sm text-[#716D7D]">
+                    No connected friends yet. Send a friend request below to chat and call anytime.
+                  </p>
                 </div>
-              ))
-            )}
+              ) : (
+                activeFriends.map((friend) => (
+                  <div key={friend.id} className="flex items-center gap-3 p-4">
+                    <div className="relative shrink-0">
+                      <Avatar
+                        initials={friend.initials}
+                        color={friend.avatarColor}
+                        photoUrl={friend.photoURL}
+                        alt={friend.name}
+                      />
+                      {friend.isOnline && (
+                        <span
+                          aria-label="Online"
+                          className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white bg-[#2BAE7B]"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[15px] font-semibold text-[#201C2B]">
+                        {friend.name}
+                      </p>
+                      <p className="truncate text-sm text-[#716D7D]">
+                        {friend.activityStatus || (friend.isOnline ? 'Online now' : 'Connected friend')} · {friend.regionLabel}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onCallPerson && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onCallPerson(friend, 'voice')}
+                            aria-label={`Voice call ${friend.name}`}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#CBEEDA] bg-[#F1FBF6] text-[#175B40] hover:bg-[#DCF5E8]"
+                          >
+                            <Phone className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onCallPerson(friend, 'video')}
+                            aria-label={`Video call ${friend.name}`}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#6C4CF1] text-white hover:bg-[#5738DB]"
+                          >
+                            <Video className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onMessagePerson(friend)}
+                        className="min-h-[36px] rounded-xl border border-[#E7E3F3] px-3 py-1.5 text-sm font-semibold text-[#6C4CF1] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
+                      >
+                        Message
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
+
+          <div className="space-y-3" aria-labelledby="people-to-add-heading">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="people-to-add-heading" className="font-display text-lg font-semibold text-[#201C2B]">
+                People you can add
+              </h2>
+              <div className="flex items-center gap-2 shrink-0">
+                {isLiveMode && onRefreshPeople && (
+                  <button
+                    type="button"
+                    onClick={onRefreshPeople}
+                    disabled={loadingPeople}
+                    aria-label="Refresh people list"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E7E3F3] bg-white text-[#524E5E] hover:bg-[#F3F0FF] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${loadingPeople ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('explore')}
+                  className="text-sm font-semibold text-[#6C4CF1] hover:underline whitespace-nowrap"
+                >
+                  See all
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-[18px] border border-[#E7E3F3] bg-white divide-y divide-[#F1EEF8]">
+              {peopleToConnect.length === 0 ? (
+                <div className="p-5 text-center text-sm text-[#716D7D]">
+                  {isLiveMode
+                    ? 'Other logged-in members appear here automatically. Check Explore or Inbox -> New chat anytime.'
+                    : 'You’ve connected with everyone currently in your starter circle!'}
+                </div>
+              ) : (
+                peopleToConnect.slice(0, 5).map((person) => {
+                  const status = getRelationshipStatus(
+                    person,
+                    incomingFromSet,
+                    outgoingToSet,
+                    friendSet,
+                  );
+                  const targetUid = person.uid ?? person.id;
+                  const incomingMatch = incomingRequests.find((r) => r.fromUid === targetUid);
+                  const outgoingReqId = selfUid ? getFriendRequestId(selfUid, targetUid) : null;
+
+                  return (
+                    <div key={person.id} className="flex items-center justify-between gap-2.5 p-3.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="relative shrink-0">
+                          <Avatar
+                            initials={person.initials}
+                            color={person.avatarColor}
+                            photoUrl={person.photoURL}
+                            size="sm"
+                            alt={person.name}
+                          />
+                          {person.isOnline && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#2BAE7B]"
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#201C2B]">
+                            {person.name}
+                          </p>
+                          <p className="truncate text-xs text-[#716D7D]">
+                            {person.username ? `@${person.username} · ` : ''}
+                            {person.regionLabel}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {status === 'incoming_pending' && incomingMatch ? (
+                          <button
+                            type="button"
+                            onClick={() => onAcceptFriendRequest?.(incomingMatch)}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#2BAE7B] px-3 text-xs font-semibold text-white hover:bg-[#239367] whitespace-nowrap"
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            Accept
+                          </button>
+                        ) : status === 'outgoing_pending' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (outgoingReqId && onCancelFriendRequest) {
+                                onCancelFriendRequest(outgoingReqId);
+                              }
+                            }}
+                            disabled={!onCancelFriendRequest}
+                            aria-label={`Cancel friend request to ${person.name}`}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#CBEEDA] bg-[#F1FBF6] px-3 text-xs font-semibold text-[#175B40] hover:bg-[#E4F7ED] whitespace-nowrap disabled:opacity-75"
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            Requested
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSendFriendRequest?.(person.id)}
+                            aria-label={`Add friend ${person.name}`}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            Add friend
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onMessagePerson(person)}
+                          aria-label={`Message ${person.name}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E7E3F3] text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                        >
+                          <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
           <p className="text-sm leading-relaxed text-[#716D7D]">
-            Exact location is never shown. Connected friends appear here so you can chat or call anytime.
+            Exact location is never shown. Send a friend request to add someone to your circle and unlock direct voice & video calls.
           </p>
         </section>
       </div>
