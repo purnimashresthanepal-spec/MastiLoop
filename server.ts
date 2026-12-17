@@ -133,6 +133,19 @@ async function startServer() {
     meta.channelId = null;
   }
 
+  const heartbeatInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.ping();
+        } catch {
+          // Ignore transient ping errors on closing sockets
+        }
+      }
+    }
+  }, 25000);
+  heartbeatInterval.unref();
+
   wss.on('connection', (ws: WebSocket) => {
     const clientId = `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     sockets.set(clientId, ws);
@@ -154,6 +167,11 @@ async function startServer() {
       const meta = socketMeta.get(ws);
       if (!meta) return;
       const type = msg.type;
+
+      if (type === 'call:ping') {
+        sendJson(ws, { type: 'call:pong', ts: Date.now() });
+        return;
+      }
 
       if (type === 'call:join') {
         const channelId = msg.channelId;
@@ -420,7 +438,7 @@ async function startServer() {
           msg.sampleRate <= 48000
             ? Math.round(msg.sampleRate)
             : 16000;
-        const fromId = sanitizeText(msg.fromId, meta.clientId, 64);
+        const fromId = sanitizeText(msg.fromId, meta.clientId, 128);
         const members = relayChannels.get(channelId);
         if (!members) return;
         for (const peerWs of members) {
@@ -447,7 +465,7 @@ async function startServer() {
           (rawFrame.startsWith('data:image/jpeg;base64,') ||
             rawFrame.startsWith('data:image/webp;base64,'));
         if (!isStopMarker && !isValidDataImage) return;
-        const fromId = sanitizeText(msg.fromId, meta.clientId, 64);
+        const fromId = sanitizeText(msg.fromId, meta.clientId, 128);
         const members = relayChannels.get(channelId);
         if (!members) return;
         for (const peerWs of members) {
@@ -488,6 +506,8 @@ async function startServer() {
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun3.l.google.com:19302' },
+      { urls: 'stun:stun4.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' },
     ];
     let hasTurn = false;
@@ -675,6 +695,8 @@ async function startServer() {
       process.exit(0);
     }, 250);
     forceExitTimer.unref();
+
+    clearInterval(heartbeatInterval);
 
     for (const client of wss.clients) {
       client.terminate();

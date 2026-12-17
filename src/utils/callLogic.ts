@@ -319,6 +319,8 @@ export function buildRtcConfiguration(env?: TurnEnvInput): RTCConfiguration {
   return {
     iceServers,
     iceCandidatePoolSize: 6,
+    bundlePolicy: 'max-bundle',
+    rtcpMuxPolicy: 'require',
   };
 }
 
@@ -551,3 +553,60 @@ export function computeRelayVideoDimensions(
   };
 }
 
+export function resolveRelayChannelId(params: {
+  channelId?: string | null;
+  callId?: string | null;
+  kind?: 'direct' | 'group';
+}): string | null {
+  if (params.callId && params.callId.trim()) {
+    return params.callId.trim();
+  }
+  if (params.channelId && params.channelId.trim()) {
+    const clean = params.channelId.trim();
+    if (clean.startsWith('call:') && clean.length > 5) {
+      return clean.slice(5);
+    }
+    return clean;
+  }
+  return null;
+}
+
+export function resolveSiblingRelayWsUrl(hostname: string | undefined | null): string | null {
+  if (!hostname) return null;
+  const trimmed = hostname.trim().toLowerCase();
+  if (
+    !trimmed ||
+    trimmed === 'localhost' ||
+    trimmed === '127.0.0.1' ||
+    trimmed.startsWith('192.168.') ||
+    trimmed.startsWith('10.')
+  ) {
+    return null;
+  }
+  if (trimmed.startsWith('ais-dev-')) {
+    const sharedHost = `ais-pre-${trimmed.slice('ais-dev-'.length)}`;
+    return `wss://${sharedHost}/ws`;
+  }
+  return null;
+}
+
+export function deriveRelayStatusNotice(params: {
+  webrtcConnected: boolean;
+  relayActive: boolean;
+  relayWsOpen: boolean;
+  relayPeerCount: number;
+}): string | null {
+  if (params.webrtcConnected) {
+    return null;
+  }
+  if (!params.relayActive) {
+    return null;
+  }
+  if (!params.relayWsOpen) {
+    return 'Reconnecting secure media relay for your network…';
+  }
+  if (params.relayPeerCount >= 2) {
+    return 'Connected via secure server relay for your network.';
+  }
+  return 'Direct P2P restricted — waiting for peer on secure server relay…';
+}

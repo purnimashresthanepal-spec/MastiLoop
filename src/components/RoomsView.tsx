@@ -34,6 +34,8 @@ interface RoomsViewProps {
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
   remoteRelayVideoFrames?: Record<string, string>;
+  relayAudioBlocked?: boolean;
+  onUnlockAudio?: () => void;
   onSetPreviewRoom: (room: Room | null) => void;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: () => void;
@@ -73,6 +75,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   localStream,
   remoteStreams,
   remoteRelayVideoFrames,
+  relayAudioBlocked = false,
+  onUnlockAudio,
   onSetPreviewRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -166,6 +170,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           localStream={localStream}
           remoteStreams={remoteStreams}
           remoteRelayVideoFrames={remoteRelayVideoFrames}
+          relayAudioBlocked={relayAudioBlocked}
+          onUnlockAudio={onUnlockAudio}
           onRequestJoinCall={(mode) => onRequestGroupCall(activeRoom, mode)}
           onLeaveCall={onLeaveGroupCall}
           onToggleAudio={onToggleAudio}

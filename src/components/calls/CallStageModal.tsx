@@ -35,6 +35,8 @@ interface CallStageModalProps {
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
   remoteRelayVideoFrames?: Record<string, string>;
+  relayAudioBlocked?: boolean;
+  onUnlockAudio?: () => void;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
   onToggleSpeaker: () => void;
@@ -178,6 +180,8 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   localStream,
   remoteStreams,
   remoteRelayVideoFrames,
+  relayAudioBlocked = false,
+  onUnlockAudio,
   onToggleAudio,
   onToggleVideo,
   onToggleSpeaker,
@@ -192,7 +196,8 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
 
   const handleUnlockAudio = useCallback(() => {
     setUnlockSignal((n) => n + 1);
-  }, []);
+    onUnlockAudio?.();
+  }, [onUnlockAudio]);
 
   useEffect(() => {
     const el = localVideoRef.current;
@@ -248,7 +253,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       aria-modal="true"
       aria-labelledby="active-call-title"
       onPointerDown={() => {
-        if (audioAutoplayBlocked && speakerOn) {
+        if ((audioAutoplayBlocked || relayAudioBlocked) && speakerOn) {
           handleUnlockAudio();
         }
       }}
@@ -382,7 +387,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {audioAutoplayBlocked && speakerOn && (
+        {(audioAutoplayBlocked || relayAudioBlocked) && speakerOn && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30">
             <button
               type="button"

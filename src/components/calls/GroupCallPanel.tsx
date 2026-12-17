@@ -37,6 +37,8 @@ interface GroupCallPanelProps {
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
   remoteRelayVideoFrames?: Record<string, string>;
+  relayAudioBlocked?: boolean;
+  onUnlockAudio?: () => void;
   onRequestJoinCall: (mode: CallMode) => void;
   onLeaveCall: () => void;
   onToggleAudio: () => void;
@@ -263,6 +265,8 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   localStream,
   remoteStreams,
   remoteRelayVideoFrames,
+  relayAudioBlocked = false,
+  onUnlockAudio,
   onRequestJoinCall,
   onLeaveCall,
   onToggleAudio,
@@ -287,7 +291,8 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
     });
   }, []);
 
-  const hasBlockedAudio = speakerOn && Object.values(blockedAudioPeers).some(Boolean);
+  const hasBlockedAudio =
+    speakerOn && (relayAudioBlocked || Object.values(blockedAudioPeers).some(Boolean));
 
   useEffect(() => {
     if (inThisCall && !wasInCallRef.current) {
@@ -452,7 +457,10 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
         <div className="mt-2 flex justify-center">
           <button
             type="button"
-            onClick={() => setUnlockSignal((n) => n + 1)}
+            onClick={() => {
+              setUnlockSignal((n) => n + 1);
+              onUnlockAudio?.();
+            }}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#22C7B8]/60 bg-[#141022]/90 px-4 py-1.5 text-xs font-semibold text-[#22C7B8] shadow-md hover:bg-[#1E1833]"
           >
             <Volume2 className="h-4 w-4" aria-hidden="true" />

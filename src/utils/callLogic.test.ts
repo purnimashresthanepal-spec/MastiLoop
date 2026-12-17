@@ -379,3 +379,81 @@ test('computeRelayVideoDimensions preserves aspect ratio and produces even dimen
   assert.deepEqual(computeRelayVideoDimensions(0, 0, 360), { width: 320, height: 240 });
 });
 
+import {
+  deriveRelayStatusNotice,
+  resolveRelayChannelId,
+  resolveSiblingRelayWsUrl,
+} from './callLogic';
+
+test('resolveRelayChannelId derives consistent relay channel IDs for direct, group, and WS calls', () => {
+  assert.equal(
+    resolveRelayChannelId({ callId: 'call_123_abc', channelId: 'call:call_123_abc', kind: 'direct' }),
+    'call_123_abc',
+  );
+  assert.equal(
+    resolveRelayChannelId({ channelId: 'call:call_123_abc', kind: 'direct' }),
+    'call_123_abc',
+  );
+  assert.equal(
+    resolveRelayChannelId({ channelId: 'room:r-tea', kind: 'group' }),
+    'room:r-tea',
+  );
+  assert.equal(
+    resolveRelayChannelId({ channelId: 'dm-1', kind: 'direct' }),
+    'dm-1',
+  );
+  assert.equal(resolveRelayChannelId({}), null);
+});
+
+test('resolveSiblingRelayWsUrl maps ais-dev hosts to sibling ais-pre WSS endpoint and ignores localhost', () => {
+  assert.equal(resolveSiblingRelayWsUrl('localhost'), null);
+  assert.equal(resolveSiblingRelayWsUrl('127.0.0.1'), null);
+  assert.equal(resolveSiblingRelayWsUrl('ais-pre-abc123.asia-southeast1.run.app'), null);
+  assert.equal(
+    resolveSiblingRelayWsUrl('ais-dev-abc123.asia-southeast1.run.app'),
+    'wss://ais-pre-abc123.asia-southeast1.run.app/ws',
+  );
+});
+
+test('deriveRelayStatusNotice reflects connection and peer readiness without dead-end errors', () => {
+  assert.equal(
+    deriveRelayStatusNotice({
+      webrtcConnected: true,
+      relayActive: true,
+      relayWsOpen: true,
+      relayPeerCount: 2,
+    }),
+    null,
+  );
+  assert.match(
+    deriveRelayStatusNotice({
+      webrtcConnected: false,
+      relayActive: true,
+      relayWsOpen: false,
+      relayPeerCount: 0,
+    }) || '',
+    /Reconnecting secure media relay/i,
+  );
+  assert.match(
+    deriveRelayStatusNotice({
+      webrtcConnected: false,
+      relayActive: true,
+      relayWsOpen: true,
+      relayPeerCount: 2,
+    }) || '',
+    /Connected via secure server relay/i,
+  );
+  assert.match(
+    deriveRelayStatusNotice({
+      webrtcConnected: false,
+      relayActive: true,
+      relayWsOpen: true,
+      relayPeerCount: 1,
+    }) || '',
+    /waiting for peer/i,
+  );
+  assert.equal(
+    buildRtcConfiguration({}).bundlePolicy,
+    'max-bundle',
+  );
+});

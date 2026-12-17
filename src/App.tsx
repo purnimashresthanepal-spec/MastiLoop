@@ -2265,6 +2265,8 @@ export default function App() {
               localStream={callSession.localStream}
               remoteStreams={callSession.remoteStreams}
               remoteRelayVideoFrames={callSession.remoteRelayVideoFrames}
+              relayAudioBlocked={callSession.relayAudioBlocked}
+              onUnlockAudio={callSession.unlockAudioOutput}
               onSetPreviewRoom={setPreviewRoom}
               onJoinRoom={handleJoinRoom}
               onLeaveRoom={() => setActiveRoomId(null)}
@@ -2479,6 +2481,8 @@ export default function App() {
           localStream={callSession.localStream}
           remoteStreams={callSession.remoteStreams}
           remoteRelayVideoFrames={callSession.remoteRelayVideoFrames}
+          relayAudioBlocked={callSession.relayAudioBlocked}
+          onUnlockAudio={callSession.unlockAudioOutput}
           onToggleAudio={() => void callSession.toggleAudio()}
           onToggleVideo={() => void callSession.toggleVideo()}
           onToggleSpeaker={callSession.toggleSpeaker}
