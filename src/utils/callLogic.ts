@@ -523,3 +523,31 @@ export function decodePcmBase64ToFloat32(base64: string): Float32Array {
   }
   return out;
 }
+
+const MAX_RELAY_VIDEO_FRAME_BYTES = 98304;
+const RELAY_IMAGE_PREFIX_RE = /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export function isSafeRelayVideoFrame(frame: unknown): frame is string {
+  if (typeof frame !== 'string') return false;
+  if (frame.length < 32 || frame.length > MAX_RELAY_VIDEO_FRAME_BYTES) return false;
+  return RELAY_IMAGE_PREFIX_RE.test(frame);
+}
+
+export function computeRelayVideoDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  maxEdge = 360,
+): { width: number; height: number } {
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth <= 0 || sourceHeight <= 0) {
+    return { width: 320, height: 240 };
+  }
+  const safeMax = Math.max(64, Math.min(640, Math.round(maxEdge)));
+  const scale = Math.min(1, safeMax / Math.max(sourceWidth, sourceHeight));
+  const rawW = Math.max(2, Math.round(sourceWidth * scale));
+  const rawH = Math.max(2, Math.round(sourceHeight * scale));
+  return {
+    width: rawW % 2 === 0 ? rawW : rawW - 1,
+    height: rawH % 2 === 0 ? rawH : rawH - 1,
+  };
+}
+

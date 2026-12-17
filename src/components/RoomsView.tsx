@@ -33,6 +33,7 @@ interface RoomsViewProps {
   mediaNotice: string | null;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
+  remoteRelayVideoFrames?: Record<string, string>;
   onSetPreviewRoom: (room: Room | null) => void;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: () => void;
@@ -71,6 +72,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   mediaNotice,
   localStream,
   remoteStreams,
+  remoteRelayVideoFrames,
   onSetPreviewRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -163,6 +165,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           mediaNotice={mediaNotice}
           localStream={localStream}
           remoteStreams={remoteStreams}
+          remoteRelayVideoFrames={remoteRelayVideoFrames}
           onRequestJoinCall={(mode) => onRequestGroupCall(activeRoom, mode)}
           onLeaveCall={onLeaveGroupCall}
           onToggleAudio={onToggleAudio}

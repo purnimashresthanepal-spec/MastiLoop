@@ -34,6 +34,7 @@ interface CallStageModalProps {
   mediaNotice: string | null;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
+  remoteRelayVideoFrames?: Record<string, string>;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
   onToggleSpeaker: () => void;
@@ -74,8 +75,10 @@ const RemoteStreamView: React.FC<{
       }
       videoEl.muted = true;
       void videoEl.play().catch(() => {});
-      if (videoEl.readyState >= 2) {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
         onVideoFrameReady(true);
+      } else {
+        onVideoFrameReady(false);
       }
     } else {
       if (videoTrackKeyRef.current !== '' || videoEl.srcObject) {
@@ -140,8 +143,18 @@ const RemoteStreamView: React.FC<{
         autoPlay
         muted
         playsInline
-        onLoadedData={() => onVideoFrameReady(true)}
-        onPlaying={() => onVideoFrameReady(true)}
+        onLoadedMetadata={(e) => {
+          if (e.currentTarget.videoWidth > 0) onVideoFrameReady(true);
+        }}
+        onLoadedData={(e) => {
+          if (e.currentTarget.videoWidth > 0) onVideoFrameReady(true);
+        }}
+        onPlaying={(e) => {
+          if (e.currentTarget.videoWidth > 0) onVideoFrameReady(true);
+        }}
+        onResize={(e) => {
+          if (e.currentTarget.videoWidth > 0) onVideoFrameReady(true);
+        }}
         className={showVideo ? 'h-full w-full object-cover' : 'sr-only'}
       />
       <audio ref={audioRef} autoPlay playsInline className="sr-only" />
@@ -164,6 +177,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   mediaNotice,
   localStream,
   remoteStreams,
+  remoteRelayVideoFrames,
   onToggleAudio,
   onToggleVideo,
   onToggleSpeaker,
@@ -204,6 +218,13 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const shouldShowRemoteVideo = Boolean(
     remoteStreamEntry && hasRemoteVideoTrack && !remoteCameraOff,
   );
+  const rawRelayFrame =
+    (remoteParticipant?.id && remoteRelayVideoFrames?.[remoteParticipant.id]) ||
+    (session.peerUid && remoteRelayVideoFrames?.[session.peerUid]) ||
+    Object.values(remoteRelayVideoFrames ?? {})[0];
+  const activeRelayFrame = !remoteCameraOff ? rawRelayFrame : undefined;
+  const showNativeVideo = Boolean(shouldShowRemoteVideo && remoteVideoFrameReady);
+  const showRelayVideo = Boolean(!showNativeVideo && activeRelayFrame);
 
   const shareUrl =
     typeof window !== 'undefined'
@@ -297,7 +318,17 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {(!shouldShowRemoteVideo || !remoteVideoFrameReady) && (
+        {showRelayVideo && activeRelayFrame && (
+          <div className="absolute inset-0 z-[1]">
+            <img
+              src={activeRelayFrame}
+              alt={`${peerName} live video`}
+              className="h-full w-full object-cover"
+            />
+          </div>
+        )}
+
+        {!showNativeVideo && !showRelayVideo && (
           <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center space-y-5">
             <div className="relative flex items-center justify-center">
               <span

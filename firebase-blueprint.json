@@ -1035,6 +1035,375 @@
         }
       },
       "required": ["id", "threadId", "senderUid", "targetUid", "text", "isVoiceNote", "createdAt"]
+    },
+    "DailyPollVote": {
+      "title": "DailyPollVote",
+      "description": "User's vote on Today's Global Table stored at /dailyPollVotes/{voteId} where voteId is {topicId}_{voterUid}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic ID {topicId}_{voterUid}."
+        },
+        "topicId": {
+          "type": "string",
+          "enum": ["global_daily_table"],
+          "description": "Identifier for Today's Global Table topic."
+        },
+        "voterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase UID of the voter."
+        },
+        "optionId": {
+          "type": "string",
+          "enum": ["tea", "walk", "chat", "sketch"],
+          "description": "Selected daily poll option ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial vote."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest vote change."
+        }
+      },
+      "required": ["id", "topicId", "voterUid", "optionId", "createdAt", "updatedAt"]
+    },
+    "DailyNote": {
+      "title": "DailyNote",
+      "description": "Community note posted to Today's Global Table stored at /dailyNotes/{noteId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Daily note document ID."
+        },
+        "topicId": {
+          "type": "string",
+          "enum": ["global_daily_table"],
+          "description": "Identifier for Today's Global Table topic."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Author Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Author display name."
+        },
+        "authorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Author avatar initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Author avatar hex color."
+        },
+        "regionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Author broad country or region."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280,
+          "description": "Daily note content."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of note creation."
+        }
+      },
+      "required": [
+        "id",
+        "topicId",
+        "authorUid",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "regionLabel",
+        "text",
+        "createdAt"
+      ]
+    },
+    "CommunityMembership": {
+      "title": "CommunityMembership",
+      "description": "User membership in a community circle stored at /communityMemberships/{membershipId} where ID is {communityId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic ID {communityId}_{uid}."
+        },
+        "communityId": {
+          "type": "string",
+          "enum": ["com-nepal", "com-travel", "com-lang", "com-creative"],
+          "description": "Community circle ID."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Member Firebase UID."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "True while membership is active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when member joined."
+        }
+      },
+      "required": ["id", "communityId", "uid", "active", "createdAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Shared chat message inside a hangout room stored at /roomMessages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message document ID."
+        },
+        "roomId": {
+          "type": "string",
+          "enum": ["r-travel", "r-lang", "r-game-night", "r-tea"],
+          "description": "Target hangout room ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender Firebase UID."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Sender display name."
+        },
+        "senderInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Sender avatar initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Sender avatar hex color."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Room chat message text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of message creation."
+        }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "senderUid",
+        "senderName",
+        "senderInitials",
+        "avatarColor",
+        "text",
+        "createdAt"
+      ]
+    },
+    "TwoTruthsCard": {
+      "title": "TwoTruthsCard",
+      "description": "Community-submitted Two Truths and a Lie card stored at /twoTruths/{cardId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Card document ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published"],
+          "description": "Publication state for community feed."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Author Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Author display name."
+        },
+        "authorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Author initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Author avatar color."
+        },
+        "regionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Author broad country or region."
+        },
+        "statements": {
+          "type": "array",
+          "description": "Exactly 3 statements (5..180 chars each)."
+        },
+        "lieIndex": {
+          "type": "integer",
+          "description": "Index (0, 1, or 2) of the playful lie."
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280,
+          "description": "Reveal explanation note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of publication."
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "authorUid",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "regionLabel",
+        "statements",
+        "lieIndex",
+        "explanation",
+        "createdAt"
+      ]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Private user-submitted safety report stored at /safetyReports/{reportId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Report document ID."
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reporter Firebase UID."
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["person", "room", "message"],
+          "description": "Kind of reported target."
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Target document or user ID if known."
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of reported target."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Selected safety concern category."
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional context provided by reporter."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted"],
+          "description": "Immutable initial submission status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of report submission."
+        }
+      },
+      "required": [
+        "id",
+        "reporterUid",
+        "targetType",
+        "targetId",
+        "targetName",
+        "reason",
+        "details",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1089,6 +1458,30 @@
     "/directThreads/{threadId}/messages/{messageId}": {
       "schema": "DirectMessage",
       "description": "Messages belonging to a direct conversation thread."
+    },
+    "/dailyPollVotes/{voteId}": {
+      "schema": "DailyPollVote",
+      "description": "User votes for Today's Global Table daily check-in poll."
+    },
+    "/dailyNotes/{noteId}": {
+      "schema": "DailyNote",
+      "description": "Shared short notes posted to Today's Global Table."
+    },
+    "/communityMemberships/{membershipId}": {
+      "schema": "CommunityMembership",
+      "description": "User memberships in MastiLoop community circles."
+    },
+    "/roomMessages/{messageId}": {
+      "schema": "RoomMessage",
+      "description": "Live text chat messages inside MastiLoop hangout rooms."
+    },
+    "/twoTruths/{cardId}": {
+      "schema": "TwoTruthsCard",
+      "description": "Community-created Two Truths and a Lie cards."
+    },
+    "/safetyReports/{reportId}": {
+      "schema": "SafetyReport",
+      "description": "Owner-isolated safety reports submitted from profiles, rooms, or calls."
     }
   }
 }

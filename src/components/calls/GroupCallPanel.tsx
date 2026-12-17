@@ -36,6 +36,7 @@ interface GroupCallPanelProps {
   mediaNotice: string | null;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
+  remoteRelayVideoFrames?: Record<string, string>;
   onRequestJoinCall: (mode: CallMode) => void;
   onLeaveCall: () => void;
   onToggleAudio: () => void;
@@ -51,6 +52,7 @@ const ParticipantVideoTile: React.FC<{
   participant: CallParticipant;
   isSelf: boolean;
   stream?: MediaStream;
+  relayFrame?: string;
   speakerOn: boolean;
   unlockSignal: number;
   canModerate: boolean;
@@ -62,6 +64,7 @@ const ParticipantVideoTile: React.FC<{
   participant,
   isSelf,
   stream,
+  relayFrame,
   speakerOn,
   unlockSignal,
   canModerate,
@@ -153,6 +156,9 @@ const ParticipantVideoTile: React.FC<{
     };
   }, [stream, isSelf, speakerOn, unlockSignal, participant.id, onAudioBlockedChange]);
 
+  const showRelayFrame = Boolean(!isSelf && participant.videoEnabled && !showVideo && relayFrame);
+  const hasAnyVideo = showVideo || showRelayFrame;
+
   return (
     <div
       className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border p-3.5 ${
@@ -174,11 +180,18 @@ const ParticipantVideoTile: React.FC<{
           }
         />
       )}
+      {showRelayFrame && relayFrame && (
+        <img
+          src={relayFrame}
+          alt={`${participant.name} live video`}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      )}
       {!isSelf && stream && (
         <audio ref={audioRef} autoPlay playsInline className="sr-only" />
       )}
 
-      {!showVideo && (
+      {!hasAnyVideo && (
         <div className="flex flex-1 items-center justify-center py-4">
           <Avatar initials={participant.initials} color={participant.avatarColor} size="xl" />
         </div>
@@ -186,7 +199,7 @@ const ParticipantVideoTile: React.FC<{
 
       <div
         className={`relative z-10 flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 ${
-          showVideo || darkSurface
+          hasAnyVideo || darkSurface
             ? 'bg-[#141022]/80 text-white'
             : 'bg-white text-[#201C2B] border border-[#EFEBF9]'
         }`}
@@ -249,6 +262,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   mediaNotice,
   localStream,
   remoteStreams,
+  remoteRelayVideoFrames,
   onRequestJoinCall,
   onLeaveCall,
   onToggleAudio,
@@ -460,6 +474,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
               participant={p}
               isSelf={isSelf}
               stream={isSelf ? localStream ?? undefined : remoteStreams[p.id]}
+              relayFrame={isSelf ? undefined : remoteRelayVideoFrames?.[p.id]}
               speakerOn={speakerOn}
               unlockSignal={unlockSignal}
               canModerate

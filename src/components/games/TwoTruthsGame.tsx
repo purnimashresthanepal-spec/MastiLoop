@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, CheckCircle2, XCircle, PlusCircle } from 'lucide-react';
 import type { TwoTruthsItem, UserProfile } from '../../types';
 import { evaluateTwoTruthsGuess, validateTwoTruthsSubmission } from '../../utils/appLogic';
+import { COMMUNITY_LIMITS } from '../../utils/communityLogic';
 import { Avatar } from '../Avatar';
 
 interface TwoTruthsGameProps {
@@ -245,6 +246,7 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
               <input
                 id={`tt-stmt-${field.idx}`}
                 type="text"
+                maxLength={COMMUNITY_LIMITS.TWO_TRUTHS_STMT_MAX}
                 value={field.value}
                 onChange={(e) => {
                   field.set(e.target.value);
@@ -274,6 +276,7 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
             <input
               id="tt-explanation"
               type="text"
+              maxLength={COMMUNITY_LIMITS.TWO_TRUTHS_EXPLANATION_MAX}
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
               placeholder="Explain the funny story behind the lie"

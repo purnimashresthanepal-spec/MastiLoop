@@ -133,6 +133,12 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
   assert.match(rulesText, /match \/signals\/\{signalId\}/);
   assert.match(rulesText, /match \/directThreads\/\{threadId\}/);
   assert.match(rulesText, /match \/messages\/\{messageId\}/);
+  assert.match(rulesText, /match \/dailyPollVotes\/\{voteId\}/);
+  assert.match(rulesText, /match \/dailyNotes\/\{noteId\}/);
+  assert.match(rulesText, /match \/communityMemberships\/\{membershipId\}/);
+  assert.match(rulesText, /match \/roomMessages\/\{messageId\}/);
+  assert.match(rulesText, /match \/twoTruths\/\{cardId\}/);
+  assert.match(rulesText, /match \/safetyReports\/\{reportId\}/);
   assert.match(rulesText, /resource == null/);
   assert.match(rulesText, /resource != null/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
@@ -511,6 +517,206 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
       messageId: 'msg_1',
       payload: baseMessage,
       participants: ['user-1', 'user-2'],
+    }),
+    'ALLOW',
+  );
+});
+
+function evaluateDirtyDozenStage56Write(params: {
+  auth: MockAuth | null;
+  collection: 'dailyPollVotes' | 'communityMemberships' | 'roomMessages' | 'twoTruths' | 'safetyReports';
+  docId: string;
+  payload: Record<string, unknown>;
+  operation?: 'create' | 'update' | 'delete';
+}): 'ALLOW' | 'PERMISSION_DENIED' {
+  const { auth, collection, docId, payload, operation = 'create' } = params;
+  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(docId) || docId.length > 200) return 'PERMISSION_DENIED';
+
+  if (collection === 'safetyReports') {
+    if (operation !== 'create') return 'PERMISSION_DENIED';
+    const required = blueprint.entities.SafetyReport.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (Object.keys(payload).length !== required.length) return 'PERMISSION_DENIED';
+    if (payload.id !== docId || payload.reporterUid !== auth.uid) return 'PERMISSION_DENIED';
+    if (payload.status !== 'submitted' || payload.createdAt !== 'SERVER_TIME') return 'PERMISSION_DENIED';
+    if (!['person', 'room', 'message'].includes(String(payload.targetType))) return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  if (collection === 'dailyPollVotes') {
+    if (operation === 'create') {
+      const required = blueprint.entities.DailyPollVote.required ?? [];
+      for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+      if (payload.id !== docId || payload.id !== `${payload.topicId}_${payload.voterUid}`) {
+        return 'PERMISSION_DENIED';
+      }
+      if (payload.voterUid !== auth.uid || payload.topicId !== 'global_daily_table') {
+        return 'PERMISSION_DENIED';
+      }
+      if (!['tea', 'walk', 'chat', 'sketch'].includes(String(payload.optionId))) {
+        return 'PERMISSION_DENIED';
+      }
+      if (payload.createdAt !== 'SERVER_TIME' || payload.updatedAt !== 'SERVER_TIME') {
+        return 'PERMISSION_DENIED';
+      }
+      return 'ALLOW';
+    }
+  }
+
+  if (collection === 'communityMemberships') {
+    if (operation === 'update') return 'PERMISSION_DENIED';
+    const required = blueprint.entities.CommunityMembership.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.uid !== auth.uid || payload.id !== `${payload.communityId}_${payload.uid}`) {
+      return 'PERMISSION_DENIED';
+    }
+    if (!['com-nepal', 'com-travel', 'com-lang', 'com-creative'].includes(String(payload.communityId))) {
+      return 'PERMISSION_DENIED';
+    }
+    if (payload.active !== true || payload.createdAt !== 'SERVER_TIME') return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  if (collection === 'roomMessages') {
+    if (operation === 'update') return 'PERMISSION_DENIED';
+    const required = blueprint.entities.RoomMessage.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.senderUid !== auth.uid || payload.id !== docId) return 'PERMISSION_DENIED';
+    if (!['r-travel', 'r-lang', 'r-game-night', 'r-tea'].includes(String(payload.roomId))) {
+      return 'PERMISSION_DENIED';
+    }
+    if (typeof payload.text !== 'string' || payload.text.length < 1 || payload.text.length > 1000) {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+
+  if (collection === 'twoTruths') {
+    if (operation === 'update') return 'PERMISSION_DENIED';
+    const required = blueprint.entities.TwoTruthsCard.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.authorUid !== auth.uid || payload.status !== 'published') return 'PERMISSION_DENIED';
+    if (!Array.isArray(payload.statements) || payload.statements.length !== 3) return 'PERMISSION_DENIED';
+    if (![0, 1, 2].includes(Number(payload.lieIndex))) return 'PERMISSION_DENIED';
+    if (payload.statements.some((s) => typeof s !== 'string' || s.length < 5 || s.length > 180)) {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+
+  return 'PERMISSION_DENIED';
+}
+
+test('Stage 5-6 Dirty Dozen adversarial payloads enforce strict ownership, schemas, and immutability', () => {
+  const authed: MockAuth = { uid: 'user-1', token: { email_verified: true } };
+
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'dailyPollVotes',
+      docId: 'global_daily_table_user-2',
+      payload: {
+        id: 'global_daily_table_user-2',
+        topicId: 'global_daily_table',
+        voterUid: 'user-2',
+        optionId: 'tea',
+        createdAt: 'SERVER_TIME',
+        updatedAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'communityMemberships',
+      docId: 'com-fake_user-1',
+      payload: {
+        id: 'com-fake_user-1',
+        communityId: 'com-fake',
+        uid: 'user-1',
+        active: true,
+        createdAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'roomMessages',
+      docId: 'rm_1',
+      payload: {
+        id: 'rm_1',
+        roomId: 'r-tea',
+        senderUid: 'user-1',
+        senderName: 'Maya',
+        senderInitials: 'MA',
+        avatarColor: '#6C4CF1',
+        text: 'X'.repeat(1001),
+        createdAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'twoTruths',
+      docId: 'tt_1',
+      payload: {
+        id: 'tt_1',
+        status: 'published',
+        authorUid: 'user-1',
+        authorName: 'Maya',
+        authorInitials: 'MA',
+        avatarColor: '#6C4CF1',
+        regionLabel: 'Nepal',
+        statements: ['Short', 'Valid statement two here', 'Valid statement three here'],
+        lieIndex: 4,
+        explanation: 'Reveal note',
+        createdAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  const validReport = {
+    id: 'rep_1',
+    reporterUid: 'user-1',
+    targetType: 'person',
+    targetId: 'user-2',
+    targetName: 'Kenji',
+    reason: 'Spam',
+    details: 'Repeated link',
+    status: 'submitted',
+    createdAt: 'SERVER_TIME',
+  };
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'safetyReports',
+      docId: 'rep_1',
+      payload: validReport,
+      operation: 'delete',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'safetyReports',
+      docId: 'rep_1',
+      payload: { ...validReport, status: 'resolved' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'safetyReports',
+      docId: 'rep_1',
+      payload: validReport,
     }),
     'ALLOW',
   );

@@ -25,6 +25,7 @@ import {
 } from '../services/callSignalingService';
 import {
   buildRtcConfiguration,
+  computeRelayVideoDimensions,
   createDirectCallId,
   createIceCandidateBuffer,
   decodePcmBase64ToFloat32,
@@ -33,6 +34,7 @@ import {
   encodePcmFloat32ToBase64,
   extractPeerInfoFromCallDoc,
   hasTurnRelayServer,
+  isSafeRelayVideoFrame,
   mapMediaErrorMessage,
   mergeRtcIceServers,
   removeCallParticipant,
@@ -227,6 +229,7 @@ export function useCallSession(
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteRelayVideoFrames, setRemoteRelayVideoFrames] = useState<Record<string, string>>({});
   const [incomingCall, setIncomingCall] = useState<IncomingCallAlert | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -261,6 +264,10 @@ export function useCallSession(
   const relayMuteGainRef = useRef<GainNode | null>(null);
   const relayMicCloneRef = useRef<MediaStream | null>(null);
   const relayNextPlayTimeRef = useRef<number>(0);
+  const relayVideoTimerRef = useRef<number | null>(null);
+  const relayVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const relayCanvasElRef = useRef<HTMLCanvasElement | null>(null);
+  const relayVideoTrackIdRef = useRef<string>('');
   const speakerOnRef = useRef(true);
 
   activeCallRef.current = activeCall;
@@ -284,6 +291,24 @@ export function useCallSession(
     roomUnsubsRef.current = [];
   }, []);
 
+  const stopVideoRelayCapture = useCallback(() => {
+    if (relayVideoTimerRef.current !== null) {
+      window.clearInterval(relayVideoTimerRef.current);
+      relayVideoTimerRef.current = null;
+    }
+    if (relayVideoElRef.current) {
+      try {
+        relayVideoElRef.current.pause();
+        relayVideoElRef.current.srcObject = null;
+      } catch {
+        // Ignore cleanup errors
+      }
+      relayVideoElRef.current = null;
+    }
+    relayCanvasElRef.current = null;
+    relayVideoTrackIdRef.current = '';
+  }, []);
+
   const stopAudioRelay = useCallback(() => {
     if (relayFallbackTimerRef.current !== null) {
       window.clearTimeout(relayFallbackTimerRef.current);
@@ -291,6 +316,8 @@ export function useCallSession(
     }
     relayActiveRef.current = false;
     webrtcConnectedRef.current = false;
+    stopVideoRelayCapture();
+    setRemoteRelayVideoFrames({});
     if (relayProcessorRef.current) {
       try {
         relayProcessorRef.current.onaudioprocess = null;
@@ -337,7 +364,7 @@ export function useCallSession(
       }
       relayChannelIdRef.current = null;
     }
-  }, []);
+  }, [stopVideoRelayCapture]);
 
   const stopLocalMedia = useCallback(() => {
     if (localStreamRef.current) {
@@ -520,6 +547,69 @@ export function useCallSession(
     [ensureRelayAudioContext],
   );
 
+  const startVideoRelayCapture = useCallback((channelId: string) => {
+    if (typeof document === 'undefined' || relayVideoTimerRef.current !== null) return;
+    const videoEl = document.createElement('video');
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.autoplay = true;
+    const canvas = document.createElement('canvas');
+    relayVideoElRef.current = videoEl;
+    relayCanvasElRef.current = canvas;
+    relayVideoTrackIdRef.current = '';
+
+    relayVideoTimerRef.current = window.setInterval(() => {
+      if (
+        !relayActiveRef.current ||
+        webrtcConnectedRef.current ||
+        !videoEnabledRef.current
+      ) {
+        return;
+      }
+      if (document.visibilityState === 'hidden') return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 256 * 1024) {
+        return;
+      }
+      const liveTrack = localStreamRef.current
+        ?.getVideoTracks()
+        .find((t) => t.enabled && t.readyState !== 'ended');
+      if (!liveTrack) return;
+
+      if (relayVideoTrackIdRef.current !== liveTrack.id) {
+        relayVideoTrackIdRef.current = liveTrack.id;
+        videoEl.srcObject = new MediaStream([liveTrack]);
+        void videoEl.play().catch(() => {});
+      }
+
+      if (videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) {
+        return;
+      }
+
+      const dims = computeRelayVideoDimensions(videoEl.videoWidth, videoEl.videoHeight, 360);
+      if (canvas.width !== dims.width) canvas.width = dims.width;
+      if (canvas.height !== dims.height) canvas.height = dims.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(videoEl, 0, 0, dims.width, dims.height);
+      try {
+        const frame = canvas.toDataURL('image/jpeg', 0.55);
+        if (isSafeRelayVideoFrame(frame)) {
+          ws.send(
+            JSON.stringify({
+              type: 'call:video-frame',
+              channelId,
+              fromId: selfIdRef.current || 'peer',
+              frame,
+            }),
+          );
+        }
+      } catch {
+        // Ignore transient canvas encode errors
+      }
+    }, 120);
+  }, []);
+
   const activateAudioRelayFallback = useCallback(
     (channelId: string) => {
       if (webrtcConnectedRef.current) return;
@@ -539,6 +629,7 @@ export function useCallSession(
       }
       relayActiveRef.current = true;
       startAudioRelayCapture(channelId);
+      startVideoRelayCapture(channelId);
       setActiveCall((prev) =>
         prev
           ? {
@@ -552,10 +643,28 @@ export function useCallSession(
       );
       setMediaNotice((prev) =>
         prev ||
-        'Direct P2P blocked by office/home network — voice audio is flowing through secure server relay.',
+        'Direct P2P blocked by office/home network — voice & video are flowing through secure server relay.',
       );
     },
-    [sendWs, startAudioRelayCapture],
+    [sendWs, startAudioRelayCapture, startVideoRelayCapture],
+  );
+
+  const scheduleRelayFallback = useCallback(
+    (channelId: string) => {
+      if (webrtcConnectedRef.current) return;
+      if (relayChannelIdRef.current !== channelId) {
+        relayChannelIdRef.current = channelId;
+        sendWs({ type: 'call:relay-join', channelId });
+      }
+      if (relayFallbackTimerRef.current !== null) return;
+      relayFallbackTimerRef.current = window.setTimeout(() => {
+        relayFallbackTimerRef.current = null;
+        if (!webrtcConnectedRef.current && activeCallRef.current) {
+          activateAudioRelayFallback(channelId);
+        }
+      }, 4500);
+    },
+    [activateAudioRelayFallback, sendWs],
   );
 
   const attachConnectionMonitors = useCallback(
@@ -603,6 +712,8 @@ export function useCallSession(
           }
           if (relayActiveRef.current) {
             relayActiveRef.current = false;
+            stopVideoRelayCapture();
+            setRemoteRelayVideoFrames({});
             setMediaNotice((prev) =>
               prev && prev.includes('secure server relay') ? null : prev,
             );
@@ -675,7 +786,7 @@ export function useCallSession(
         }
       };
     },
-    [activateAudioRelayFallback],
+    [activateAudioRelayFallback, stopVideoRelayCapture],
   );
 
   const flushPendingCandidates = useCallback(async (remoteId: string, pc: RTCPeerConnection) => {
@@ -961,6 +1072,7 @@ export function useCallSession(
             if (!relayActiveRef.current) {
               relayActiveRef.current = true;
               startAudioRelayCapture(channelId);
+              startVideoRelayCapture(channelId);
               setActiveCall((prev) =>
                 prev
                   ? {
@@ -974,6 +1086,49 @@ export function useCallSession(
               );
             }
             playIncomingRelayFrame(sampleRate, pcm);
+          }
+          return;
+        }
+
+        if (type === 'call:video-frame') {
+          const channelId = String(msg.channelId || '');
+          const fromId = String(msg.fromId || '');
+          const frame = msg.frame;
+          if (relayChannelIdRef.current !== channelId || webrtcConnectedRef.current) {
+            return;
+          }
+          if (frame === '') {
+            if (fromId) {
+              setRemoteRelayVideoFrames((prev) => {
+                if (!(fromId in prev)) return prev;
+                const next = { ...prev };
+                delete next[fromId];
+                return next;
+              });
+            }
+            return;
+          }
+          if (isSafeRelayVideoFrame(frame) && fromId) {
+            if (!relayActiveRef.current) {
+              relayActiveRef.current = true;
+              startAudioRelayCapture(channelId);
+              startVideoRelayCapture(channelId);
+              setActiveCall((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: deriveCallPhaseFromConnection({
+                        currentPhase: prev.phase,
+                        relayFallbackActive: true,
+                      }),
+                    }
+                  : prev,
+              );
+            }
+            setRemoteRelayVideoFrames((prev) => ({
+              ...prev,
+              [fromId]: frame,
+            }));
           }
           return;
         }
@@ -1004,6 +1159,9 @@ export function useCallSession(
               createWsPeerConnection(p.id, channelId, true);
             }
           });
+          if (hasRemote) {
+            scheduleRelayFallback(channelId);
+          }
           return;
         }
 
@@ -1021,6 +1179,7 @@ export function useCallSession(
           setActiveCall((prev) =>
             prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
           );
+          scheduleRelayFallback(channelId);
           return;
         }
 
@@ -1045,6 +1204,12 @@ export function useCallSession(
             delete next[participantId];
             return next;
           });
+          setRemoteRelayVideoFrames((prev) => {
+            if (!(participantId in prev)) return prev;
+            const next = { ...prev };
+            delete next[participantId];
+            return next;
+          });
           return;
         }
 
@@ -1057,13 +1222,22 @@ export function useCallSession(
           ) {
             return;
           }
+          const remoteVideoOn = Boolean(msg.videoEnabled);
           setParticipants((prev) =>
             updateParticipantMedia(prev, participantId, {
               audioEnabled: Boolean(msg.audioEnabled),
-              videoEnabled: Boolean(msg.videoEnabled),
+              videoEnabled: remoteVideoOn,
               handRaised: Boolean(msg.handRaised),
             }),
           );
+          if (!remoteVideoOn) {
+            setRemoteRelayVideoFrames((prev) => {
+              if (!(participantId in prev)) return prev;
+              const next = { ...prev };
+              delete next[participantId];
+              return next;
+            });
+          }
           return;
         }
 
@@ -1176,8 +1350,10 @@ export function useCallSession(
     endCall,
     flushPendingCandidates,
     playIncomingRelayFrame,
+    scheduleRelayFallback,
     sendWs,
     startAudioRelayCapture,
+    startVideoRelayCapture,
     stopAudioRelay,
     stopLocalMedia,
   ]);
@@ -1457,17 +1633,7 @@ export function useCallSession(
         );
 
         const scheduleRelayFallbackIfNotConnected = () => {
-          if (relayChannelIdRef.current !== callId) {
-            relayChannelIdRef.current = callId;
-            sendWs({ type: 'call:relay-join', channelId: callId });
-          }
-          if (relayFallbackTimerRef.current !== null) return;
-          relayFallbackTimerRef.current = window.setTimeout(() => {
-            relayFallbackTimerRef.current = null;
-            if (!webrtcConnectedRef.current && activeCallRef.current?.callId === callId) {
-              activateAudioRelayFallback(callId);
-            }
-          }, 4500);
+          scheduleRelayFallback(callId);
         };
 
         let lastAppliedOfferSdp = options.offerSdp || '';
@@ -1691,12 +1857,17 @@ export function useCallSession(
             onToastRef.current('A room host muted your microphone.', 'warning');
           }
 
+          let hasRemoteGroupMember = false;
           list.forEach((p) => {
             if (p.id !== uid) {
+              hasRemoteGroupMember = true;
               const shouldInitiate = uid < p.id;
               createFirestoreRoomPeerConnection(roomId, uid, p.id, shouldInitiate);
             }
           });
+          if (hasRemoteGroupMember) {
+            scheduleRelayFallback(options.channelId);
+          }
         });
 
         const unsubSigs = subscribeToFirestoreRoomSignals(roomId, uid, async (sig) => {
@@ -1787,7 +1958,6 @@ export function useCallSession(
     },
     [
       acquireUserMedia,
-      activateAudioRelayFallback,
       addIceCandidateSafely,
       cleanupFirestoreDirectListeners,
       cleanupFirestoreRoomListeners,
@@ -1800,6 +1970,7 @@ export function useCallSession(
       profile.avatarInitials,
       profile.displayName,
       profile.photoURL,
+      scheduleRelayFallback,
       sendWs,
       stopAudioRelay,
       stopLocalMedia,
@@ -1908,7 +2079,9 @@ export function useCallSession(
       const existingVideo = localStreamRef.current?.getVideoTracks() ?? [];
       if (existingVideo.length === 0 && navigator.mediaDevices?.getUserMedia) {
         try {
-          const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+          });
           const camTrack = camStream.getVideoTracks()[0];
           if (camTrack) {
             if (!localStreamRef.current) {
@@ -1919,8 +2092,29 @@ export function useCallSession(
               setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
             }
             const activeLocal = localStreamRef.current;
-            for (const pc of peersRef.current.values()) {
+            for (const [remoteId, pc] of peersRef.current.entries()) {
               await replaceOrAttachLocalTrack(pc, camTrack, activeLocal);
+              if (pc.signalingState === 'stable') {
+                try {
+                  const offer = await pc.createOffer();
+                  await pc.setLocalDescription(offer);
+                  const sdp = pc.localDescription?.sdp;
+                  if (sdp) {
+                    if (current.transport === 'firestore' && current.kind === 'direct' && current.callId && current.isCaller) {
+                      void updateDirectCallOfferSdp(current.callId, sdp);
+                    } else if (current.transport === 'ws') {
+                      sendWs({
+                        type: 'call:signal',
+                        channelId: current.channelId,
+                        targetId: remoteId,
+                        signal: { sdp: pc.localDescription },
+                      });
+                    }
+                  }
+                } catch {
+                  // Ignore renegotiation race
+                }
+              }
             }
             setMediaNotice(null);
           }
@@ -1936,10 +2130,21 @@ export function useCallSession(
           t.enabled = true;
         });
       }
+      if (relayActiveRef.current && relayChannelIdRef.current) {
+        startVideoRelayCapture(relayChannelIdRef.current);
+      }
     } else {
       localStreamRef.current?.getVideoTracks().forEach((t) => {
         t.enabled = false;
       });
+      if (relayActiveRef.current && relayChannelIdRef.current) {
+        sendWs({
+          type: 'call:video-frame',
+          channelId: relayChannelIdRef.current,
+          fromId: selfIdRef.current || 'peer',
+          frame: '',
+        });
+      }
     }
 
     setVideoEnabled(nextVideo);
@@ -1977,7 +2182,7 @@ export function useCallSession(
         handRaised: handRaisedRef.current,
       });
     }
-  }, [sendWs]);
+  }, [sendWs, startVideoRelayCapture]);
 
   const toggleHandRaised = useCallback(() => {
     const current = activeCallRef.current;
@@ -2070,6 +2275,7 @@ export function useCallSession(
     elapsedSeconds,
     localStream,
     remoteStreams,
+    remoteRelayVideoFrames,
     incomingCall,
     startCall,
     endCall,

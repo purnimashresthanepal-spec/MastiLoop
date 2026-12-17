@@ -629,6 +629,241 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidDailyPollVote(data, voteId) {
+      return data.keys().hasAll([
+        'id',
+        'topicId',
+        'voterUid',
+        'optionId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'topicId',
+        'voterUid',
+        'optionId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == voteId
+      && data.id.size() >= 5
+      && data.id.size() <= 200
+      && data.topicId == 'global_daily_table'
+      && isValidId(data.voterUid)
+      && data.id == (data.topicId + '_' + data.voterUid)
+      && data.optionId in ['tea', 'walk', 'chat', 'sketch']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyNote(data, noteId) {
+      return data.keys().hasAll([
+        'id',
+        'topicId',
+        'authorUid',
+        'authorName',
+        'authorInitials',
+        'avatarColor',
+        'regionLabel',
+        'text',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'topicId',
+        'authorUid',
+        'authorName',
+        'authorInitials',
+        'avatarColor',
+        'regionLabel',
+        'text',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == noteId
+      && isValidId(data.id)
+      && data.id.size() <= 128
+      && data.topicId == 'global_daily_table'
+      && isValidId(data.authorUid)
+      && data.authorName is string
+      && data.authorName.size() >= 1
+      && data.authorName.size() <= 28
+      && data.authorInitials is string
+      && data.authorInitials.size() >= 1
+      && data.authorInitials.size() <= 4
+      && isValidHexColor(data.avatarColor)
+      && data.regionLabel is string
+      && data.regionLabel.size() >= 1
+      && data.regionLabel.size() <= 64
+      && data.text is string
+      && data.text.size() >= 1
+      && data.text.size() <= 280
+      && data.createdAt is timestamp;
+    }
+
+    function isValidCommunityMembership(data, membershipId) {
+      return data.keys().hasAll(['id', 'communityId', 'uid', 'active', 'createdAt'])
+      && data.keys().hasOnly(['id', 'communityId', 'uid', 'active', 'createdAt'])
+      && data.id is string
+      && data.id == membershipId
+      && data.id.size() >= 5
+      && data.id.size() <= 200
+      && data.communityId in ['com-nepal', 'com-travel', 'com-lang', 'com-creative']
+      && isValidId(data.uid)
+      && data.id == (data.communityId + '_' + data.uid)
+      && data.active is bool
+      && data.active == true
+      && data.createdAt is timestamp;
+    }
+
+    function isValidRoomMessage(data, messageId) {
+      return data.keys().hasAll([
+        'id',
+        'roomId',
+        'senderUid',
+        'senderName',
+        'senderInitials',
+        'avatarColor',
+        'text',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'roomId',
+        'senderUid',
+        'senderName',
+        'senderInitials',
+        'avatarColor',
+        'text',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == messageId
+      && isValidId(data.id)
+      && data.id.size() <= 128
+      && data.roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']
+      && isValidId(data.senderUid)
+      && data.senderName is string
+      && data.senderName.size() >= 1
+      && data.senderName.size() <= 28
+      && data.senderInitials is string
+      && data.senderInitials.size() >= 1
+      && data.senderInitials.size() <= 4
+      && isValidHexColor(data.avatarColor)
+      && data.text is string
+      && data.text.size() >= 1
+      && data.text.size() <= 1000
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTwoTruthsCard(data, cardId) {
+      return data.keys().hasAll([
+        'id',
+        'status',
+        'authorUid',
+        'authorName',
+        'authorInitials',
+        'avatarColor',
+        'regionLabel',
+        'statements',
+        'lieIndex',
+        'explanation',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'status',
+        'authorUid',
+        'authorName',
+        'authorInitials',
+        'avatarColor',
+        'regionLabel',
+        'statements',
+        'lieIndex',
+        'explanation',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == cardId
+      && isValidId(data.id)
+      && data.id.size() <= 128
+      && data.status == 'published'
+      && isValidId(data.authorUid)
+      && data.authorName is string
+      && data.authorName.size() >= 1
+      && data.authorName.size() <= 28
+      && data.authorInitials is string
+      && data.authorInitials.size() >= 1
+      && data.authorInitials.size() <= 4
+      && isValidHexColor(data.avatarColor)
+      && data.regionLabel is string
+      && data.regionLabel.size() >= 1
+      && data.regionLabel.size() <= 64
+      && data.statements is list
+      && data.statements.size() == 3
+      && data.statements[0] is string
+      && data.statements[0].size() >= 5
+      && data.statements[0].size() <= 180
+      && data.statements[1] is string
+      && data.statements[1].size() >= 5
+      && data.statements[1].size() <= 180
+      && data.statements[2] is string
+      && data.statements[2].size() >= 5
+      && data.statements[2].size() <= 180
+      && data.lieIndex is int
+      && data.lieIndex >= 0
+      && data.lieIndex <= 2
+      && data.explanation is string
+      && data.explanation.size() >= 1
+      && data.explanation.size() <= 280
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSafetyReport(data, reportId) {
+      return data.keys().hasAll([
+        'id',
+        'reporterUid',
+        'targetType',
+        'targetId',
+        'targetName',
+        'reason',
+        'details',
+        'status',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'reporterUid',
+        'targetType',
+        'targetId',
+        'targetName',
+        'reason',
+        'details',
+        'status',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == reportId
+      && isValidId(data.id)
+      && data.id.size() <= 128
+      && isValidId(data.reporterUid)
+      && data.targetType in ['person', 'room', 'message']
+      && data.targetId is string
+      && data.targetId.size() <= 128
+      && data.targetName is string
+      && data.targetName.size() >= 1
+      && data.targetName.size() <= 80
+      && data.reason is string
+      && data.reason.size() >= 1
+      && data.reason.size() <= 120
+      && data.details is string
+      && data.details.size() <= 1000
+      && data.status == 'submitted'
+      && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedUser() && (
         request.auth.uid == userId
@@ -1271,6 +1506,101 @@ service cloud.firestore {
           && isVerifiedUser()
           && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
       }
+    }
+
+    match /dailyPollVotes/{voteId} {
+      allow get: if isValidId(voteId)
+        && isVerifiedUser()
+        && (resource == null || existing().topicId == 'global_daily_table');
+      allow list: if isVerifiedUser() && existing().topicId == 'global_daily_table';
+      allow create: if isValidId(voteId)
+        && isVerifiedUser()
+        && isValidDailyPollVote(incoming(), voteId)
+        && incoming().voterUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(voteId)
+        && isVerifiedUser()
+        && isValidDailyPollVote(incoming(), voteId)
+        && existing().voterUid == request.auth.uid
+        && incoming().voterUid == existing().voterUid
+        && incoming().topicId == existing().topicId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['optionId', 'updatedAt']);
+      allow delete: if isValidId(voteId) && isVerifiedUser() && existing().voterUid == request.auth.uid;
+    }
+
+    match /dailyNotes/{noteId} {
+      allow get: if isValidId(noteId)
+        && isVerifiedUser()
+        && (resource == null || existing().topicId == 'global_daily_table');
+      allow list: if isVerifiedUser() && existing().topicId == 'global_daily_table';
+      allow create: if isValidId(noteId)
+        && isVerifiedUser()
+        && isValidDailyNote(incoming(), noteId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(noteId) && isVerifiedUser() && existing().authorUid == request.auth.uid;
+    }
+
+    match /communityMemberships/{membershipId} {
+      allow get: if isValidId(membershipId)
+        && isVerifiedUser()
+        && (resource == null || existing().active == true || existing().uid == request.auth.uid);
+      allow list: if isVerifiedUser() && (existing().active == true || existing().uid == request.auth.uid);
+      allow create: if isValidId(membershipId)
+        && isVerifiedUser()
+        && isValidCommunityMembership(incoming(), membershipId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(membershipId) && isVerifiedUser() && existing().uid == request.auth.uid;
+    }
+
+    match /roomMessages/{messageId} {
+      allow get: if isValidId(messageId)
+        && isVerifiedUser()
+        && (resource == null || existing().roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']);
+      allow list: if isVerifiedUser() && existing().roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea'];
+      allow create: if isValidId(messageId)
+        && isVerifiedUser()
+        && isValidRoomMessage(incoming(), messageId)
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerifiedUser() && existing().senderUid == request.auth.uid;
+    }
+
+    match /twoTruths/{cardId} {
+      allow get: if isValidId(cardId)
+        && isVerifiedUser()
+        && (resource == null || existing().status == 'published' || existing().authorUid == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().status == 'published';
+      allow create: if isValidId(cardId)
+        && isVerifiedUser()
+        && isValidTwoTruthsCard(incoming(), cardId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(cardId) && isVerifiedUser() && existing().authorUid == request.auth.uid;
+    }
+
+    match /safetyReports/{reportId} {
+      allow get: if isValidId(reportId)
+        && isVerifiedUser()
+        && resource != null
+        && existing().reporterUid == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().reporterUid == request.auth.uid;
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidSafetyReport(incoming(), reportId)
+        && incoming().reporterUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

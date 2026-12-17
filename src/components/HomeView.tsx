@@ -17,6 +17,7 @@ import {
 import { DAILY_POLL_OPTIONS, DAILY_PROMPT_TITLE } from '../data/seedData';
 import type {
   Community,
+  DailyPollOption,
   DailyPromptReply,
   FriendRequestItem,
   GameId,
@@ -40,6 +41,7 @@ interface HomeViewProps {
   joinedCommunityIds: string[];
   rooms: Room[];
   blockedIds: string[];
+  dailyPollOptions?: DailyPollOption[];
   dailyPollVoteId: string | null;
   dailyPromptReplies: DailyPromptReply[];
   selfUid?: string;
@@ -71,6 +73,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   joinedCommunityIds,
   rooms,
   blockedIds,
+  dailyPollOptions = DAILY_POLL_OPTIONS,
   dailyPollVoteId,
   dailyPromptReplies,
   selfUid,
@@ -118,8 +121,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return sortPeopleForDirectory(candidates, incomingFromSet, outgoingToSet, friendSet);
   }, [people, selfUid, blockedIds, incomingFromSet, outgoingToSet, friendSet]);
   const pollResults = useMemo(
-    () => computePollResults(DAILY_POLL_OPTIONS, dailyPollVoteId),
-    [dailyPollVoteId],
+    () => computePollResults(dailyPollOptions, dailyPollVoteId),
+    [dailyPollOptions, dailyPollVoteId],
   );
   const featuredRooms = rooms.slice(0, 2);
   const featuredCommunities = communities.slice(0, 2);

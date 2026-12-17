@@ -435,6 +435,32 @@ async function startServer() {
         }
         return;
       }
+
+      if (type === 'call:video-frame') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) return;
+        if (socketRelayChannel.get(ws) !== channelId) return;
+        const rawFrame = typeof msg.frame === 'string' ? msg.frame : '';
+        const isStopMarker = rawFrame === '';
+        const isValidDataImage =
+          rawFrame.length <= 98304 &&
+          (rawFrame.startsWith('data:image/jpeg;base64,') ||
+            rawFrame.startsWith('data:image/webp;base64,'));
+        if (!isStopMarker && !isValidDataImage) return;
+        const fromId = sanitizeText(msg.fromId, meta.clientId, 64);
+        const members = relayChannels.get(channelId);
+        if (!members) return;
+        for (const peerWs of members) {
+          if (peerWs === ws) continue;
+          sendJson(peerWs, {
+            type: 'call:video-frame',
+            channelId,
+            fromId,
+            frame: rawFrame,
+          });
+        }
+        return;
+      }
     });
 
     ws.on('close', () => {

@@ -11,7 +11,11 @@ import {
   Users,
 } from 'lucide-react';
 import { auth } from './firebase';
-import { INITIAL_APP_STATE, INITIAL_TWO_TRUTHS } from './data/seedData';
+import {
+  DAILY_POLL_OPTIONS,
+  INITIAL_APP_STATE,
+  INITIAL_TWO_TRUTHS,
+} from './data/seedData';
 import type {
   AppState,
   AuthAccountInfo,
@@ -71,6 +75,20 @@ import {
   subscribeToDirectThreads,
   subscribeToThreadMessages,
 } from './services/chatService';
+import {
+  castDailyPollVoteInFirestore,
+  postDailyNoteToFirestore,
+  publishTwoTruthsToFirestore,
+  sendRoomMessageToFirestore,
+  setCommunityMembershipInFirestore,
+  submitSafetyReportToFirestore,
+  subscribeToCommunityMemberships,
+  subscribeToDailyNotes,
+  subscribeToDailyPollVotes,
+  subscribeToRoomMessages,
+  subscribeToSafetyReports,
+  subscribeToTwoTruthsCards,
+} from './services/communityService';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
@@ -81,6 +99,20 @@ import {
   type FirestoreDirectMessageDoc,
   type FirestoreDirectThreadDoc,
 } from './utils/chatLogic';
+import {
+  mapFirestoreSafetyReports,
+  mergeCommunityMemberCounts,
+  mergeLiveDailyNotes,
+  mergeLiveDailyPollVotes,
+  mergeLiveTwoTruths,
+  mergeRoomWithLiveMessages,
+  type FirestoreCommunityMembershipRecord,
+  type FirestoreDailyNoteRecord,
+  type FirestoreDailyPollVoteRecord,
+  type FirestoreRoomMessageRecord,
+  type FirestoreSafetyReportRecord,
+  type FirestoreTwoTruthsRecord,
+} from './utils/communityLogic';
 import {
   mergeRemoteAndRequestPeople,
   splitFriendRequestsForUser,
@@ -203,6 +235,15 @@ export default function App() {
     Record<string, FirestoreDirectMessageDoc[]>
   >({});
   const [liveDraftConversations, setLiveDraftConversations] = useState<Conversation[]>([]);
+  const [livePollVotes, setLivePollVotes] = useState<FirestoreDailyPollVoteRecord[]>([]);
+  const [liveDailyNotes, setLiveDailyNotes] = useState<FirestoreDailyNoteRecord[]>([]);
+  const [liveMemberships, setLiveMemberships] = useState<FirestoreCommunityMembershipRecord[]>([]);
+  const [selfJoinedCommunityIds, setSelfJoinedCommunityIds] = useState<string[]>([]);
+  const [liveRoomMessagesByRoom, setLiveRoomMessagesByRoom] = useState<
+    Record<string, FirestoreRoomMessageRecord[]>
+  >({});
+  const [liveTwoTruths, setLiveTwoTruths] = useState<FirestoreTwoTruthsRecord[]>([]);
+  const [liveSafetyReports, setLiveSafetyReports] = useState<FirestoreSafetyReportRecord[]>([]);
   const hasRemoteProfileDocRef = useRef(false);
   const syncedUsernameRef = useRef<string | undefined>(undefined);
   const stateRef = useRef(state);
@@ -351,6 +392,13 @@ export default function App() {
         setLiveThreads([]);
         setLiveMessagesByThread({});
         setLiveDraftConversations([]);
+        setLivePollVotes([]);
+        setLiveDailyNotes([]);
+        setLiveMemberships([]);
+        setSelfJoinedCommunityIds([]);
+        setLiveRoomMessagesByRoom({});
+        setLiveTwoTruths([]);
+        setLiveSafetyReports([]);
         setAuthReady(true);
         return;
       }
@@ -370,6 +418,13 @@ export default function App() {
         setLiveThreads([]);
         setLiveMessagesByThread({});
         setLiveDraftConversations([]);
+        setLivePollVotes([]);
+        setLiveDailyNotes([]);
+        setLiveMemberships([]);
+        setSelfJoinedCommunityIds([]);
+        setLiveRoomMessagesByRoom({});
+        setLiveTwoTruths([]);
+        setLiveSafetyReports([]);
         setAuthScreenOpen(true);
         setAuthReady(true);
         return;
@@ -437,6 +492,20 @@ export default function App() {
     const unsubThreads = subscribeToDirectThreads(verifiedAuthUser.uid, (threads) => {
       setLiveThreads(threads);
     });
+    const unsubPollVotes = subscribeToDailyPollVotes(setLivePollVotes);
+    const unsubDailyNotes = subscribeToDailyNotes(setLiveDailyNotes);
+    const unsubMemberships = subscribeToCommunityMemberships(
+      verifiedAuthUser.uid,
+      (allMemberships, selfIds) => {
+        setLiveMemberships(allMemberships);
+        setSelfJoinedCommunityIds(selfIds);
+      },
+    );
+    const unsubTwoTruths = subscribeToTwoTruthsCards(setLiveTwoTruths);
+    const unsubSafetyReports = subscribeToSafetyReports(
+      verifiedAuthUser.uid,
+      setLiveSafetyReports,
+    );
 
     return () => {
       unsubUsers();
@@ -444,6 +513,11 @@ export default function App() {
       unsubFriendships();
       unsubBlocks();
       unsubThreads();
+      unsubPollVotes();
+      unsubDailyNotes();
+      unsubMemberships();
+      unsubTwoTruths();
+      unsubSafetyReports();
     };
   }, [authReady, verifiedAuthUser]);
 
@@ -461,6 +535,16 @@ export default function App() {
       }));
     });
   }, [authReady, verifiedAuthUser, activeLiveThreadId]);
+
+  useEffect(() => {
+    if (!authReady || !verifiedAuthUser || !activeRoomId) return;
+    return subscribeToRoomMessages(activeRoomId, (messages) => {
+      setLiveRoomMessagesByRoom((prev) => ({
+        ...prev,
+        [activeRoomId]: messages,
+      }));
+    });
+  }, [authReady, verifiedAuthUser, activeRoomId]);
 
   useEffect(() => {
     if (!authReady || !verifiedAuthUser || activeTab !== 'inbox' || !activeLiveThread) return;
@@ -696,6 +780,13 @@ export default function App() {
       setLiveThreads([]);
       setLiveMessagesByThread({});
       setLiveDraftConversations([]);
+      setLivePollVotes([]);
+      setLiveDailyNotes([]);
+      setLiveMemberships([]);
+      setSelfJoinedCommunityIds([]);
+      setLiveRoomMessagesByRoom({});
+      setLiveTwoTruths([]);
+      setLiveSafetyReports([]);
       try {
         window.localStorage.removeItem(STORAGE_KEY);
       } catch {
@@ -833,6 +924,47 @@ export default function App() {
     .filter((c) => !effectiveBlockedIds.includes(c.personId))
     .reduce((sum, c) => sum + c.unreadCount, 0);
 
+  const selfLivePollVote = verifiedAuthUser
+    ? livePollVotes.find((v) => v.voterUid === verifiedAuthUser.uid) ?? null
+    : null;
+  const effectiveDailyPollVoteId = verifiedAuthUser
+    ? (selfLivePollVote?.optionId ?? null)
+    : state.dailyPollVoteId;
+  const effectiveDailyPollOptions = verifiedAuthUser
+    ? mergeLiveDailyPollVotes(
+        DAILY_POLL_OPTIONS,
+        livePollVotes.filter((v) => v.voterUid !== verifiedAuthUser.uid),
+        null,
+      ).options
+    : DAILY_POLL_OPTIONS;
+  const effectiveDailyPromptReplies = verifiedAuthUser
+    ? mergeLiveDailyNotes(liveDailyNotes, INITIAL_APP_STATE.dailyPromptReplies)
+    : state.dailyPromptReplies;
+  const communityMerge = verifiedAuthUser
+    ? mergeCommunityMemberCounts(
+        INITIAL_APP_STATE.communities,
+        liveMemberships,
+        selfJoinedCommunityIds,
+      )
+    : { communities: state.communities, joinedIds: state.joinedCommunityIds };
+  const effectiveCommunities = communityMerge.communities;
+  const effectiveJoinedCommunityIds = communityMerge.joinedIds;
+  const effectiveRooms = verifiedAuthUser
+    ? state.rooms.map((room) =>
+        mergeRoomWithLiveMessages(
+          room,
+          liveRoomMessagesByRoom[room.id] ?? [],
+          verifiedAuthUser.uid,
+        ),
+      )
+    : state.rooms;
+  const effectiveTwoTruthsItems = verifiedAuthUser
+    ? mergeLiveTwoTruths(liveTwoTruths, INITIAL_TWO_TRUTHS)
+    : [...state.customTwoTruths, ...INITIAL_TWO_TRUTHS];
+  const effectiveReports = verifiedAuthUser
+    ? mapFirestoreSafetyReports(liveSafetyReports)
+    : state.reports;
+
   const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
     const mergedProfile = verifiedAuthUser
       ? mergeAuthAndFirestoreProfile(profile, verifiedAuthUser, null)
@@ -868,7 +1000,7 @@ export default function App() {
   };
 
   const handleVoteDailyPoll = (optionId: string) => {
-    const shouldCelebrate = shouldCelebrateDailyPollVote(state.dailyPollVoteId);
+    const shouldCelebrate = shouldCelebrateDailyPollVote(effectiveDailyPollVoteId);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     const nextProfile: UserProfile = {
       ...state.profile,
@@ -879,7 +1011,7 @@ export default function App() {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
         ...prev,
-        dailyPollVoteId: optionId,
+        dailyPollVoteId: verifiedAuthUser ? prev.dailyPollVoteId : optionId,
         profile: {
           ...prev.profile,
           dailyChallengeCompleted: true,
@@ -887,6 +1019,11 @@ export default function App() {
         },
       };
     });
+    if (verifiedAuthUser) {
+      void castDailyPollVoteInFirestore(verifiedAuthUser.uid, optionId).catch((error) => {
+        showToast(formatFirebaseErrorMessage(error, 'Unable to save poll vote.'), 'warning');
+      });
+    }
     syncProgressIfSignedIn(nextProfile);
     if (shouldCelebrate) {
       triggerConfetti('daily-challenge', 'Daily challenge complete');
@@ -899,6 +1036,8 @@ export default function App() {
   };
 
   const handleSubmitDailyReply = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
     const shouldCelebrate = shouldCelebrateDailyReply(state.profile.dailyChallengeCompleted);
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     const nextProfile: UserProfile = {
@@ -915,20 +1054,27 @@ export default function App() {
           dailyChallengeCompleted: true,
           streak: nextStreak,
         },
-        dailyPromptReplies: [
-          {
-            id: `dr-${Date.now()}`,
-            authorName: prev.profile.displayName,
-            authorInitials: prev.profile.avatarInitials,
-            avatarColor: prev.profile.avatarColor,
-            regionLabel: prev.profile.country,
-            text,
-            timestamp: 'Just now',
-          },
-          ...prev.dailyPromptReplies,
-        ],
+        dailyPromptReplies: verifiedAuthUser
+          ? prev.dailyPromptReplies
+          : [
+              {
+                id: `dr-${Date.now()}`,
+                authorName: prev.profile.displayName,
+                authorInitials: prev.profile.avatarInitials,
+                avatarColor: prev.profile.avatarColor,
+                regionLabel: prev.profile.country,
+                text: trimmed,
+                timestamp: 'Just now',
+              },
+              ...prev.dailyPromptReplies,
+            ],
       };
     });
+    if (verifiedAuthUser) {
+      void postDailyNoteToFirestore(verifiedAuthUser.uid, state.profile, trimmed).catch((error) => {
+        showToast(formatFirebaseErrorMessage(error, 'Unable to share daily note.'), 'warning');
+      });
+    }
     syncProgressIfSignedIn(nextProfile);
     if (shouldCelebrate) {
       triggerConfetti('daily-challenge', 'Daily challenge complete');
@@ -941,7 +1087,25 @@ export default function App() {
   };
 
   const handleToggleJoinCommunity = (communityId: string) => {
-    const alreadyJoined = state.joinedCommunityIds.includes(communityId);
+    const alreadyJoined = effectiveJoinedCommunityIds.includes(communityId);
+    if (verifiedAuthUser) {
+      void setCommunityMembershipInFirestore(
+        verifiedAuthUser.uid,
+        communityId,
+        !alreadyJoined,
+      )
+        .then(() => {
+          showToast(alreadyJoined ? 'Left community circle.' : 'Joined community circle!');
+        })
+        .catch((error) => {
+          showToast(
+            formatFirebaseErrorMessage(error, 'Unable to update community membership.'),
+            'warning',
+          );
+        });
+      return;
+    }
+
     setState((prev) => ({
       ...prev,
       joinedCommunityIds: alreadyJoined
@@ -952,7 +1116,7 @@ export default function App() {
   };
 
   const handleOpenCommunityRoom = (roomId: string) => {
-    const room = state.rooms.find((r) => r.id === roomId) ?? null;
+    const room = effectiveRooms.find((r) => r.id === roomId) ?? null;
     setActiveTab('rooms');
     setPreviewRoom(room);
   };
@@ -1152,6 +1316,26 @@ export default function App() {
 
   const handleSubmitReport = (reason: string, details: string) => {
     if (!reportTarget) return;
+    if (verifiedAuthUser) {
+      void submitSafetyReportToFirestore({
+        reporterUid: verifiedAuthUser.uid,
+        targetType: reportTarget.type,
+        targetId: reportTarget.id,
+        targetName: reportTarget.name,
+        reason,
+        details,
+      })
+        .then(() => {
+          showToast('Thanks for telling us. Your private safety report is saved.');
+        })
+        .catch((error) => {
+          showToast(
+            formatFirebaseErrorMessage(error, 'Unable to submit safety report.'),
+            'warning',
+          );
+        });
+      return;
+    }
     setState((prev) => ({
       ...prev,
       reports: [
@@ -1265,10 +1449,36 @@ export default function App() {
 
   const handleAddTwoTruths = (item: TwoTruthsItem) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
-    syncProgressIfSignedIn({
+    const nextProfile: UserProfile = {
       ...state.profile,
       streak: streakPreview.streak,
-    });
+    };
+    syncProgressIfSignedIn(nextProfile);
+    if (verifiedAuthUser) {
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: recordDailyStreakActivity(prev.profile.streak).streak,
+        },
+      }));
+      void publishTwoTruthsToFirestore(verifiedAuthUser.uid, state.profile, item)
+        .then(() => {
+          showToast(
+            streakPreview.incremented
+              ? `Posted to the global circle! ${streakPreview.streak.current}-day streak.`
+              : 'Posted your Two Truths and a Lie to the circle!',
+          );
+        })
+        .catch((error) => {
+          showToast(
+            formatFirebaseErrorMessage(error, 'Unable to post Two Truths card.'),
+            'warning',
+          );
+        });
+      return;
+    }
+
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -1300,7 +1510,34 @@ export default function App() {
   };
 
   const handleSendRoomMessage = (roomId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
+    if (verifiedAuthUser) {
+      const nextStreak = streakPreview.streak;
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: nextStreak,
+        },
+      }));
+      syncProgressIfSignedIn({ ...stateRef.current.profile, streak: nextStreak });
+      void sendRoomMessageToFirestore(roomId, verifiedAuthUser.uid, state.profile, trimmed)
+        .then(() => {
+          if (streakPreview.incremented) {
+            showToast(`${streakPreview.streak.current}-day streak! Great to chat with the room today.`);
+          }
+        })
+        .catch((error) => {
+          showToast(
+            formatFirebaseErrorMessage(error, 'Unable to send room message.'),
+            'warning',
+          );
+        });
+      return;
+    }
+
     setState((prev) => {
       const nextStreak = recordDailyStreakActivity(prev.profile.streak).streak;
       return {
@@ -1320,7 +1557,7 @@ export default function App() {
                     senderName: prev.profile.displayName,
                     senderInitials: prev.profile.avatarInitials,
                     avatarColor: prev.profile.avatarColor,
-                    text,
+                    text: trimmed,
                     timestamp: 'Just now',
                     isSelf: true,
                   },
@@ -1563,6 +1800,13 @@ export default function App() {
     setLiveThreads([]);
     setLiveMessagesByThread({});
     setLiveDraftConversations([]);
+    setLivePollVotes([]);
+    setLiveDailyNotes([]);
+    setLiveMemberships([]);
+    setSelfJoinedCommunityIds([]);
+    setLiveRoomMessagesByRoom({});
+    setLiveTwoTruths([]);
+    setLiveSafetyReports([]);
     window.localStorage.removeItem(STORAGE_KEY);
     setState(INITIAL_APP_STATE);
     setProfileOpen(false);
@@ -1924,12 +2168,13 @@ export default function App() {
             <HomeView
               profile={state.profile}
               people={effectivePeople}
-              communities={state.communities}
-              joinedCommunityIds={state.joinedCommunityIds}
-              rooms={state.rooms}
+              communities={effectiveCommunities}
+              joinedCommunityIds={effectiveJoinedCommunityIds}
+              rooms={effectiveRooms}
               blockedIds={effectiveBlockedIds}
-              dailyPollVoteId={state.dailyPollVoteId}
-              dailyPromptReplies={state.dailyPromptReplies}
+              dailyPollOptions={effectiveDailyPollOptions}
+              dailyPollVoteId={effectiveDailyPollVoteId}
+              dailyPromptReplies={effectiveDailyPromptReplies}
               selfUid={verifiedAuthUser?.uid}
               isLiveMode={Boolean(verifiedAuthUser)}
               loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
@@ -1956,8 +2201,8 @@ export default function App() {
           {activeTab === 'explore' && (
             <ExploreView
               people={effectivePeople}
-              communities={state.communities}
-              joinedCommunityIds={state.joinedCommunityIds}
+              communities={effectiveCommunities}
+              joinedCommunityIds={effectiveJoinedCommunityIds}
               blockedIds={effectiveBlockedIds}
               selfUid={verifiedAuthUser?.uid}
               isLiveMode={Boolean(verifiedAuthUser)}
@@ -1988,7 +2233,7 @@ export default function App() {
             <PlayView
               activeGame={activeGame}
               profile={state.profile}
-              twoTruthsItems={[...state.customTwoTruths, ...INITIAL_TWO_TRUTHS]}
+              twoTruthsItems={effectiveTwoTruthsItems}
               onSelectGame={setActiveGame}
               onQuizComplete={handleQuizComplete}
               onDrawShared={handleDrawShared}
@@ -2003,7 +2248,7 @@ export default function App() {
 
           {activeTab === 'rooms' && (
             <RoomsView
-              rooms={state.rooms}
+              rooms={effectiveRooms}
               profile={state.profile}
               activeRoomId={activeRoomId}
               previewRoom={previewRoom}
@@ -2019,6 +2264,7 @@ export default function App() {
               mediaNotice={callSession.mediaNotice}
               localStream={callSession.localStream}
               remoteStreams={callSession.remoteStreams}
+              remoteRelayVideoFrames={callSession.remoteRelayVideoFrames}
               onSetPreviewRoom={setPreviewRoom}
               onJoinRoom={handleJoinRoom}
               onLeaveRoom={() => setActiveRoomId(null)}
@@ -2164,7 +2410,7 @@ export default function App() {
               ? liveFriendUids.length
               : state.people.filter((p) => p.isFriend).length
           }
-          reports={state.reports}
+          reports={effectiveReports}
           onClose={() => setProfileOpen(false)}
           onGoogleSignIn={handleGoogleSignIn}
           onOpenAuthPage={() => handleOpenAuthPage('login')}
@@ -2232,6 +2478,7 @@ export default function App() {
           mediaNotice={callSession.mediaNotice}
           localStream={callSession.localStream}
           remoteStreams={callSession.remoteStreams}
+          remoteRelayVideoFrames={callSession.remoteRelayVideoFrames}
           onToggleAudio={() => void callSession.toggleAudio()}
           onToggleVideo={() => void callSession.toggleVideo()}
           onToggleSpeaker={callSession.toggleSpeaker}

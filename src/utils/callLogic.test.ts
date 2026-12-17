@@ -348,3 +348,34 @@ test('PCM audio downsample and base64 Int16 roundtrip preserve bounded signal fi
   assert.ok(Math.abs(decoded[1] + 0.5) < 0.001);
   assert.ok(decoded[2] <= 1 && decoded[2] >= -1);
 });
+
+import {
+  computeRelayVideoDimensions,
+  isSafeRelayVideoFrame,
+} from './callLogic';
+
+test('isSafeRelayVideoFrame validates JPEG/WebP base64 frames and rejects oversized or unsafe payloads', () => {
+  assert.equal(
+    isSafeRelayVideoFrame('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP'),
+    true,
+  );
+  assert.equal(
+    isSafeRelayVideoFrame('data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ'),
+    true,
+  );
+  assert.equal(isSafeRelayVideoFrame(''), false);
+  assert.equal(isSafeRelayVideoFrame('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isSafeRelayVideoFrame('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(
+    isSafeRelayVideoFrame(`data:image/jpeg;base64,${'A'.repeat(100000)}`),
+    false,
+  );
+});
+
+test('computeRelayVideoDimensions preserves aspect ratio and produces even dimensions', () => {
+  assert.deepEqual(computeRelayVideoDimensions(1280, 720, 360), { width: 360, height: 202 });
+  assert.deepEqual(computeRelayVideoDimensions(720, 1280, 360), { width: 202, height: 360 });
+  assert.deepEqual(computeRelayVideoDimensions(240, 180, 360), { width: 240, height: 180 });
+  assert.deepEqual(computeRelayVideoDimensions(0, 0, 360), { width: 320, height: 240 });
+});
+
