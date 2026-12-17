@@ -72,6 +72,8 @@ const ParticipantVideoTile: React.FC<{
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoTrackKeyRef = useRef<string>('');
+  const audioTrackKeyRef = useRef<string>('');
 
   const showVideo = Boolean(
     participant.videoEnabled && hasLiveTrackOfKind(stream, 'video'),
@@ -81,15 +83,23 @@ const ParticipantVideoTile: React.FC<{
     const videoEl = videoRef.current;
     if (!videoEl) return;
     if (!stream || !showVideo) {
-      videoEl.srcObject = null;
+      if (videoTrackKeyRef.current !== '' || videoEl.srcObject) {
+        videoTrackKeyRef.current = '';
+        videoEl.srcObject = null;
+      }
       return;
     }
     const videoTracks = stream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    const nextKey = videoTracks.map((t) => t.id).sort().join(',');
     if (videoTracks.length > 0) {
-      videoEl.srcObject = new MediaStream(videoTracks);
+      if (videoTrackKeyRef.current !== nextKey || !videoEl.srcObject) {
+        videoTrackKeyRef.current = nextKey;
+        videoEl.srcObject = new MediaStream(videoTracks);
+      }
       videoEl.muted = true;
       void videoEl.play().catch(() => {});
-    } else {
+    } else if (videoTrackKeyRef.current !== '' || videoEl.srcObject) {
+      videoTrackKeyRef.current = '';
       videoEl.srcObject = null;
     }
   }, [stream, showVideo]);
@@ -106,11 +116,18 @@ const ParticipantVideoTile: React.FC<{
     }
     const audioTracks = stream.getAudioTracks().filter((t) => t.readyState !== 'ended');
     if (audioTracks.length === 0) {
-      audioEl.srcObject = null;
+      if (audioTrackKeyRef.current !== '' || audioEl.srcObject) {
+        audioTrackKeyRef.current = '';
+        audioEl.srcObject = null;
+      }
       onAudioBlockedChange(participant.id, false);
       return;
     }
-    audioEl.srcObject = new MediaStream(audioTracks);
+    const nextAudioKey = audioTracks.map((t) => t.id).sort().join(',');
+    if (audioTrackKeyRef.current !== nextAudioKey || !audioEl.srcObject) {
+      audioTrackKeyRef.current = nextAudioKey;
+      audioEl.srcObject = new MediaStream(audioTracks);
+    }
     audioEl.muted = !speakerOn;
     audioEl.volume = 1;
     if (!speakerOn) {
@@ -118,16 +135,21 @@ const ParticipantVideoTile: React.FC<{
       return;
     }
     let cancelled = false;
-    void audioEl
-      .play()
-      .then(() => {
-        if (!cancelled) onAudioBlockedChange(participant.id, false);
-      })
-      .catch(() => {
-        if (!cancelled) onAudioBlockedChange(participant.id, true);
-      });
+    const tryPlay = () => {
+      void audioEl
+        .play()
+        .then(() => {
+          if (!cancelled) onAudioBlockedChange(participant.id, false);
+        })
+        .catch(() => {
+          if (!cancelled) onAudioBlockedChange(participant.id, true);
+        });
+    };
+    tryPlay();
+    audioTracks.forEach((t) => t.addEventListener('unmute', tryPlay));
     return () => {
       cancelled = true;
+      audioTracks.forEach((t) => t.removeEventListener('unmute', tryPlay));
     };
   }, [stream, isSelf, speakerOn, unlockSignal, participant.id, onAudioBlockedChange]);
 

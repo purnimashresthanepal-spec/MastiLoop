@@ -909,7 +909,6 @@ service cloud.firestore {
         && incoming().calleeUid == existing().calleeUid
         && incoming().participants == existing().participants
         && incoming().mode == existing().mode
-        && incoming().offerSdp == existing().offerSdp
         && incoming().offerType == existing().offerType
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -918,6 +917,7 @@ service cloud.firestore {
             request.auth.uid == existing().calleeUid
             && existing().status == 'ringing'
             && incoming().status == 'connected'
+            && incoming().offerSdp == existing().offerSdp
             && ('answerSdp' in incoming())
             && ('answerType' in incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -931,7 +931,28 @@ service cloud.firestore {
           )
           || (
             request.auth.uid == existing().callerUid
+            && existing().status == 'connected'
+            && incoming().status == 'connected'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'offerSdp',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().calleeUid
+            && existing().status == 'connected'
+            && incoming().status == 'connected'
+            && incoming().offerSdp == existing().offerSdp
+            && ('answerSdp' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'answerSdp',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == existing().callerUid
             && incoming().status == existing().status
+            && incoming().offerSdp == existing().offerSdp
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'callerAudio',
               'callerVideo',
@@ -941,6 +962,7 @@ service cloud.firestore {
           || (
             request.auth.uid == existing().calleeUid
             && incoming().status == existing().status
+            && incoming().offerSdp == existing().offerSdp
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'calleeAudio',
               'calleeVideo',
@@ -951,6 +973,7 @@ service cloud.firestore {
             request.auth.uid == existing().calleeUid
             && existing().status == 'ringing'
             && incoming().status == 'declined'
+            && incoming().offerSdp == existing().offerSdp
             && ('endedByUid' in incoming())
             && incoming().endedByUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -961,6 +984,7 @@ service cloud.firestore {
           )
           || (
             incoming().status == 'ended'
+            && incoming().offerSdp == existing().offerSdp
             && ('endedByUid' in incoming())
             && incoming().endedByUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([

@@ -28,7 +28,7 @@ const PORT =
     : Number(process.env.PORT || 3000);
 const HOST = readCliArg('--host') || process.env.HOST || '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
-const CHANNEL_ID_PATTERN = /^[a-zA-Z0-9:_-]{2,64}$/;
+const CHANNEL_ID_PATTERN = /^[a-zA-Z0-9:_-]{2,128}$/;
 const MAX_PARTICIPANTS_PER_CHANNEL = 16;
 
 interface CallParticipantRecord {
@@ -70,6 +70,30 @@ async function startServer() {
   const pausedChannels = new Set<string>();
   const sockets = new Map<string, WebSocket>();
   const socketMeta = new WeakMap<WebSocket, ClientSocketMeta>();
+
+  // Cross-network WSS audio fallback relay channels (used only if direct WebRTC ICE fails)
+  const relayChannels = new Map<string, Set<WebSocket>>();
+  const socketRelayChannel = new WeakMap<WebSocket, string>();
+
+  function leaveRelayChannel(ws: WebSocket) {
+    const channelId = socketRelayChannel.get(ws);
+    if (!channelId) return;
+    socketRelayChannel.delete(ws);
+    const members = relayChannels.get(channelId);
+    if (!members) return;
+    members.delete(ws);
+    if (members.size === 0) {
+      relayChannels.delete(channelId);
+    } else {
+      for (const peerWs of members) {
+        sendJson(peerWs, {
+          type: 'call:relay-peers',
+          channelId,
+          count: members.size,
+        });
+      }
+    }
+  }
 
   function sendJson(ws: WebSocket, payload: unknown) {
     if (ws.readyState === WebSocket.OPEN) {
@@ -352,16 +376,189 @@ async function startServer() {
           }
         }
       }
+
+      if (type === 'call:relay-join') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) return;
+        const prevChannel = socketRelayChannel.get(ws);
+        if (prevChannel && prevChannel !== channelId) {
+          leaveRelayChannel(ws);
+        }
+        let members = relayChannels.get(channelId);
+        if (!members) {
+          members = new Set();
+          relayChannels.set(channelId, members);
+        }
+        if (members.size < MAX_PARTICIPANTS_PER_CHANNEL || members.has(ws)) {
+          members.add(ws);
+          socketRelayChannel.set(ws, channelId);
+          for (const peerWs of members) {
+            sendJson(peerWs, {
+              type: 'call:relay-peers',
+              channelId,
+              count: members.size,
+            });
+          }
+        }
+        return;
+      }
+
+      if (type === 'call:relay-leave') {
+        leaveRelayChannel(ws);
+        return;
+      }
+
+      if (type === 'call:audio-frame') {
+        const channelId = msg.channelId;
+        if (!isValidChannelId(channelId)) return;
+        if (socketRelayChannel.get(ws) !== channelId) return;
+        const pcm = typeof msg.pcm === 'string' ? msg.pcm : '';
+        if (!pcm || pcm.length > 32768) return;
+        const sampleRate =
+          typeof msg.sampleRate === 'number' &&
+          msg.sampleRate >= 8000 &&
+          msg.sampleRate <= 48000
+            ? Math.round(msg.sampleRate)
+            : 16000;
+        const fromId = sanitizeText(msg.fromId, meta.clientId, 64);
+        const members = relayChannels.get(channelId);
+        if (!members) return;
+        for (const peerWs of members) {
+          if (peerWs === ws) continue;
+          sendJson(peerWs, {
+            type: 'call:audio-frame',
+            channelId,
+            fromId,
+            sampleRate,
+            pcm,
+          });
+        }
+        return;
+      }
     });
 
     ws.on('close', () => {
+      leaveRelayChannel(ws);
       removeClientFromCurrentChannel(ws);
       sockets.delete(clientId);
     });
   });
 
+  interface CachedIceResponse {
+    iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+    hasTurn: boolean;
+    fetchedAt: number;
+  }
+
+  let cachedIce: CachedIceResponse | null = null;
+  const ICE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  async function resolveIceServers(): Promise<CachedIceResponse> {
+    if (cachedIce && Date.now() - cachedIce.fetchedAt < ICE_CACHE_TTL_MS) {
+      return cachedIce;
+    }
+
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+    let hasTurn = false;
+
+    const rawTurnUrls = (process.env.TURN_URLS || process.env.VITE_TURN_URLS || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (rawTurnUrls.length > 0) {
+      const staticEntry: { urls: string | string[]; username?: string; credential?: string } = {
+        urls: rawTurnUrls.length === 1 ? rawTurnUrls[0] : rawTurnUrls,
+      };
+      const user = (process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || '').trim();
+      const cred = (process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || '').trim();
+      if (user) staticEntry.username = user;
+      if (cred) staticEntry.credential = cred;
+      iceServers.push(staticEntry);
+      if (rawTurnUrls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))) {
+        hasTurn = true;
+      }
+    }
+
+    const meteredApp = (process.env.METERED_APP_NAME || '').trim();
+    const meteredKey = (process.env.METERED_API_KEY || '').trim();
+    if (meteredApp && meteredKey) {
+      try {
+        const res = await fetch(
+          `https://${encodeURIComponent(meteredApp)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`,
+          { signal: AbortSignal.timeout(2500) },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as unknown;
+          if (Array.isArray(data)) {
+            for (const item of data) {
+              if (item && typeof item === 'object' && 'urls' in item) {
+                const entry = item as { urls: string | string[]; username?: string; credential?: string };
+                iceServers.push(entry);
+                const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+                if (list.some((u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')))) {
+                  hasTurn = true;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal fallback if Metered API is unreachable
+      }
+    }
+
+    const cfTokenId = (process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
+    const cfApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+    if (cfTokenId && cfApiToken) {
+      try {
+        const res = await fetch(
+          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfTokenId)}/credentials/generate-ice-servers`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${cfApiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ttl: 86400 }),
+            signal: AbortSignal.timeout(2500),
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }> };
+          if (Array.isArray(data.iceServers)) {
+            for (const entry of data.iceServers) {
+              if (entry && entry.urls) {
+                iceServers.push(entry);
+                const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+                if (list.some((u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')))) {
+                  hasTurn = true;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal fallback if Cloudflare TURN API is unreachable
+      }
+    }
+
+    cachedIce = { iceServers, hasTurn, fetchedAt: Date.now() };
+    return cachedIce;
+  }
+
+  app.get('/api/ice-servers', async (_req, res) => {
+    const payload = await resolveIceServers();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, activeChannels: channels.size });
+    res.json({ ok: true, activeChannels: channels.size, activeRelays: relayChannels.size });
   });
 
   app.get('/api/calls/channels/:channelId', (req, res) => {

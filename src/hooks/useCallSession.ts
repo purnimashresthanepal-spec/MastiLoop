@@ -17,7 +17,9 @@ import {
   subscribeToFirestoreRoomSignals,
   subscribeToUserCalls,
   toggleFirestoreRoomPause,
+  updateDirectCallAnswerSdp,
   updateDirectCallMedia,
+  updateDirectCallOfferSdp,
   updateFirestoreRoomCallMedia,
   type LiveDirectCallRecord,
 } from '../services/callSignalingService';
@@ -25,9 +27,14 @@ import {
   buildRtcConfiguration,
   createDirectCallId,
   createIceCandidateBuffer,
+  decodePcmBase64ToFloat32,
   deriveCallPhaseFromConnection,
+  downsampleFloat32Buffer,
+  encodePcmFloat32ToBase64,
   extractPeerInfoFromCallDoc,
+  hasTurnRelayServer,
   mapMediaErrorMessage,
+  mergeRtcIceServers,
   removeCallParticipant,
   shouldPlayIncomingRingtone,
   shouldPlayOutgoingRingback,
@@ -78,6 +85,44 @@ const RTC_CONFIG: RTCConfiguration = buildRtcConfiguration(
     VITE_TURN_CREDENTIAL?: string;
   },
 );
+
+let cachedRuntimeIce: { config: RTCConfiguration; hasTurn: boolean; fetchedAt: number } | null =
+  null;
+
+async function fetchRuntimeRtcConfiguration(): Promise<{
+  config: RTCConfiguration;
+  hasTurn: boolean;
+}> {
+  if (cachedRuntimeIce && Date.now() - cachedRuntimeIce.fetchedAt < 5 * 60 * 1000) {
+    return { config: cachedRuntimeIce.config, hasTurn: cachedRuntimeIce.hasTurn };
+  }
+  const baseHasTurn = hasTurnRelayServer(RTC_CONFIG.iceServers);
+  if (typeof fetch !== 'function' || typeof window === 'undefined') {
+    return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    const res = await fetch('/api/ice-servers', {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (!res.ok) {
+      return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+    }
+    const data = (await res.json()) as { iceServers?: RTCIceServer[]; hasTurn?: boolean };
+    const merged = mergeRtcIceServers(
+      RTC_CONFIG,
+      Array.isArray(data.iceServers) ? data.iceServers : [],
+    );
+    const hasTurn = Boolean(data.hasTurn) || hasTurnRelayServer(merged.iceServers);
+    cachedRuntimeIce = { config: merged, hasTurn, fetchedAt: Date.now() };
+    return { config: merged, hasTurn };
+  } catch {
+    return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+  }
+}
 
 function attachTracksForOfferer(
   pc: RTCPeerConnection,
@@ -130,6 +175,12 @@ async function attachTracksForAnswerer(
         // Ignore if transceiver direction cannot be updated
       }
       await matching.sender.replaceTrack(track);
+      try {
+        (matching.sender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void })
+          .setStreams?.(stream);
+      } catch {
+        // Optional browser method
+      }
     } else {
       pc.addTrack(track, stream);
     }
@@ -198,12 +249,27 @@ export function useCallSession(
   const dismissedIncomingCallIdsRef = useRef<Set<string>>(new Set());
   const sessionMountedAtRef = useRef<number>(Date.now());
 
+  const runtimeRtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
+  const runtimeHasTurnRef = useRef<boolean>(hasTurnRelayServer(RTC_CONFIG.iceServers));
+  const webrtcConnectedRef = useRef(false);
+  const relayChannelIdRef = useRef<string | null>(null);
+  const relayActiveRef = useRef(false);
+  const relayFallbackTimerRef = useRef<number | null>(null);
+  const relayAudioCtxRef = useRef<AudioContext | null>(null);
+  const relaySourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const relayProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const relayMuteGainRef = useRef<GainNode | null>(null);
+  const relayMicCloneRef = useRef<MediaStream | null>(null);
+  const relayNextPlayTimeRef = useRef<number>(0);
+  const speakerOnRef = useRef(true);
+
   activeCallRef.current = activeCall;
   authUidRef.current = authUid;
   selfIdRef.current = authUid || selfId;
   audioEnabledRef.current = audioEnabled;
   videoEnabledRef.current = videoEnabled;
   handRaisedRef.current = handRaised;
+  speakerOnRef.current = speakerOn;
   onToastRef.current = onToast;
 
   const effectiveSelfId = authUid || selfId;
@@ -216,6 +282,61 @@ export function useCallSession(
   const cleanupFirestoreRoomListeners = useCallback(() => {
     roomUnsubsRef.current.forEach((unsub) => unsub());
     roomUnsubsRef.current = [];
+  }, []);
+
+  const stopAudioRelay = useCallback(() => {
+    if (relayFallbackTimerRef.current !== null) {
+      window.clearTimeout(relayFallbackTimerRef.current);
+      relayFallbackTimerRef.current = null;
+    }
+    relayActiveRef.current = false;
+    webrtcConnectedRef.current = false;
+    if (relayProcessorRef.current) {
+      try {
+        relayProcessorRef.current.onaudioprocess = null;
+        relayProcessorRef.current.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      relayProcessorRef.current = null;
+    }
+    if (relaySourceRef.current) {
+      try {
+        relaySourceRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      relaySourceRef.current = null;
+    }
+    if (relayMuteGainRef.current) {
+      try {
+        relayMuteGainRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      relayMuteGainRef.current = null;
+    }
+    if (relayMicCloneRef.current) {
+      relayMicCloneRef.current.getTracks().forEach((t) => t.stop());
+      relayMicCloneRef.current = null;
+    }
+    if (relayAudioCtxRef.current) {
+      try {
+        void relayAudioCtxRef.current.close();
+      } catch {
+        // Ignore
+      }
+      relayAudioCtxRef.current = null;
+    }
+    relayNextPlayTimeRef.current = 0;
+
+    if (relayChannelIdRef.current) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'call:relay-leave' }));
+      }
+      relayChannelIdRef.current = null;
+    }
   }, []);
 
   const stopLocalMedia = useCallback(() => {
@@ -292,8 +413,180 @@ export function useCallSession(
     );
   }, []);
 
+  const sendWs = useCallback((payload: unknown) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const ensureRelayAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
+    if (!relayAudioCtxRef.current || relayAudioCtxRef.current.state === 'closed') {
+      relayAudioCtxRef.current = new Ctx();
+      relayNextPlayTimeRef.current = 0;
+    }
+    if (relayAudioCtxRef.current.state === 'suspended') {
+      void relayAudioCtxRef.current.resume().catch(() => {});
+    }
+    return relayAudioCtxRef.current;
+  }, []);
+
+  const playIncomingRelayFrame = useCallback(
+    (sampleRate: number, pcmBase64: string) => {
+      if (!speakerOnRef.current || webrtcConnectedRef.current) return;
+      const ctx = ensureRelayAudioContext();
+      if (!ctx || ctx.state !== 'running') return;
+      try {
+        const samples = decodePcmBase64ToFloat32(pcmBase64);
+        if (samples.length === 0) return;
+        const buf = ctx.createBuffer(1, samples.length, sampleRate);
+        buf.getChannelData(0).set(samples);
+        const source = ctx.createBufferSource();
+        source.buffer = buf;
+        source.connect(ctx.destination);
+        const now = ctx.currentTime;
+        if (
+          relayNextPlayTimeRef.current < now ||
+          relayNextPlayTimeRef.current > now + 0.35
+        ) {
+          relayNextPlayTimeRef.current = now + 0.03;
+        }
+        source.start(relayNextPlayTimeRef.current);
+        relayNextPlayTimeRef.current += buf.duration;
+      } catch {
+        // Ignore malformed PCM frame
+      }
+    },
+    [ensureRelayAudioContext],
+  );
+
+  const startAudioRelayCapture = useCallback(
+    (channelId: string) => {
+      if (relayProcessorRef.current) return;
+      const stream = localStreamRef.current;
+      const audioTracks = stream?.getAudioTracks() ?? [];
+      if (audioTracks.length === 0) return;
+      const ctx = ensureRelayAudioContext();
+      if (!ctx) return;
+
+      try {
+        const clonedTracks = audioTracks.map((t) => t.clone());
+        const clonedStream = new MediaStream(clonedTracks);
+        relayMicCloneRef.current = clonedStream;
+        const source = ctx.createMediaStreamSource(clonedStream);
+        const processor = ctx.createScriptProcessor(2048, 1, 1);
+        const muteGain = ctx.createGain();
+        muteGain.gain.value = 0;
+
+        processor.onaudioprocess = (ev) => {
+          if (
+            !relayActiveRef.current ||
+            webrtcConnectedRef.current ||
+            !audioEnabledRef.current
+          ) {
+            return;
+          }
+          const ws = wsRef.current;
+          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          const down = downsampleFloat32Buffer(input, ctx.sampleRate, 16000);
+          const pcm = encodePcmFloat32ToBase64(down);
+          ws.send(
+            JSON.stringify({
+              type: 'call:audio-frame',
+              channelId,
+              fromId: selfIdRef.current || 'peer',
+              sampleRate: 16000,
+              pcm,
+            }),
+          );
+        };
+
+        source.connect(processor);
+        processor.connect(muteGain);
+        muteGain.connect(ctx.destination);
+        relaySourceRef.current = source;
+        relayProcessorRef.current = processor;
+        relayMuteGainRef.current = muteGain;
+      } catch {
+        // Ignore Web Audio capture restriction if mic stream unavailable
+      }
+    },
+    [ensureRelayAudioContext],
+  );
+
+  const activateAudioRelayFallback = useCallback(
+    (channelId: string) => {
+      if (webrtcConnectedRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        if (!runtimeHasTurnRef.current) {
+          setMediaNotice((prev) =>
+            prev ||
+            'Direct cross-network media was blocked by a firewall. Add TURN credentials in Secrets or reconnect on both devices.',
+          );
+        }
+        return;
+      }
+      if (relayChannelIdRef.current !== channelId) {
+        relayChannelIdRef.current = channelId;
+        sendWs({ type: 'call:relay-join', channelId });
+      }
+      relayActiveRef.current = true;
+      startAudioRelayCapture(channelId);
+      setActiveCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: deriveCallPhaseFromConnection({
+                currentPhase: prev.phase,
+                relayFallbackActive: true,
+              }),
+            }
+          : prev,
+      );
+      setMediaNotice((prev) =>
+        prev ||
+        'Direct P2P blocked by office/home network — voice audio is flowing through secure server relay.',
+      );
+    },
+    [sendWs, startAudioRelayCapture],
+  );
+
   const attachConnectionMonitors = useCallback(
-    (pc: RTCPeerConnection, remoteId: string, canAttemptIceRestart: boolean) => {
+    (
+      pc: RTCPeerConnection,
+      remoteId: string,
+      canAttemptIceRestart: boolean,
+      onIceRestartOffer?: (offerSdp: string) => void | Promise<void>,
+      relayChannelId?: string,
+    ) => {
+      const triggerIceRestart = async () => {
+        if (!canAttemptIceRestart || iceRestartedPeersRef.current.has(remoteId)) return;
+        iceRestartedPeersRef.current.add(remoteId);
+        try {
+          if (typeof pc.restartIce === 'function') {
+            pc.restartIce();
+          }
+          const offer = await pc.createOffer({
+            iceRestart: true,
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: true,
+          });
+          await pc.setLocalDescription(offer);
+          if (pc.localDescription?.sdp && onIceRestartOffer) {
+            await onIceRestartOffer(pc.localDescription.sdp);
+          }
+        } catch {
+          // Ignore ICE restart race
+        }
+      };
+
       const updateFromStates = () => {
         const iceState = pc.iceConnectionState;
         const connState = pc.connectionState;
@@ -303,6 +596,17 @@ export function useCallSession(
           iceState === 'completed' ||
           connState === 'connected'
         ) {
+          webrtcConnectedRef.current = true;
+          if (relayFallbackTimerRef.current !== null) {
+            window.clearTimeout(relayFallbackTimerRef.current);
+            relayFallbackTimerRef.current = null;
+          }
+          if (relayActiveRef.current) {
+            relayActiveRef.current = false;
+            setMediaNotice((prev) =>
+              prev && prev.includes('secure server relay') ? null : prev,
+            );
+          }
           setActiveCall((prev) =>
             prev
               ? {
@@ -319,34 +623,41 @@ export function useCallSession(
         }
 
         if (iceState === 'failed' || connState === 'failed') {
-          if (
-            canAttemptIceRestart &&
-            !iceRestartedPeersRef.current.has(remoteId) &&
-            typeof pc.restartIce === 'function'
-          ) {
-            iceRestartedPeersRef.current.add(remoteId);
-            try {
-              pc.restartIce();
-            } catch {
-              // Ignore if browser rejects restartIce in current state.
-            }
+          webrtcConnectedRef.current = false;
+          void triggerIceRestart();
+          if (relayChannelId) {
+            activateAudioRelayFallback(relayChannelId);
+          } else {
+            setActiveCall((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: deriveCallPhaseFromConnection({
+                      currentPhase: prev.phase,
+                      iceConnectionState: iceState,
+                      connectionState: connState,
+                    }),
+                  }
+                : prev,
+            );
+            setMediaNotice((prev) =>
+              prev ||
+              'Direct media connection is blocked by a strict network or firewall. Try switching networks or adding a TURN relay.',
+            );
           }
-          setActiveCall((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: deriveCallPhaseFromConnection({
-                    currentPhase: prev.phase,
-                    iceConnectionState: iceState,
-                    connectionState: connState,
-                  }),
-                }
-              : prev,
-          );
-          setMediaNotice((prev) =>
-            prev ||
-            'Direct media connection is blocked by a strict network or firewall. Try switching networks or adding a TURN relay.',
-          );
+        } else if (iceState === 'disconnected') {
+          webrtcConnectedRef.current = false;
+          window.setTimeout(() => {
+            if (
+              pc.iceConnectionState === 'disconnected' ||
+              pc.iceConnectionState === 'failed'
+            ) {
+              void triggerIceRestart();
+              if (relayChannelId) {
+                activateAudioRelayFallback(relayChannelId);
+              }
+            }
+          }, 3000);
         }
       };
 
@@ -364,15 +675,8 @@ export function useCallSession(
         }
       };
     },
-    [],
+    [activateAudioRelayFallback],
   );
-
-  const sendWs = useCallback((payload: unknown) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
-  }, []);
 
   const flushPendingCandidates = useCallback(async (remoteId: string, pc: RTCPeerConnection) => {
     const queue = pendingCandidatesRef.current.get(remoteId);
@@ -410,7 +714,7 @@ export function useCallSession(
       if (existing) return existing;
       if (typeof RTCPeerConnection === 'undefined') return null;
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(runtimeRtcConfigRef.current);
       peersRef.current.set(remoteId, pc);
 
       if (initiator) {
@@ -432,7 +736,20 @@ export function useCallSession(
         publishRemoteTrack(remoteId, event);
       };
 
-      attachConnectionMonitors(pc, remoteId, initiator);
+      attachConnectionMonitors(
+        pc,
+        remoteId,
+        initiator,
+        (offerSdp) => {
+          sendWs({
+            type: 'call:signal',
+            channelId,
+            targetId: remoteId,
+            signal: { sdp: { type: 'offer', sdp: offerSdp } },
+          });
+        },
+        channelId,
+      );
 
       if (initiator) {
         pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
@@ -478,6 +795,7 @@ export function useCallSession(
         }
       }
 
+      stopAudioRelay();
       stopLocalMedia();
       closeAllPeerConnections();
       setActiveCall(null);
@@ -628,6 +946,39 @@ export function useCallSession(
             onToastRef.current(`${String(msg.byName || 'Your friend')} declined the call.`, 'info');
             endCall(true);
           }
+          return;
+        }
+
+        if (type === 'call:audio-frame') {
+          const channelId = String(msg.channelId || '');
+          const pcm = typeof msg.pcm === 'string' ? msg.pcm : '';
+          const sampleRate = typeof msg.sampleRate === 'number' ? msg.sampleRate : 16000;
+          if (
+            pcm &&
+            relayChannelIdRef.current === channelId &&
+            !webrtcConnectedRef.current
+          ) {
+            if (!relayActiveRef.current) {
+              relayActiveRef.current = true;
+              startAudioRelayCapture(channelId);
+              setActiveCall((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: deriveCallPhaseFromConnection({
+                        currentPhase: prev.phase,
+                        relayFallbackActive: true,
+                      }),
+                    }
+                  : prev,
+              );
+            }
+            playIncomingRelayFrame(sampleRate, pcm);
+          }
+          return;
+        }
+
+        if (type === 'call:relay-peers') {
           return;
         }
 
@@ -812,6 +1163,7 @@ export function useCallSession(
       }
       cleanupFirestoreDirectListeners();
       cleanupFirestoreRoomListeners();
+      stopAudioRelay();
       stopLocalMedia();
       closeAllPeerConnections();
     };
@@ -823,7 +1175,10 @@ export function useCallSession(
     createWsPeerConnection,
     endCall,
     flushPendingCandidates,
+    playIncomingRelayFrame,
     sendWs,
+    startAudioRelayCapture,
+    stopAudioRelay,
     stopLocalMedia,
   ]);
 
@@ -902,7 +1257,7 @@ export function useCallSession(
       if (existing) return existing;
       if (typeof RTCPeerConnection === 'undefined') return null;
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(runtimeRtcConfigRef.current);
       peersRef.current.set(remoteUid, pc);
 
       if (initiator) {
@@ -925,7 +1280,21 @@ export function useCallSession(
         publishRemoteTrack(remoteUid, event);
       };
 
-      attachConnectionMonitors(pc, remoteUid, initiator);
+      attachConnectionMonitors(
+        pc,
+        remoteUid,
+        initiator,
+        async (offerSdp) => {
+          await sendFirestoreRoomSignal({
+            roomId,
+            senderUid: myUid,
+            targetUid: remoteUid,
+            kind: 'offer',
+            sdp: offerSdp,
+          });
+        },
+        `room:${roomId}`,
+      );
 
       if (initiator) {
         pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
@@ -968,13 +1337,18 @@ export function useCallSession(
     }) => {
       cleanupFirestoreDirectListeners();
       cleanupFirestoreRoomListeners();
+      stopAudioRelay();
       stopLocalMedia();
       closeAllPeerConnections();
+      ensureRelayAudioContext();
 
-      const { acquiredStream, notice, audioOn, videoOn } = await acquireUserMedia(
-        options.mode,
-        options.startMuted,
-      );
+      const [{ acquiredStream, notice, audioOn, videoOn }, runtimeIce] = await Promise.all([
+        acquireUserMedia(options.mode, options.startMuted),
+        fetchRuntimeRtcConfiguration(),
+      ]);
+
+      runtimeRtcConfigRef.current = runtimeIce.config;
+      runtimeHasTurnRef.current = runtimeIce.hasTurn;
 
       localStreamRef.current = acquiredStream;
       setLocalStream(acquiredStream);
@@ -1004,7 +1378,7 @@ export function useCallSession(
           return;
         }
 
-        const pc = new RTCPeerConnection(RTC_CONFIG);
+        const pc = new RTCPeerConnection(runtimeRtcConfigRef.current);
         peersRef.current.set(remoteUid, pc);
         if (!isAnswering) {
           attachTracksForOfferer(pc, acquiredStream, true);
@@ -1074,7 +1448,30 @@ export function useCallSession(
           publishRemoteTrack(remoteUid, event);
         };
 
-        attachConnectionMonitors(pc, remoteUid, !isAnswering);
+        attachConnectionMonitors(
+          pc,
+          remoteUid,
+          !isAnswering,
+          (offerSdp) => updateDirectCallOfferSdp(callId, offerSdp),
+          callId,
+        );
+
+        const scheduleRelayFallbackIfNotConnected = () => {
+          if (relayChannelIdRef.current !== callId) {
+            relayChannelIdRef.current = callId;
+            sendWs({ type: 'call:relay-join', channelId: callId });
+          }
+          if (relayFallbackTimerRef.current !== null) return;
+          relayFallbackTimerRef.current = window.setTimeout(() => {
+            relayFallbackTimerRef.current = null;
+            if (!webrtcConnectedRef.current && activeCallRef.current?.callId === callId) {
+              activateAudioRelayFallback(callId);
+            }
+          }, 4500);
+        };
+
+        let lastAppliedOfferSdp = options.offerSdp || '';
+        let lastAppliedAnswerSdp = '';
 
         try {
           if (isAnswering && options.offerSdp) {
@@ -1083,21 +1480,26 @@ export function useCallSession(
             await flushPendingCandidates(remoteUid, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            const answerSdp = pc.localDescription?.sdp || answer.sdp || '';
+            lastAppliedAnswerSdp = answerSdp;
             await answerDirectCall({
               callId,
-              answerSdp: pc.localDescription?.sdp || answer.sdp || '',
+              answerSdp,
               calleeAudio: audioOn,
               calleeVideo: videoOn,
             });
             setActiveCall((prev) =>
               prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
             );
+            scheduleRelayFallbackIfNotConnected();
           } else {
             const offer = await pc.createOffer({
               offerToReceiveAudio: true,
               offerToReceiveVideo: true,
             });
             await pc.setLocalDescription(offer);
+            const offerSdp = pc.localDescription?.sdp || offer.sdp || '';
+            lastAppliedOfferSdp = offerSdp;
             await createDirectCallOffer({
               callId,
               callerUid: uid,
@@ -1111,7 +1513,7 @@ export function useCallSession(
               calleeInitials: peerInitials,
               calleeColor: peerColor,
               calleePhotoURL: options.targetPhotoURL,
-              offerSdp: pc.localDescription?.sdp || offer.sdp || '',
+              offerSdp,
               callerAudio: audioOn,
               callerVideo: videoOn,
             });
@@ -1161,6 +1563,7 @@ export function useCallSession(
           };
 
           if (callDoc.status === 'connected') {
+            scheduleRelayFallbackIfNotConnected();
             setParticipants([
               {
                 id: uid,
@@ -1176,7 +1579,12 @@ export function useCallSession(
             ]);
           }
 
-          if (!isAnswering && callDoc.answerSdp && !pc.currentRemoteDescription) {
+          if (
+            !isAnswering &&
+            callDoc.answerSdp &&
+            callDoc.answerSdp !== lastAppliedAnswerSdp
+          ) {
+            lastAppliedAnswerSdp = callDoc.answerSdp;
             try {
               setActiveCall((prev) =>
                 prev && prev.phase === 'ringing' ? { ...prev, phase: 'connecting' } : prev,
@@ -1185,6 +1593,27 @@ export function useCallSession(
               await flushPendingCandidates(remoteUid, pc);
             } catch {
               // Ignore race if description already applied
+            }
+          }
+
+          if (
+            isAnswering &&
+            callDoc.status === 'connected' &&
+            callDoc.offerSdp &&
+            callDoc.offerSdp !== lastAppliedOfferSdp
+          ) {
+            lastAppliedOfferSdp = callDoc.offerSdp;
+            try {
+              await pc.setRemoteDescription({ type: 'offer', sdp: callDoc.offerSdp });
+              await attachTracksForAnswerer(pc, localStreamRef.current);
+              await flushPendingCandidates(remoteUid, pc);
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              if (pc.localDescription?.sdp) {
+                await updateDirectCallAnswerSdp(callId, pc.localDescription.sdp);
+              }
+            } catch {
+              // Ignore transient ICE restart renegotiation race
             }
           }
         });
@@ -1358,18 +1787,21 @@ export function useCallSession(
     },
     [
       acquireUserMedia,
+      activateAudioRelayFallback,
       addIceCandidateSafely,
       cleanupFirestoreDirectListeners,
       cleanupFirestoreRoomListeners,
       closeAllPeerConnections,
       createFirestoreRoomPeerConnection,
       endCall,
+      ensureRelayAudioContext,
       flushPendingCandidates,
       profile.avatarColor,
       profile.avatarInitials,
       profile.displayName,
       profile.photoURL,
       sendWs,
+      stopAudioRelay,
       stopLocalMedia,
     ],
   );
@@ -1380,10 +1812,17 @@ export function useCallSession(
     const nextAudio = !audioEnabledRef.current;
 
     if (nextAudio) {
+      ensureRelayAudioContext();
       const existingAudio = localStreamRef.current?.getAudioTracks() ?? [];
       if (existingAudio.length === 0 && navigator.mediaDevices?.getUserMedia) {
         try {
-          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
           const micTrack = micStream.getAudioTracks()[0];
           if (micTrack) {
             if (!localStreamRef.current) {
@@ -1396,6 +1835,9 @@ export function useCallSession(
             const activeLocal = localStreamRef.current;
             for (const pc of peersRef.current.values()) {
               await replaceOrAttachLocalTrack(pc, micTrack, activeLocal);
+            }
+            if (relayActiveRef.current && relayChannelIdRef.current) {
+              startAudioRelayCapture(relayChannelIdRef.current);
             }
             setMediaNotice(null);
           }
@@ -1410,6 +1852,9 @@ export function useCallSession(
         existingAudio.forEach((t) => {
           t.enabled = true;
         });
+        if (relayActiveRef.current && relayChannelIdRef.current) {
+          startAudioRelayCapture(relayChannelIdRef.current);
+        }
       }
     } else {
       localStreamRef.current?.getAudioTracks().forEach((t) => {
@@ -1452,7 +1897,7 @@ export function useCallSession(
         handRaised: handRaisedRef.current,
       });
     }
-  }, [sendWs]);
+  }, [ensureRelayAudioContext, sendWs, startAudioRelayCapture]);
 
   const toggleVideo = useCallback(async () => {
     const current = activeCallRef.current;
@@ -1566,8 +2011,9 @@ export function useCallSession(
   }, [sendWs]);
 
   const toggleSpeaker = useCallback(() => {
+    ensureRelayAudioContext();
     setSpeakerOn((prev) => !prev);
-  }, []);
+  }, [ensureRelayAudioContext]);
 
   const moderateParticipant = useCallback(
     (action: 'mute-participant' | 'remove-participant' | 'toggle-pause', targetId?: string) => {

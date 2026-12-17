@@ -186,15 +186,21 @@ test('sanitizeIceCandidateInit and extractPeerInfoFromCallDoc produce blueprint-
 import {
   buildRtcConfiguration,
   createIceCandidateBuffer,
+  decodePcmBase64ToFloat32,
   deriveCallPhaseFromConnection,
+  downsampleFloat32Buffer,
+  encodePcmFloat32ToBase64,
   hasLiveTrackOfKind,
+  hasTurnRelayServer,
+  mergeRtcIceServers,
   resolveRemoteStreamForCall,
 } from './callLogic';
 
-test('buildRtcConfiguration provides multi-STUN defaults and optional TURN config', () => {
+test('buildRtcConfiguration provides multi-STUN defaults and merges TURN servers cleanly', () => {
   const defaultCfg = buildRtcConfiguration({});
-  assert.ok((defaultCfg.iceServers?.length ?? 0) >= 5);
-  assert.equal(defaultCfg.iceCandidatePoolSize, 4);
+  assert.ok((defaultCfg.iceServers?.length ?? 0) >= 6);
+  assert.equal(defaultCfg.iceCandidatePoolSize, 6);
+  assert.equal(hasTurnRelayServer(defaultCfg.iceServers), false);
 
   const turnCfg = buildRtcConfiguration({
     VITE_TURN_URLS: 'turn:relay.example.com:3478, turns:relay.example.com:5349',
@@ -208,6 +214,21 @@ test('buildRtcConfiguration provides multi-STUN defaults and optional TURN confi
     'turns:relay.example.com:5349',
   ]);
   assert.equal(turnServer.credential, 'secret');
+  assert.equal(hasTurnRelayServer(turnCfg.iceServers), true);
+
+  const merged = mergeRtcIceServers(defaultCfg, [
+    {
+      urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+      username: 'u1',
+      credential: 'p1',
+    },
+    { urls: 'stun:stun.l.google.com:19302' },
+  ]);
+  assert.equal(hasTurnRelayServer(merged.iceServers), true);
+  assert.equal(
+    merged.iceServers?.filter((s) => s.urls === 'stun:stun.l.google.com:19302').length,
+    1,
+  );
 });
 
 test('createIceCandidateBuffer queues caller candidates until call doc is ready and flushes in order', () => {
@@ -237,11 +258,25 @@ test('createIceCandidateBuffer queues caller candidates until call doc is ready 
   );
 });
 
-test('deriveCallPhaseFromConnection transitions accurately and handles ICE failures', () => {
+test('deriveCallPhaseFromConnection only marks connected when ICE/peer or relay actually connects', () => {
   assert.equal(
     deriveCallPhaseFromConnection({
       currentPhase: 'connecting',
       iceConnectionState: 'checking',
+    }),
+    'connecting',
+  );
+  assert.equal(
+    deriveCallPhaseFromConnection({
+      currentPhase: 'ringing',
+      hasRemoteTrack: true,
+    }),
+    'connecting',
+  );
+  assert.equal(
+    deriveCallPhaseFromConnection({
+      currentPhase: 'connecting',
+      hasRemoteTrack: true,
     }),
     'connecting',
   );
@@ -254,8 +289,8 @@ test('deriveCallPhaseFromConnection transitions accurately and handles ICE failu
   );
   assert.equal(
     deriveCallPhaseFromConnection({
-      currentPhase: 'ringing',
-      hasRemoteTrack: true,
+      currentPhase: 'connecting',
+      relayFallbackActive: true,
     }),
     'connected',
   );
@@ -299,4 +334,17 @@ test('resolveRemoteStreamForCall and hasLiveTrackOfKind handle fallback keys and
   );
 });
 
+test('PCM audio downsample and base64 Int16 roundtrip preserve bounded signal fidelity', () => {
+  const input48k = new Float32Array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5, 1.5, -1.5, 0]);
+  const down16k = downsampleFloat32Buffer(input48k, 48000, 16000);
+  assert.equal(down16k.length, 3);
+  assert.ok(Math.abs(down16k[0] - 0.5) < 0.01);
+  assert.ok(Math.abs(down16k[1] + 0.5) < 0.01);
 
+  const encoded = encodePcmFloat32ToBase64(down16k);
+  const decoded = decodePcmBase64ToFloat32(encoded);
+  assert.equal(decoded.length, down16k.length);
+  assert.ok(Math.abs(decoded[0] - 0.5) < 0.001);
+  assert.ok(Math.abs(decoded[1] + 0.5) < 0.001);
+  assert.ok(decoded[2] <= 1 && decoded[2] >= -1);
+});

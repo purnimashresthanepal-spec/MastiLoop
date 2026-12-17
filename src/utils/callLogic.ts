@@ -295,6 +295,7 @@ export function buildRtcConfiguration(env?: TurnEnvInput): RTCConfiguration {
     { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ];
 
   const rawUrls = (env?.VITE_TURN_URLS || '')
@@ -317,7 +318,40 @@ export function buildRtcConfiguration(env?: TurnEnvInput): RTCConfiguration {
 
   return {
     iceServers,
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 6,
+  };
+}
+
+export function hasTurnRelayServer(servers?: RTCIceServer[]): boolean {
+  if (!servers || servers.length === 0) return false;
+  return servers.some((entry) => {
+    const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    return list.some(
+      (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')),
+    );
+  });
+}
+
+export function mergeRtcIceServers(
+  base: RTCConfiguration,
+  fetchedServers: RTCIceServer[],
+): RTCConfiguration {
+  if (!Array.isArray(fetchedServers) || fetchedServers.length === 0) {
+    return base;
+  }
+  const merged: RTCIceServer[] = [];
+  const seen = new Set<string>();
+  for (const server of [...fetchedServers, ...(base.iceServers ?? [])]) {
+    if (!server || !server.urls) continue;
+    const key = `${JSON.stringify(server.urls)}|${server.username ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(server);
+  }
+  return {
+    ...base,
+    iceServers: merged,
+    iceCandidatePoolSize: base.iceCandidatePoolSize ?? 6,
   };
 }
 
@@ -372,20 +406,24 @@ export function deriveCallPhaseFromConnection(params: {
   iceConnectionState?: RTCIceConnectionState;
   connectionState?: RTCPeerConnectionState;
   hasRemoteTrack?: boolean;
+  relayFallbackActive?: boolean;
 }): CallPhase {
+  if (
+    params.iceConnectionState === 'connected' ||
+    params.iceConnectionState === 'completed' ||
+    params.connectionState === 'connected' ||
+    params.relayFallbackActive
+  ) {
+    return 'connected';
+  }
   if (
     params.iceConnectionState === 'failed' ||
     params.connectionState === 'failed'
   ) {
     return params.currentPhase === 'ringing' ? 'ringing' : 'connecting';
   }
-  if (
-    params.hasRemoteTrack ||
-    params.iceConnectionState === 'connected' ||
-    params.iceConnectionState === 'completed' ||
-    params.connectionState === 'connected'
-  ) {
-    return 'connected';
+  if (params.hasRemoteTrack && params.currentPhase === 'ringing') {
+    return 'connecting';
   }
   return params.currentPhase;
 }
@@ -414,4 +452,74 @@ export function hasLiveTrackOfKind(
   return tracks.some((track) => track.enabled && track.readyState !== 'ended');
 }
 
+export function downsampleFloat32Buffer(
+  input: Float32Array,
+  inputSampleRate: number,
+  targetSampleRate = 16000,
+): Float32Array {
+  if (!input.length || inputSampleRate <= targetSampleRate || targetSampleRate <= 0) {
+    return input;
+  }
+  const ratio = inputSampleRate / targetSampleRate;
+  const newLength = Math.max(1, Math.floor(input.length / ratio));
+  const result = new Float32Array(newLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < newLength) {
+    const nextOffsetBuffer = Math.min(
+      input.length,
+      Math.round((offsetResult + 1) * ratio),
+    );
+    let accum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer; i += 1) {
+      accum += input[i];
+      count += 1;
+    }
+    result[offsetResult] = count > 0 ? accum / count : input[Math.min(offsetBuffer, input.length - 1)];
+    offsetResult += 1;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+}
 
+export function encodePcmFloat32ToBase64(samples: Float32Array): string {
+  const bytes = new Uint8Array(samples.length * 2);
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    bytes[i * 2] = int16 & 0xff;
+    bytes[i * 2 + 1] = (int16 >> 8) & 0xff;
+  }
+  if (typeof Buffer !== 'undefined' && typeof btoa === 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function decodePcmBase64ToFloat32(base64: string): Float32Array {
+  let bytes: Uint8Array;
+  if (typeof Buffer !== 'undefined' && typeof atob === 'undefined') {
+    bytes = new Uint8Array(Buffer.from(base64, 'base64'));
+  } else {
+    const binary = atob(base64);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+  }
+  const sampleCount = Math.floor(bytes.length / 2);
+  const out = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
+    const low = bytes[i * 2];
+    const high = bytes[i * 2 + 1];
+    let int16 = low | (high << 8);
+    if (int16 >= 0x8000) int16 -= 0x10000;
+    out[i] = int16 < 0 ? int16 / 32768 : int16 / 32767;
+  }
+  return out;
+}

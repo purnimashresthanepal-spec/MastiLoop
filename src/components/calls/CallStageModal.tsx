@@ -59,20 +59,29 @@ const RemoteStreamView: React.FC<{
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoTrackKeyRef = useRef<string>('');
+  const audioTrackKeyRef = useRef<string>('');
 
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
     const videoTracks = stream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    const nextKey = showVideo ? videoTracks.map((t) => t.id).sort().join(',') : '';
     if (videoTracks.length > 0 && showVideo) {
-      videoEl.srcObject = new MediaStream(videoTracks);
+      if (videoTrackKeyRef.current !== nextKey || !videoEl.srcObject) {
+        videoTrackKeyRef.current = nextKey;
+        videoEl.srcObject = new MediaStream(videoTracks);
+      }
       videoEl.muted = true;
       void videoEl.play().catch(() => {});
       if (videoEl.readyState >= 2) {
         onVideoFrameReady(true);
       }
     } else {
-      videoEl.srcObject = null;
+      if (videoTrackKeyRef.current !== '' || videoEl.srcObject) {
+        videoTrackKeyRef.current = '';
+        videoEl.srcObject = null;
+      }
       onVideoFrameReady(false);
     }
   }, [stream, showVideo, onVideoFrameReady]);
@@ -82,12 +91,19 @@ const RemoteStreamView: React.FC<{
     if (!audioEl) return;
     const audioTracks = stream.getAudioTracks().filter((t) => t.readyState !== 'ended');
     if (audioTracks.length === 0) {
-      audioEl.srcObject = null;
+      if (audioTrackKeyRef.current !== '' || audioEl.srcObject) {
+        audioTrackKeyRef.current = '';
+        audioEl.srcObject = null;
+      }
       onAudioAutoplayBlocked(false);
       return;
     }
 
-    audioEl.srcObject = new MediaStream(audioTracks);
+    const nextAudioKey = audioTracks.map((t) => t.id).sort().join(',');
+    if (audioTrackKeyRef.current !== nextAudioKey || !audioEl.srcObject) {
+      audioTrackKeyRef.current = nextAudioKey;
+      audioEl.srcObject = new MediaStream(audioTracks);
+    }
     audioEl.muted = !speakerOn;
     audioEl.volume = 1;
 
@@ -97,17 +113,23 @@ const RemoteStreamView: React.FC<{
     }
 
     let cancelled = false;
-    void audioEl
-      .play()
-      .then(() => {
-        if (!cancelled) onAudioAutoplayBlocked(false);
-      })
-      .catch(() => {
-        if (!cancelled) onAudioAutoplayBlocked(true);
-      });
+    const tryPlay = () => {
+      void audioEl
+        .play()
+        .then(() => {
+          if (!cancelled) onAudioAutoplayBlocked(false);
+        })
+        .catch(() => {
+          if (!cancelled) onAudioAutoplayBlocked(true);
+        });
+    };
+
+    tryPlay();
+    audioTracks.forEach((t) => t.addEventListener('unmute', tryPlay));
 
     return () => {
       cancelled = true;
+      audioTracks.forEach((t) => t.removeEventListener('unmute', tryPlay));
     };
   }, [stream, speakerOn, unlockSignal, onAudioAutoplayBlocked]);
 

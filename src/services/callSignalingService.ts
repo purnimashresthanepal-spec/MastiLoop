@@ -239,6 +239,28 @@ export async function updateDirectCallMedia(params: {
   }
 }
 
+export async function updateDirectCallOfferSdp(callId: string, offerSdp: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      offerSdp: clampSdp(offerSdp),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if call already ended
+  }
+}
+
+export async function updateDirectCallAnswerSdp(callId: string, answerSdp: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      answerSdp: clampSdp(answerSdp),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if call already ended
+  }
+}
+
 export async function sendCallCandidate(params: {
   callId: string;
   senderUid: string;
@@ -269,7 +291,11 @@ export function subscribeToCallCandidates(
   onCandidate: (record: LiveCallCandidateRecord) => void,
 ): () => void {
   const seen = new Set<string>();
-  const q = query(collection(db, 'calls', callId, 'candidates'), limit(100));
+  const q = query(
+    collection(db, 'calls', callId, 'candidates'),
+    where('targetUid', '==', selfUid),
+    limit(100),
+  );
   return onSnapshot(
     q,
     (snap) => {

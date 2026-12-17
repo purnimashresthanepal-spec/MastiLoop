@@ -1112,10 +1112,13 @@ export default function App() {
 
   const handleBlockPerson = (personId: string, personName: string) => {
     if (callSession.activeCall?.kind === 'direct') {
-      const activeConv = state.conversations.find(
+      const activeConv = effectiveConversations.find(
         (c) => `dm:${c.id}` === callSession.activeCall?.channelId,
       );
-      if (activeConv?.personId === personId) {
+      if (
+        callSession.activeCall.peerUid === personId ||
+        activeConv?.personId === personId
+      ) {
         callSession.endCall(true);
       }
     }
