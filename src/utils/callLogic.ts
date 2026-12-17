@@ -1,4 +1,5 @@
 import type { Conversation, PrivacyLevel } from '../types';
+import { normalizeTurnServerUrls } from './turnLogic';
 
 export interface CallParticipant {
   id: string;
@@ -304,8 +305,12 @@ export function buildRtcConfiguration(env?: TurnEnvInput): RTCConfiguration {
     .filter(Boolean);
 
   if (rawUrls.length > 0) {
+    const { normalizedUrls } = normalizeTurnServerUrls(rawUrls, {
+      includeTcpFallback: true,
+    });
+    const effectiveUrls = normalizedUrls.length > 0 ? normalizedUrls : rawUrls;
     const turnServer: RTCIceServer = {
-      urls: rawUrls.length === 1 ? rawUrls[0] : rawUrls,
+      urls: effectiveUrls.length === 1 ? effectiveUrls[0] : effectiveUrls,
     };
     if (env?.VITE_TURN_USERNAME?.trim()) {
       turnServer.username = env.VITE_TURN_USERNAME.trim();
@@ -595,6 +600,9 @@ export function deriveRelayStatusNotice(params: {
   relayActive: boolean;
   relayWsOpen: boolean;
   relayPeerCount: number;
+  relayReconnectAttempt?: number;
+  relayMaxAttempts?: number;
+  relayExhausted?: boolean;
 }): string | null {
   if (params.webrtcConnected) {
     return null;
@@ -602,8 +610,18 @@ export function deriveRelayStatusNotice(params: {
   if (!params.relayActive) {
     return null;
   }
+  if (params.relayExhausted) {
+    return null;
+  }
   if (!params.relayWsOpen) {
-    return 'Reconnecting secure media relay for your network…';
+    if (
+      typeof params.relayReconnectAttempt === 'number' &&
+      params.relayReconnectAttempt > 0 &&
+      typeof params.relayMaxAttempts === 'number'
+    ) {
+      return `Reconnecting media relay (${params.relayReconnectAttempt}/${params.relayMaxAttempts})…`;
+    }
+    return 'Connecting to secure media relay…';
   }
   if (params.relayPeerCount >= 2) {
     return 'Connected via secure server relay for your network.';

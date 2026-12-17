@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
+import { createTurnService } from './src/server/turnServer.ts';
 
 dotenv.config();
 
@@ -488,119 +489,32 @@ async function startServer() {
     });
   });
 
-  interface CachedIceResponse {
-    iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }>;
-    hasTurn: boolean;
-    fetchedAt: number;
-  }
+  const turnService = createTurnService();
 
-  let cachedIce: CachedIceResponse | null = null;
-  const ICE_CACHE_TTL_MS = 10 * 60 * 1000;
-
-  async function resolveIceServers(): Promise<CachedIceResponse> {
-    if (cachedIce && Date.now() - cachedIce.fetchedAt < ICE_CACHE_TTL_MS) {
-      return cachedIce;
-    }
-
-    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:stun3.l.google.com:19302' },
-      { urls: 'stun:stun4.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-    ];
-    let hasTurn = false;
-
-    const rawTurnUrls = (process.env.TURN_URLS || process.env.VITE_TURN_URLS || '')
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (rawTurnUrls.length > 0) {
-      const staticEntry: { urls: string | string[]; username?: string; credential?: string } = {
-        urls: rawTurnUrls.length === 1 ? rawTurnUrls[0] : rawTurnUrls,
-      };
-      const user = (process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || '').trim();
-      const cred = (process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || '').trim();
-      if (user) staticEntry.username = user;
-      if (cred) staticEntry.credential = cred;
-      iceServers.push(staticEntry);
-      if (rawTurnUrls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))) {
-        hasTurn = true;
-      }
-    }
-
-    const meteredApp = (process.env.METERED_APP_NAME || '').trim();
-    const meteredKey = (process.env.METERED_API_KEY || '').trim();
-    if (meteredApp && meteredKey) {
-      try {
-        const res = await fetch(
-          `https://${encodeURIComponent(meteredApp)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`,
-          { signal: AbortSignal.timeout(2500) },
-        );
-        if (res.ok) {
-          const data = (await res.json()) as unknown;
-          if (Array.isArray(data)) {
-            for (const item of data) {
-              if (item && typeof item === 'object' && 'urls' in item) {
-                const entry = item as { urls: string | string[]; username?: string; credential?: string };
-                iceServers.push(entry);
-                const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
-                if (list.some((u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')))) {
-                  hasTurn = true;
-                }
-              }
-            }
-          }
-        }
-      } catch {
-        // Non-fatal fallback if Metered API is unreachable
-      }
-    }
-
-    const cfTokenId = (process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
-    const cfApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
-    if (cfTokenId && cfApiToken) {
-      try {
-        const res = await fetch(
-          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfTokenId)}/credentials/generate-ice-servers`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${cfApiToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ ttl: 86400 }),
-            signal: AbortSignal.timeout(2500),
-          },
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }> };
-          if (Array.isArray(data.iceServers)) {
-            for (const entry of data.iceServers) {
-              if (entry && entry.urls) {
-                iceServers.push(entry);
-                const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
-                if (list.some((u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')))) {
-                  hasTurn = true;
-                }
-              }
-            }
-          }
-        }
-      } catch {
-        // Non-fatal fallback if Cloudflare TURN API is unreachable
-      }
-    }
-
-    cachedIce = { iceServers, hasTurn, fetchedAt: Date.now() };
-    return cachedIce;
-  }
-
-  app.get('/api/ice-servers', async (_req, res) => {
-    const payload = await resolveIceServers();
+  app.get('/api/ice-servers', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const verifyReachability = req.query.verify === '1';
+    const payload = await turnService.resolveIceServers({
+      forceRefresh,
+      verifyReachability,
+    });
     res.setHeader('Cache-Control', 'no-store');
     res.json(payload);
+  });
+
+  app.get('/api/turn/verify', async (_req, res) => {
+    const payload = await turnService.resolveIceServers({
+      forceRefresh: true,
+      verifyReachability: true,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: payload.turnStatus === 'verified',
+      turnStatus: payload.turnStatus,
+      hasTurn: payload.hasTurn,
+      expiresAt: payload.expiresAt,
+      diagnostics: payload.diagnostics,
+    });
   });
 
   app.get('/api/health', (_req, res) => {

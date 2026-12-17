@@ -210,8 +210,9 @@ test('buildRtcConfiguration provides multi-STUN defaults and merges TURN servers
   const turnServer = turnCfg.iceServers?.find((s) => s.username === 'alice');
   assert.ok(turnServer);
   assert.deepEqual(turnServer.urls, [
-    'turn:relay.example.com:3478',
-    'turns:relay.example.com:5349',
+    'turn:relay.example.com:3478?transport=udp',
+    'turn:relay.example.com:3478?transport=tcp',
+    'turns:relay.example.com:5349?transport=tcp',
   ]);
   assert.equal(turnServer.credential, 'secret');
   assert.equal(hasTurnRelayServer(turnCfg.iceServers), true);
@@ -431,8 +432,20 @@ test('deriveRelayStatusNotice reflects connection and peer readiness without dea
       relayActive: true,
       relayWsOpen: false,
       relayPeerCount: 0,
+      relayReconnectAttempt: 2,
+      relayMaxAttempts: 4,
     }) || '',
-    /Reconnecting secure media relay/i,
+    /Reconnecting media relay \(2\/4\)/i,
+  );
+  assert.equal(
+    deriveRelayStatusNotice({
+      webrtcConnected: false,
+      relayActive: true,
+      relayWsOpen: false,
+      relayPeerCount: 0,
+      relayExhausted: true,
+    }),
+    null,
   );
   assert.match(
     deriveRelayStatusNotice({

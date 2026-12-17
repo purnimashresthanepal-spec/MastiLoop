@@ -34,11 +34,13 @@ interface GroupCallPanelProps {
   speakerOn: boolean;
   elapsedSeconds: number;
   mediaNotice: string | null;
+  canRetryConnection?: boolean;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
   remoteRelayVideoFrames?: Record<string, string>;
   relayAudioBlocked?: boolean;
   onUnlockAudio?: () => void;
+  onRetryConnection?: () => void;
   onRequestJoinCall: (mode: CallMode) => void;
   onLeaveCall: () => void;
   onToggleAudio: () => void;
@@ -262,11 +264,13 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   speakerOn,
   elapsedSeconds,
   mediaNotice,
+  canRetryConnection = false,
   localStream,
   remoteStreams,
   remoteRelayVideoFrames,
   relayAudioBlocked = false,
   onUnlockAudio,
+  onRetryConnection,
   onRequestJoinCall,
   onLeaveCall,
   onToggleAudio,
@@ -442,15 +446,24 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
       </div>
 
       {mediaNotice && (
-        <p
+        <div
           className={
             isFullscreen
-              ? 'mt-3 rounded-xl border border-[#FFC857]/40 bg-[#2C2414]/90 px-3.5 py-2 text-sm text-[#FFE29D]'
-              : 'rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2 text-sm text-[#82520B]'
+              ? 'mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FFC857]/40 bg-[#2C2414]/90 px-3.5 py-2 text-sm text-[#FFE29D]'
+              : 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F2D5A7] bg-[#FFF8EB] px-3.5 py-2 text-sm text-[#82520B]'
           }
         >
-          {mediaNotice}
-        </p>
+          <p className="flex-1 min-w-[200px]">{mediaNotice}</p>
+          {canRetryConnection && onRetryConnection && (
+            <button
+              type="button"
+              onClick={onRetryConnection}
+              className="inline-flex min-h-[34px] shrink-0 items-center rounded-lg border border-[#FFC857]/60 bg-[#FFC857] px-3 py-1 text-xs font-semibold text-[#201C2B] hover:bg-[#FFD77A]"
+            >
+              Retry connection
+            </button>
+          )}
+        </div>
       )}
 
       {hasBlockedAudio && (

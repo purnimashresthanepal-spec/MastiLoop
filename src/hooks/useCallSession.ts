@@ -48,6 +48,17 @@ import {
   type CallParticipant,
   type CallPhase,
 } from '../utils/callLogic';
+import {
+  ICE_RETRY_LIMITS,
+  canRetryConnection as canRetryWithLimit,
+  classifyIceCandidateError,
+  computeReconnectBackoffMs,
+  formatTurnAndRelayErrorMessage,
+  isIceConfigExpiringSoon,
+  validateTurnEntry,
+  type IceCandidateErrorRecord,
+  type TurnDiagnosticsReport,
+} from '../utils/turnLogic';
 import { startRingtoneLoop } from '../utils/soundEffects';
 
 export type CallMode = 'voice' | 'video';
@@ -91,41 +102,86 @@ const RTC_CONFIG: RTCConfiguration = buildRtcConfiguration(
   },
 );
 
-let cachedRuntimeIce: { config: RTCConfiguration; hasTurn: boolean; fetchedAt: number } | null =
-  null;
-
-async function fetchRuntimeRtcConfiguration(): Promise<{
+let cachedRuntimeIce: {
   config: RTCConfiguration;
   hasTurn: boolean;
+  expiresAt?: number;
+  turnReport: TurnDiagnosticsReport | null;
+  fetchedAt: number;
+} | null = null;
+
+async function fetchRuntimeRtcConfiguration(forceRefresh = false): Promise<{
+  config: RTCConfiguration;
+  hasTurn: boolean;
+  expiresAt?: number;
+  turnReport: TurnDiagnosticsReport | null;
 }> {
-  if (cachedRuntimeIce && Date.now() - cachedRuntimeIce.fetchedAt < 5 * 60 * 1000) {
-    return { config: cachedRuntimeIce.config, hasTurn: cachedRuntimeIce.hasTurn };
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedRuntimeIce &&
+    now - cachedRuntimeIce.fetchedAt < 5 * 60 * 1000 &&
+    !isIceConfigExpiringSoon(
+      cachedRuntimeIce.expiresAt,
+      now,
+      ICE_RETRY_LIMITS.TURN_CREDENTIAL_EXPIRY_BUFFER_MS,
+    )
+  ) {
+    return {
+      config: cachedRuntimeIce.config,
+      hasTurn: cachedRuntimeIce.hasTurn,
+      expiresAt: cachedRuntimeIce.expiresAt,
+      turnReport: cachedRuntimeIce.turnReport,
+    };
   }
   const baseHasTurn = hasTurnRelayServer(RTC_CONFIG.iceServers);
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
-    return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+    return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
   }
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
-    const res = await fetch('/api/ice-servers', {
+    const endpoint = forceRefresh ? '/api/ice-servers?refresh=1&verify=1' : '/api/ice-servers';
+    const res = await fetch(endpoint, {
       cache: 'no-store',
       signal: controller.signal,
     });
     window.clearTimeout(timer);
     if (!res.ok) {
-      return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+      return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
     }
-    const data = (await res.json()) as { iceServers?: RTCIceServer[]; hasTurn?: boolean };
-    const merged = mergeRtcIceServers(
-      RTC_CONFIG,
-      Array.isArray(data.iceServers) ? data.iceServers : [],
-    );
-    const hasTurn = Boolean(data.hasTurn) || hasTurnRelayServer(merged.iceServers);
-    cachedRuntimeIce = { config: merged, hasTurn, fetchedAt: Date.now() };
-    return { config: merged, hasTurn };
+    const data = (await res.json()) as {
+      iceServers?: RTCIceServer[];
+      hasTurn?: boolean;
+      expiresAt?: number;
+      diagnostics?: TurnDiagnosticsReport;
+    };
+    const rawServers = Array.isArray(data.iceServers) ? data.iceServers : [];
+    const validatedServers = rawServers.filter((entry) => {
+      if (!entry || !entry.urls) return false;
+      const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+      const isTurn = list.some((u) => typeof u === 'string' && /^turns?:/i.test(u));
+      if (!isTurn) return true;
+      return validateTurnEntry({
+        urls: entry.urls,
+        username: entry.username,
+        credential: entry.credential,
+        expiresAt: data.expiresAt,
+      }).valid;
+    });
+    const merged = mergeRtcIceServers(RTC_CONFIG, validatedServers);
+    const hasTurn = hasTurnRelayServer(merged.iceServers);
+    const turnReport = data.diagnostics ?? null;
+    cachedRuntimeIce = {
+      config: merged,
+      hasTurn,
+      expiresAt: data.expiresAt,
+      turnReport,
+      fetchedAt: Date.now(),
+    };
+    return { config: merged, hasTurn, expiresAt: data.expiresAt, turnReport };
   } catch {
-    return { config: RTC_CONFIG, hasTurn: baseHasTurn };
+    return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
   }
 }
 
@@ -234,18 +290,27 @@ export function useCallSession(
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [remoteRelayVideoFrames, setRemoteRelayVideoFrames] = useState<Record<string, string>>({});
   const [relayAudioBlocked, setRelayAudioBlocked] = useState(false);
+  const [canRetryConnection, setCanRetryConnection] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallAlert | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const siblingRelayWsRef = useRef<WebSocket | null>(null);
   const siblingConnectTimerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const wsConnectTimeoutRef = useRef<number | null>(null);
+  const connectWsRef = useRef<(() => void) | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const trackedRemoteMediaRef = useRef<WeakSet<MediaStreamTrack>>(new WeakSet());
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
-  const iceRestartedPeersRef = useRef<Set<string>>(new Set());
+  const iceRestartCountsRef = useRef<Map<string, number>>(new Map());
+  const iceRetryTimersRef = useRef<Map<string, number>>(new Map());
+  const iceCheckingTimersRef = useRef<Map<string, number>>(new Map());
+  const iceDisconnectedTimersRef = useRef<Map<string, number>>(new Map());
+  const iceRestartHandlersRef = useRef<Map<string, () => Promise<void>>>(new Map());
+  const iceAttemptsExhaustedRef = useRef(false);
+  const iceCandidateErrorsRef = useRef<IceCandidateErrorRecord[]>([]);
   const activeCallRef = useRef<ActiveCallSession | null>(null);
   const selfIdRef = useRef<string | null>(null);
   const authUidRef = useRef<string | null>(null);
@@ -260,10 +325,14 @@ export function useCallSession(
 
   const runtimeRtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
   const runtimeHasTurnRef = useRef<boolean>(hasTurnRelayServer(RTC_CONFIG.iceServers));
+  const runtimeTurnReportRef = useRef<TurnDiagnosticsReport | null>(null);
   const webrtcConnectedRef = useRef(false);
   const relayChannelIdRef = useRef<string | null>(null);
   const relayActiveRef = useRef(false);
   const relayDesiredActiveRef = useRef(false);
+  const relayReconnectAttemptRef = useRef(0);
+  const wsIdleReconnectAttemptsRef = useRef(0);
+  const relayExhaustedRef = useRef(false);
   const primaryRelayPeerCountRef = useRef(0);
   const siblingRelayPeerCountRef = useRef(0);
   const relayFallbackTimerRef = useRef<number | null>(null);
@@ -346,9 +415,12 @@ export function useCallSession(
     }
     relayActiveRef.current = false;
     relayDesiredActiveRef.current = false;
+    relayReconnectAttemptRef.current = 0;
+    relayExhaustedRef.current = false;
     webrtcConnectedRef.current = false;
     primaryRelayPeerCountRef.current = 0;
     setRelayAudioBlocked(false);
+    setCanRetryConnection(false);
     stopVideoRelayCapture();
     closeSiblingRelay();
     setRemoteRelayVideoFrames({});
@@ -408,7 +480,26 @@ export function useCallSession(
     setLocalStream(null);
   }, []);
 
+  const clearPeerTimers = useCallback((remoteId?: string) => {
+    const clearMap = (map: Map<string, number>) => {
+      if (remoteId) {
+        const timerId = map.get(remoteId);
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          map.delete(remoteId);
+        }
+      } else {
+        map.forEach((timerId) => window.clearTimeout(timerId));
+        map.clear();
+      }
+    };
+    clearMap(iceRetryTimersRef.current);
+    clearMap(iceCheckingTimersRef.current);
+    clearMap(iceDisconnectedTimersRef.current);
+  }, []);
+
   const closeAllPeerConnections = useCallback(() => {
+    clearPeerTimers();
     peersRef.current.forEach((pc) => {
       try {
         pc.close();
@@ -419,9 +510,12 @@ export function useCallSession(
     peersRef.current.clear();
     remoteStreamsRef.current.clear();
     pendingCandidatesRef.current.clear();
-    iceRestartedPeersRef.current.clear();
+    iceRestartCountsRef.current.clear();
+    iceRestartHandlersRef.current.clear();
+    iceAttemptsExhaustedRef.current = false;
+    iceCandidateErrorsRef.current = [];
     setRemoteStreams({});
-  }, []);
+  }, [clearPeerTimers]);
 
   const publishRemoteTrack = useCallback((remoteId: string, event: RTCTrackEvent) => {
     const acc = remoteStreamsRef.current.get(remoteId) || new MediaStream();
@@ -560,6 +654,20 @@ export function useCallSession(
 
   const refreshRelayStatusNotice = useCallback(() => {
     if (webrtcConnectedRef.current) return;
+    if (relayExhaustedRef.current) {
+      const { relayWsOpen } = getRelayTransportStatus();
+      setCanRetryConnection(true);
+      setMediaNotice(
+        formatTurnAndRelayErrorMessage({
+          turnReport: runtimeTurnReportRef.current,
+          candidateErrors: iceCandidateErrorsRef.current,
+          iceAttemptsExhausted: iceAttemptsExhaustedRef.current,
+          relayExhausted: true,
+          relayWsOpen,
+        }),
+      );
+      return;
+    }
     if (!relayActiveRef.current && !relayDesiredActiveRef.current) return;
     const { relayWsOpen, relayPeerCount } = getRelayTransportStatus();
     const notice = deriveRelayStatusNotice({
@@ -567,6 +675,9 @@ export function useCallSession(
       relayActive: true,
       relayWsOpen,
       relayPeerCount,
+      relayReconnectAttempt: relayReconnectAttemptRef.current,
+      relayMaxAttempts: ICE_RETRY_LIMITS.MAX_RELAY_RECONNECT_ATTEMPTS,
+      relayExhausted: relayExhaustedRef.current,
     });
     setMediaNotice((prev) => {
       if (prev && /camera|microphone|permission/i.test(prev)) {
@@ -886,18 +997,24 @@ export function useCallSession(
 
   const activateAudioRelayFallback = useCallback(
     (channelId: string) => {
-      if (webrtcConnectedRef.current) return;
+      if (webrtcConnectedRef.current || relayExhaustedRef.current) return;
       relayDesiredActiveRef.current = true;
       joinRelayChannel(channelId);
-      relayActiveRef.current = true;
-      startAudioRelayCapture(channelId);
-      startVideoRelayCapture(channelId);
 
       const { relayWsOpen } = getRelayTransportStatus();
       if (!relayWsOpen) {
+        const wsState = wsRef.current?.readyState;
+        if (wsState !== WebSocket.CONNECTING && wsState !== WebSocket.OPEN && connectWsRef.current) {
+          connectWsRef.current();
+        }
         refreshRelayStatusNotice();
         return;
       }
+
+      relayActiveRef.current = true;
+      setCanRetryConnection(false);
+      startAudioRelayCapture(channelId);
+      startVideoRelayCapture(channelId);
 
       setActiveCall((prev) =>
         prev
@@ -923,15 +1040,16 @@ export function useCallSession(
 
   const scheduleRelayFallback = useCallback(
     (channelId: string) => {
-      if (webrtcConnectedRef.current) return;
+      if (webrtcConnectedRef.current || relayExhaustedRef.current) return;
       joinRelayChannel(channelId);
       if (relayFallbackTimerRef.current !== null) return;
+      const delayMs = runtimeHasTurnRef.current ? 6500 : 3500;
       relayFallbackTimerRef.current = window.setTimeout(() => {
         relayFallbackTimerRef.current = null;
-        if (!webrtcConnectedRef.current && activeCallRef.current) {
+        if (!webrtcConnectedRef.current && !relayExhaustedRef.current && activeCallRef.current) {
           activateAudioRelayFallback(channelId);
         }
-      }, 3500);
+      }, delayMs);
     },
     [activateAudioRelayFallback, joinRelayChannel],
   );
@@ -944,10 +1062,58 @@ export function useCallSession(
       onIceRestartOffer?: (offerSdp: string) => void | Promise<void>,
       relayChannelId?: string,
     ) => {
-      const triggerIceRestart = async () => {
-        if (!canAttemptIceRestart || iceRestartedPeersRef.current.has(remoteId)) return;
-        iceRestartedPeersRef.current.add(remoteId);
+      const executeIceRestart = async () => {
+        if (!activeCallRef.current || pc.connectionState === 'closed') return;
+        const attemptCount = iceRestartCountsRef.current.get(remoteId) ?? 0;
+        if (!canAttemptIceRestart || !canRetryWithLimit(attemptCount, ICE_RETRY_LIMITS.MAX_ICE_RECONNECT_ATTEMPTS)) {
+          iceAttemptsExhaustedRef.current = true;
+          if (!relayActiveRef.current && relayExhaustedRef.current) {
+            setCanRetryConnection(true);
+            setMediaNotice(
+              formatTurnAndRelayErrorMessage({
+                turnReport: runtimeTurnReportRef.current,
+                candidateErrors: iceCandidateErrorsRef.current,
+                iceAttemptsExhausted: true,
+                relayExhausted: relayExhaustedRef.current,
+                relayWsOpen: getRelayTransportStatus().relayWsOpen,
+              }),
+            );
+          }
+          return;
+        }
+
+        const nextAttempt = attemptCount + 1;
+        iceRestartCountsRef.current.set(remoteId, nextAttempt);
+
         try {
+          const needsRefresh =
+            isIceConfigExpiringSoon(cachedRuntimeIce?.expiresAt) ||
+            iceCandidateErrorsRef.current.some(
+              (e) =>
+                e.category === 'expired_credentials' ||
+                e.category === 'invalid_credentials' ||
+                e.category === 'unreachable',
+            );
+          if (needsRefresh) {
+            const refreshed = await fetchRuntimeRtcConfiguration(true);
+            runtimeRtcConfigRef.current = refreshed.config;
+            runtimeHasTurnRef.current = refreshed.hasTurn;
+            runtimeTurnReportRef.current = refreshed.turnReport;
+            if (typeof pc.setConfiguration === 'function') {
+              try {
+                pc.setConfiguration(refreshed.config);
+              } catch {
+                // Ignore if browser disallows setConfiguration in current state
+              }
+            }
+          }
+
+          if (!relayActiveRef.current && !relayExhaustedRef.current) {
+            setMediaNotice(
+              `Network connection interrupted — reconnecting (${nextAttempt}/${ICE_RETRY_LIMITS.MAX_ICE_RECONNECT_ATTEMPTS})…`,
+            );
+          }
+
           if (typeof pc.restartIce === 'function') {
             pc.restartIce();
           }
@@ -965,6 +1131,58 @@ export function useCallSession(
         }
       };
 
+      iceRestartHandlersRef.current.set(remoteId, executeIceRestart);
+
+      const scheduleIceRestart = (immediate = false) => {
+        if (!activeCallRef.current || pc.connectionState === 'closed') return;
+        if (iceRetryTimersRef.current.has(remoteId)) return;
+        const attemptCount = iceRestartCountsRef.current.get(remoteId) ?? 0;
+        if (!canAttemptIceRestart || !canRetryWithLimit(attemptCount, ICE_RETRY_LIMITS.MAX_ICE_RECONNECT_ATTEMPTS)) {
+          iceAttemptsExhaustedRef.current = true;
+          if (!relayActiveRef.current) {
+            setCanRetryConnection(true);
+            setMediaNotice(
+              formatTurnAndRelayErrorMessage({
+                turnReport: runtimeTurnReportRef.current,
+                candidateErrors: iceCandidateErrorsRef.current,
+                iceAttemptsExhausted: true,
+                relayExhausted: relayExhaustedRef.current,
+                relayWsOpen: getRelayTransportStatus().relayWsOpen,
+              }),
+            );
+          }
+          return;
+        }
+        const delayMs = immediate
+          ? 0
+          : computeReconnectBackoffMs(
+              attemptCount + 1,
+              ICE_RETRY_LIMITS.ICE_RECONNECT_BASE_DELAY_MS,
+              ICE_RETRY_LIMITS.ICE_RECONNECT_MAX_DELAY_MS,
+            );
+        const timerId = window.setTimeout(() => {
+          iceRetryTimersRef.current.delete(remoteId);
+          void executeIceRestart();
+        }, delayMs);
+        iceRetryTimersRef.current.set(remoteId, timerId);
+      };
+
+      pc.onicecandidateerror = (rawEvent) => {
+        const ev = rawEvent as Event & { url?: string; errorCode?: number; errorText?: string };
+        const classified = classifyIceCandidateError({
+          url: ev.url,
+          errorCode: ev.errorCode,
+          errorText: ev.errorText,
+        });
+        iceCandidateErrorsRef.current = [...iceCandidateErrorsRef.current.slice(-9), classified];
+        if (
+          classified.category === 'expired_credentials' ||
+          classified.category === 'invalid_credentials'
+        ) {
+          cachedRuntimeIce = null;
+        }
+      };
+
       const updateFromStates = () => {
         const iceState = pc.iceConnectionState;
         const connState = pc.connectionState;
@@ -975,6 +1193,10 @@ export function useCallSession(
           connState === 'connected'
         ) {
           webrtcConnectedRef.current = true;
+          iceAttemptsExhaustedRef.current = false;
+          iceRestartCountsRef.current.set(remoteId, 0);
+          clearPeerTimers(remoteId);
+          setCanRetryConnection(false);
           if (relayFallbackTimerRef.current !== null) {
             window.clearTimeout(relayFallbackTimerRef.current);
             relayFallbackTimerRef.current = null;
@@ -985,10 +1207,15 @@ export function useCallSession(
             stopVideoRelayCapture();
             setRemoteRelayVideoFrames({});
             setRelayAudioBlocked(false);
-            setMediaNotice((prev) =>
-              prev && /secure (server|media) relay|Direct P2P restricted/i.test(prev) ? null : prev,
-            );
           }
+          setMediaNotice((prev) =>
+            prev &&
+            /secure (server|media) relay|Direct P2P restricted|reconnecting|connection interrupted|TURN|Media connection failed/i.test(
+              prev,
+            )
+              ? null
+              : prev,
+          );
           setActiveCall((prev) =>
             prev
               ? {
@@ -1012,27 +1239,52 @@ export function useCallSession(
             kind: activeCallRef.current?.kind,
           });
 
+        if (iceState === 'checking') {
+          if (!iceCheckingTimersRef.current.has(remoteId)) {
+            const checkingTimer = window.setTimeout(() => {
+              iceCheckingTimersRef.current.delete(remoteId);
+              if (
+                activeCallRef.current &&
+                pc.connectionState !== 'closed' &&
+                (pc.iceConnectionState === 'checking' || pc.iceConnectionState === 'new')
+              ) {
+                scheduleIceRestart(true);
+                if (resolvedRelayId && !relayExhaustedRef.current) {
+                  activateAudioRelayFallback(resolvedRelayId);
+                }
+              }
+            }, ICE_RETRY_LIMITS.ICE_CHECKING_TIMEOUT_MS);
+            iceCheckingTimersRef.current.set(remoteId, checkingTimer);
+          }
+          return;
+        }
+
         if (iceState === 'failed' || connState === 'failed') {
           webrtcConnectedRef.current = false;
-          void triggerIceRestart();
-          if (resolvedRelayId) {
+          clearPeerTimers(remoteId);
+          scheduleIceRestart(false);
+          if (resolvedRelayId && !relayExhaustedRef.current) {
             activateAudioRelayFallback(resolvedRelayId);
           }
         } else if (iceState === 'disconnected') {
           webrtcConnectedRef.current = false;
-          window.setTimeout(() => {
-            if (
-              activeCallRef.current &&
-              pc.connectionState !== 'closed' &&
-              (pc.iceConnectionState === 'disconnected' ||
-                pc.iceConnectionState === 'failed')
-            ) {
-              void triggerIceRestart();
-              if (resolvedRelayId) {
-                activateAudioRelayFallback(resolvedRelayId);
+          if (!iceDisconnectedTimersRef.current.has(remoteId)) {
+            const disconnTimer = window.setTimeout(() => {
+              iceDisconnectedTimersRef.current.delete(remoteId);
+              if (
+                activeCallRef.current &&
+                pc.connectionState !== 'closed' &&
+                (pc.iceConnectionState === 'disconnected' ||
+                  pc.iceConnectionState === 'failed')
+              ) {
+                scheduleIceRestart(true);
+                if (resolvedRelayId && !relayExhaustedRef.current) {
+                  activateAudioRelayFallback(resolvedRelayId);
+                }
               }
-            }
-          }, 3000);
+            }, ICE_RETRY_LIMITS.ICE_DISCONNECTED_GRACE_MS);
+            iceDisconnectedTimersRef.current.set(remoteId, disconnTimer);
+          }
         }
       };
 
@@ -1040,6 +1292,8 @@ export function useCallSession(
       pc.onconnectionstatechange = () => {
         updateFromStates();
         if (pc.connectionState === 'closed') {
+          clearPeerTimers(remoteId);
+          iceRestartHandlersRef.current.delete(remoteId);
           peersRef.current.delete(remoteId);
           remoteStreamsRef.current.delete(remoteId);
           setRemoteStreams((prev) => {
@@ -1050,7 +1304,12 @@ export function useCallSession(
         }
       };
     },
-    [activateAudioRelayFallback, stopVideoRelayCapture],
+    [
+      activateAudioRelayFallback,
+      clearPeerTimers,
+      getRelayTransportStatus,
+      stopVideoRelayCapture,
+    ],
   );
 
   const flushPendingCandidates = useCallback(async (remoteId: string, pc: RTCPeerConnection) => {
@@ -1274,12 +1533,48 @@ export function useCallSession(
 
     const connect = () => {
       if (disposed) return;
+      const existingWs = wsRef.current;
+      if (
+        existingWs &&
+        (existingWs.readyState === WebSocket.OPEN ||
+          existingWs.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+      if (wsConnectTimeoutRef.current !== null) {
+        window.clearTimeout(wsConnectTimeoutRef.current);
+        wsConnectTimeoutRef.current = null;
+      }
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
 
+      wsConnectTimeoutRef.current = window.setTimeout(() => {
+        wsConnectTimeoutRef.current = null;
+        if (!disposed && ws.readyState === WebSocket.CONNECTING) {
+          try {
+            ws.close();
+          } catch {
+            // Ignore timeout close failure
+          }
+        }
+      }, ICE_RETRY_LIMITS.RELAY_CONNECT_TIMEOUT_MS);
+
       ws.onopen = () => {
         if (disposed) return;
+        if (wsConnectTimeoutRef.current !== null) {
+          window.clearTimeout(wsConnectTimeoutRef.current);
+          wsConnectTimeoutRef.current = null;
+        }
+        relayReconnectAttemptRef.current = 0;
+        wsIdleReconnectAttemptsRef.current = 0;
+        relayExhaustedRef.current = false;
+        setCanRetryConnection(false);
         setWsConnected(true);
         const activeRelay = relayChannelIdRef.current;
         if (activeRelay) {
@@ -1597,14 +1892,70 @@ export function useCallSession(
       };
 
       ws.onclose = () => {
+        if (wsConnectTimeoutRef.current !== null) {
+          window.clearTimeout(wsConnectTimeoutRef.current);
+          wsConnectTimeoutRef.current = null;
+        }
         if (disposed) return;
         setWsConnected(false);
         primaryRelayPeerCountRef.current = 0;
-        refreshRelayStatusNotice();
-        reconnectTimerRef.current = window.setTimeout(connect, 2000);
+
+        const hasActiveCall = Boolean(activeCallRef.current);
+        const needsRelay = Boolean(
+          hasActiveCall &&
+            !webrtcConnectedRef.current &&
+            (relayActiveRef.current ||
+              relayDesiredActiveRef.current ||
+              relayChannelIdRef.current),
+        );
+
+        if (needsRelay) {
+          if (
+            canRetryWithLimit(
+              relayReconnectAttemptRef.current,
+              ICE_RETRY_LIMITS.MAX_RELAY_RECONNECT_ATTEMPTS,
+            )
+          ) {
+            relayReconnectAttemptRef.current += 1;
+            const delayMs = computeReconnectBackoffMs(
+              relayReconnectAttemptRef.current,
+              ICE_RETRY_LIMITS.RELAY_RECONNECT_BASE_DELAY_MS,
+              ICE_RETRY_LIMITS.RELAY_RECONNECT_MAX_DELAY_MS,
+            );
+            refreshRelayStatusNotice();
+            reconnectTimerRef.current = window.setTimeout(connect, delayMs);
+          } else {
+            relayExhaustedRef.current = true;
+            relayActiveRef.current = false;
+            relayDesiredActiveRef.current = false;
+            stopVideoRelayCapture();
+            setCanRetryConnection(true);
+            setMediaNotice(
+              formatTurnAndRelayErrorMessage({
+                turnReport: runtimeTurnReportRef.current,
+                candidateErrors: iceCandidateErrorsRef.current,
+                iceAttemptsExhausted: iceAttemptsExhaustedRef.current,
+                relayExhausted: true,
+                relayWsOpen: false,
+              }),
+            );
+          }
+          return;
+        }
+
+        if (wsIdleReconnectAttemptsRef.current < 5) {
+          wsIdleReconnectAttemptsRef.current += 1;
+          const idleDelayMs = computeReconnectBackoffMs(
+            wsIdleReconnectAttemptsRef.current,
+            3000,
+            30000,
+          );
+          reconnectTimerRef.current = window.setTimeout(connect, idleDelayMs);
+        }
       };
     };
 
+    connectWsRef.current = connect;
     connect();
     const keepaliveTimer = window.setInterval(() => {
       const ws = wsRef.current;
@@ -1619,7 +1970,11 @@ export function useCallSession(
 
     return () => {
       disposed = true;
+      connectWsRef.current = null;
       window.clearInterval(keepaliveTimer);
+      if (wsConnectTimeoutRef.current !== null) {
+        window.clearTimeout(wsConnectTimeoutRef.current);
+      }
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
@@ -1813,15 +2168,37 @@ export function useCallSession(
 
       const [{ acquiredStream, notice, audioOn, videoOn }, runtimeIce] = await Promise.all([
         acquireUserMedia(options.mode, options.startMuted),
-        fetchRuntimeRtcConfiguration(),
+        fetchRuntimeRtcConfiguration(false),
       ]);
 
       runtimeRtcConfigRef.current = runtimeIce.config;
       runtimeHasTurnRef.current = runtimeIce.hasTurn;
+      runtimeTurnReportRef.current = runtimeIce.turnReport;
+      if (
+        !notice &&
+        runtimeIce.turnReport &&
+        (runtimeIce.turnReport.status === 'invalid_credentials' ||
+          runtimeIce.turnReport.status === 'expired' ||
+          runtimeIce.turnReport.status === 'unreachable')
+      ) {
+        setMediaNotice(
+          formatTurnAndRelayErrorMessage({
+            turnReport: runtimeIce.turnReport,
+          }),
+        );
+      } else {
+        setMediaNotice(notice);
+      }
+
+      if (connectWsRef.current && (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)) {
+        wsIdleReconnectAttemptsRef.current = 0;
+        relayReconnectAttemptRef.current = 0;
+        relayExhaustedRef.current = false;
+        connectWsRef.current();
+      }
 
       localStreamRef.current = acquiredStream;
       setLocalStream(acquiredStream);
-      setMediaNotice(notice);
       setAudioEnabled(audioOn);
       setVideoEnabled(videoOn);
       setHandRaised(false);
@@ -2556,6 +2933,51 @@ export function useCallSession(
     setIncomingCall(null);
   }, [incomingCall, profile.displayName, sendWs]);
 
+  const retryCallConnection = useCallback(async () => {
+    if (!activeCallRef.current) return;
+    relayReconnectAttemptRef.current = 0;
+    relayExhaustedRef.current = false;
+    iceAttemptsExhaustedRef.current = false;
+    iceCandidateErrorsRef.current = [];
+    iceRestartCountsRef.current.clear();
+    setCanRetryConnection(false);
+    setMediaNotice('Checking TURN & media relay connection…');
+
+    const refreshed = await fetchRuntimeRtcConfiguration(true);
+    runtimeRtcConfigRef.current = refreshed.config;
+    runtimeHasTurnRef.current = refreshed.hasTurn;
+    runtimeTurnReportRef.current = refreshed.turnReport;
+
+    for (const [remoteId, pc] of peersRef.current.entries()) {
+      if (pc.connectionState !== 'closed') {
+        if (typeof pc.setConfiguration === 'function') {
+          try {
+            pc.setConfiguration(refreshed.config);
+          } catch {
+            // Ignore setConfiguration constraint if not supported mid-call
+          }
+        }
+        const restartFn = iceRestartHandlersRef.current.get(remoteId);
+        if (restartFn) {
+          void restartFn();
+        }
+      }
+    }
+
+    if (connectWsRef.current) {
+      connectWsRef.current();
+    }
+
+    const relayId = resolveRelayChannelId({
+      callId: activeCallRef.current.callId,
+      channelId: activeCallRef.current.channelId,
+      kind: activeCallRef.current.kind,
+    });
+    if (relayId && !webrtcConnectedRef.current) {
+      activateAudioRelayFallback(relayId);
+    }
+  }, [activateAudioRelayFallback]);
+
   return {
     wsConnected,
     selfId: effectiveSelfId,
@@ -2567,6 +2989,7 @@ export function useCallSession(
     handRaised,
     speakerOn,
     mediaNotice,
+    canRetryConnection,
     elapsedSeconds,
     localStream,
     remoteStreams,
@@ -2575,6 +2998,7 @@ export function useCallSession(
     incomingCall,
     startCall,
     endCall,
+    retryCallConnection,
     toggleAudio,
     toggleVideo,
     toggleHandRaised,
