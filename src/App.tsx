@@ -3044,6 +3044,7 @@ export default function App() {
               onIgnoreRequest={handleIgnoreRequest}
               onRequestDirectCall={handleRequestDirectCall}
               onInvitePersonToGame={handleInvitePersonToGameById}
+              onOpenProfile={() => setProfileOpen(true)}
               onBlockPersonById={handleBlockPerson}
               onReportPersonById={(id, name) =>
                 setReportTarget({ type: 'person', id, name })

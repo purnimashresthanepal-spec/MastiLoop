@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  Flame,
   Gamepad2,
   Languages,
   Lightbulb,
@@ -35,6 +36,7 @@ import {
   formatRelativeMinutes,
   getIcebreakerSuggestions,
   getLoopTranslateText,
+  getStreakSnapshot,
 } from '../utils/appLogic';
 import { canStartDirectCall } from '../utils/callLogic';
 import {
@@ -80,6 +82,7 @@ interface InboxViewProps {
   onInvitePersonToGame?: (personId: string, personName: string, gameId: GameId) => void;
   onBlockPersonById: (personId: string, personName: string) => void;
   onReportPersonById: (personId: string, personName: string) => void;
+  onOpenProfile?: () => void;
 }
 
 export const InboxView: React.FC<InboxViewProps> = ({
@@ -110,7 +113,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   onInvitePersonToGame,
   onBlockPersonById,
   onReportPersonById,
+  onOpenProfile,
 }) => {
+  const streak = useMemo(() => getStreakSnapshot(profile.streak), [profile.streak]);
   const [filterTab, setFilterTab] = useState<'chats' | 'requests'>('chats');
   const [draft, setDraft] = useState('');
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
@@ -453,17 +458,73 @@ export const InboxView: React.FC<InboxViewProps> = ({
   return (
     <div className="space-y-4 sm:space-y-5">
       <header
-        className={`flex-wrap items-center justify-between gap-4 ${
+        className={`flex-wrap items-center justify-between gap-3 ${
           activeConversation ? 'hidden lg:flex' : 'flex'
         }`}
       >
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
             Inbox
           </h1>
-          <p className="mt-1 text-[15px] text-[#716D7D]">
-            Continue conversations safely. Unknown contacts always arrive in Message Requests first.
-          </p>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="inbox-streak-badge"
+              onClick={onOpenProfile}
+              aria-label={`Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}.`}
+              className={`inline-flex min-h-[42px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left transition-colors whitespace-nowrap shrink-0 ${
+                streak.activeToday
+                  ? 'border-[#FFC857] bg-[#FFF6DC] text-[#201C2B] hover:bg-[#FFEDC2]'
+                  : 'border-[#F5D67B] bg-[#FFF9E8] text-[#201C2B] hover:bg-[#FFF2CC]'
+              }`}
+            >
+              <span
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${
+                  streak.activeToday ? 'bg-[#FFC857] text-[#201C2B]' : 'bg-[#FFEDC2] text-[#B45309]'
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <span>
+                <span className="block font-display text-xs font-semibold leading-tight text-[#201C2B] tabular-nums">
+                  {streak.displayCount}-day streak
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                    streak.activeToday ? 'text-[#175B40]' : 'text-[#7A5600]'
+                  }`}
+                >
+                  {streak.activeToday && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                  {streak.activeToday ? 'Active today' : 'Check in today'}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              aria-label={`Open profile for ${profile.displayName}`}
+              className="inline-flex min-h-[42px] items-center gap-2.5 rounded-2xl border border-[#E7E3F3] bg-white px-2.5 py-1.5 text-left hover:bg-[#F3F0FF] transition-colors shrink-0"
+            >
+              <Avatar
+                initials={profile.avatarInitials}
+                color={profile.avatarColor}
+                photoUrl={profile.photoURL}
+                size="sm"
+                shape="circle"
+                alt={profile.displayName}
+              />
+              <span className="hidden sm:block">
+                <span className="block text-xs font-semibold text-[#201C2B] leading-tight">
+                  {profile.displayName}
+                </span>
+                <span className="block text-[11px] text-[#716D7D]">
+                  {profile.country}
+                </span>
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
