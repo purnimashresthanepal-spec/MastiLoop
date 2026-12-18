@@ -628,3 +628,100 @@ export function deriveRelayStatusNotice(params: {
   }
   return 'Direct P2P restricted — waiting for peer on secure server relay…';
 }
+
+export type CameraFacingMode = 'user' | 'environment';
+
+export function getNextCameraFacing(current: CameraFacingMode): CameraFacingMode {
+  return current === 'user' ? 'environment' : 'user';
+}
+
+export function shouldMirrorLocalVideo(facing: CameraFacingMode): boolean {
+  return facing === 'user';
+}
+
+export interface VideoInputCandidate {
+  kind: string;
+  deviceId: string;
+  label?: string;
+}
+
+export function pickAlternateVideoDeviceId(
+  devices: VideoInputCandidate[],
+  currentDeviceId: string | undefined,
+  targetFacing: CameraFacingMode,
+): string | undefined {
+  const videoInputs = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+  if (videoInputs.length <= 1) {
+    return undefined;
+  }
+
+  const targetKeywords =
+    targetFacing === 'environment'
+      ? ['back', 'rear', 'environment', 'world', 'external']
+      : ['front', 'user', 'facetime', 'selfie'];
+
+  const labelMatch = videoInputs.find((d) => {
+    if (d.deviceId === currentDeviceId) return false;
+    const lower = (d.label || '').toLowerCase();
+    return targetKeywords.some((kw) => lower.includes(kw));
+  });
+  if (labelMatch) {
+    return labelMatch.deviceId;
+  }
+
+  const currentIdx = videoInputs.findIndex((d) => d.deviceId === currentDeviceId);
+  if (currentIdx >= 0) {
+    return videoInputs[(currentIdx + 1) % videoInputs.length].deviceId;
+  }
+  return videoInputs[videoInputs.length - 1].deviceId;
+}
+
+export interface EarProximityReading {
+  betaDeg?: number | null;
+  gammaDeg?: number | null;
+  lux?: number | null;
+}
+
+/**
+ * Evaluates whether the voice-call ear touch shield should engage or wake
+ * using ambient light (dark/covered <= 10 lux) and vertical handset posture
+ * (beta angle ~62..130 deg) with hysteresis to avoid flicker.
+ */
+export function evaluateEarLockFromSensors(params: {
+  mode: 'voice' | 'video';
+  reading: EarProximityReading;
+  currentlyLocked: boolean;
+}): boolean {
+  if (params.mode !== 'voice') {
+    return false;
+  }
+
+  const { betaDeg, lux } = params.reading;
+  const hasLux = typeof lux === 'number' && Number.isFinite(lux);
+  const hasBeta = typeof betaDeg === 'number' && Number.isFinite(betaDeg);
+
+  if (hasLux && lux! <= 10) {
+    return true;
+  }
+
+  const absBeta = hasBeta ? Math.abs(betaDeg!) : null;
+  const uprightEarPosture = absBeta !== null && absBeta >= 62 && absBeta <= 130;
+  const flatViewingPosture = absBeta !== null && absBeta <= 45;
+
+  if (!params.currentlyLocked) {
+    return uprightEarPosture;
+  }
+
+  // When already locked, require light restored (if known) AND lowered viewing posture to wake
+  if (hasLux && lux! < 20) {
+    return true;
+  }
+  if (hasBeta) {
+    return !flatViewingPosture;
+  }
+  if (hasLux && lux! >= 25) {
+    return false;
+  }
+  return params.currentlyLocked;
+}
+

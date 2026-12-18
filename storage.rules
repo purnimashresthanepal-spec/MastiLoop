@@ -1,0 +1,56 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedStorageUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidImageUpload(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /avatars/{userId}/{fileName} {
+      allow read: if isVerifiedStorageUser();
+      allow create, update: if isVerifiedStorageUser()
+        && request.auth.uid == userId
+        && fileName.size() <= 160
+        && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
+    }
+
+    match /covers/{userId}/{fileName} {
+      allow read: if isVerifiedStorageUser();
+      allow create, update: if isVerifiedStorageUser()
+        && request.auth.uid == userId
+        && fileName.size() <= 160
+        && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
+    }
+
+    match /posts/{userId}/{fileName} {
+      allow read: if isVerifiedStorageUser();
+      allow create, update: if isVerifiedStorageUser()
+        && request.auth.uid == userId
+        && fileName.size() <= 160
+        && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
+    }
+
+    match /statuses/{userId}/{fileName} {
+      allow read: if isVerifiedStorageUser();
+      allow create, update: if isVerifiedStorageUser()
+        && request.auth.uid == userId
+        && fileName.size() <= 160
+        && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
+    }
+  }
+}

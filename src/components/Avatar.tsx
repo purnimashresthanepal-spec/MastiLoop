@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface AvatarProps {
   initials: string;
   color: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
+  shape?: 'rounded' | 'circle';
   alt?: string;
   photoUrl?: string;
 }
@@ -19,27 +20,55 @@ export const Avatar: React.FC<AvatarProps> = ({
   initials,
   color,
   size = 'md',
+  shape = 'rounded',
   alt = '',
   photoUrl,
 }) => {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (photoUrl && img && img.complete && img.naturalWidth > 0) {
+      setLoadedUrl(photoUrl);
+    }
+  }, [photoUrl]);
+
+  const radiusClass = shape === 'circle' ? 'rounded-full' : 'rounded-2xl';
+  const imgLoaded = Boolean(photoUrl && loadedUrl === photoUrl);
+  const imgFailed = Boolean(photoUrl && failedUrl === photoUrl);
 
   if (photoUrl && !imgFailed) {
     return (
-      <img
-        src={photoUrl}
-        alt={alt}
-        referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
-        className={`inline-block shrink-0 rounded-2xl object-cover select-none ${SIZE_CLASSES[size]}`}
-      />
+      <span
+        className={`relative inline-flex shrink-0 overflow-hidden select-none bg-[#EFEBF9] ${radiusClass} ${SIZE_CLASSES[size]}`}
+      >
+        {!imgLoaded && (
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 animate-pulse bg-[#E7E3F3]"
+          />
+        )}
+        <img
+          ref={imgRef}
+          src={photoUrl}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoadedUrl(photoUrl)}
+          onError={() => setFailedUrl(photoUrl)}
+          className={`h-full w-full object-cover transition-opacity duration-200 ${
+            imgLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      </span>
     );
   }
 
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex shrink-0 items-center justify-center rounded-2xl font-display font-semibold text-white select-none ${SIZE_CLASSES[size]}`}
+      className={`inline-flex shrink-0 items-center justify-center font-display font-semibold text-white select-none ${radiusClass} ${SIZE_CLASSES[size]}`}
       style={{ backgroundColor: color }}
     >
       {initials.slice(0, 2).toUpperCase()}

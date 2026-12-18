@@ -12,19 +12,23 @@
 9. **Community Memberships (`/communityMemberships/{membershipId}`)**: Deterministic ID `{communityId}_{request.auth.uid}`, `communityId in ['com-nepal', 'com-travel', 'com-lang', 'com-creative']`, `uid == request.auth.uid`, `active == true`. Only owner may create or delete; updates disabled.
 10. **Room Hangout Messages (`/roomMessages/{messageId}`)**: `roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']`, `senderUid == request.auth.uid`, bounded `text` (`1..1000`), immutable after creation (`update: false`), list scoped strictly to `existing().roomId in [...]`.
 11. **Two Truths Cards (`/twoTruths/{cardId}`)**: `authorUid == request.auth.uid`, `status == 'published'`, `statements` strictly size 3 with validated strings, `lieIndex in [0, 1, 2]`, bounded `explanation` (`1..280`). Only `authorUid` can delete; updates disabled.
-12. **Private Safety Reports (`/safetyReports/{reportId}`)**: Strictly reporter-isolated (`reporterUid == request.auth.uid` on create/get/list), immutable `status == 'submitted'`, server timestamp `createdAt == request.time`, and updates/deletes forbidden (`if false`).
+12. **Private Safety Reports (`/safetyReports/{reportId}`)**: Strictly reporter-isolated (`reporterUid == request.auth.uid` on create/get/list), immutable `status == 'submitted'`, `targetType in ['person', 'room', 'message', 'post']`, server timestamp `createdAt == request.time`, and updates/deletes forbidden (`if false`).
+13. **Profile & Cover Images (`/users/{userId}` + Storage `/avatars/{uid}` & `/covers/{uid}`)**: Only the verified profile owner (`request.auth.uid == userId`) can update/remove `photoURL`, `coverPhotoURL`, or `coverPositionY` (`0..100`), or upload/delete media under their Storage prefix (`image/(jpeg|png|webp)`, `<= 5 MB`).
+14. **Social Image Posts (`/posts/{postId}`, `likes`, `comments` + Storage `/posts/{uid}`)**: Only `authorUid == request.auth.uid` can create (`likesCount == 0`, `commentsCount == 0`), edit `caption`/`visibility`, increment/decrement `postsCount`, or delete their post. Visibility restricts reads (`public`, owner, or confirmed friendship). Likes & comments enforce atomic parent counter sync via `getAfter(...)` / `existsAfter(...)`, and comment deletion is restricted to comment author or post deletion cleanup.
+15. **24-Hour Image Stories (`/statuses/{statusId}`, `views/{viewerUid}` + Storage `/statuses/{uid}`)**: Non-owners can read or view a status ONLY before `expiresAt` (`existing().expiresAt > request.time`), respecting `friends` vs `public` visibility. Only `authorUid == request.auth.uid` can create (`expiresAt <= request.time + 25h`) or delete expired/active statuses. Only the status owner can list `/statuses/{statusId}/views`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 All adversarial payloads below MUST fail validation / security rules (`PERMISSION_DENIED`):
-1. Unauthenticated read/write to any MastiLoop collection (`/users`, `/friendRequests`, `/calls`, `/dailyPollVotes`, `/dailyNotes`, `/communityMemberships`, `/roomMessages`, `/twoTruths`, `/safetyReports`).
-2. Unverified email (`email_verified: false`) writing any collection.
-3. Blanket `list` on `/users` without `discoverableBy == 'everyone'`, or listing `/safetyReports` belonging to another user.
-4. Reading `/users/{otherUid}/private/info` or `/safetyReports/{otherReportId}` as non-owner.
+1. Unauthenticated read/write to any MastiLoop collection (`/users`, `/friendRequests`, `/calls`, `/dailyPollVotes`, `/dailyNotes`, `/communityMemberships`, `/roomMessages`, `/twoTruths`, `/safetyReports`, `/posts`, `/statuses`).
+2. Unverified email (`email_verified: false`) writing any collection or uploading to Firebase Storage.
+3. Blanket `list` on `/users`, `/posts`, or `/statuses` without visibility or ownership checks, or listing `/statuses/{id}/views` as a non-owner.
+4. Reading `/users/{otherUid}/private/info` or `/safetyReports/{otherReportId}` as non-owner, or reading a `friends`-only post/status when not friends with `authorUid`.
 5. Claiming `/usernames/{handle}` with another user's `uid` or listing `/usernames`.
 6. Sending a friend request with `fromUid != request.auth.uid`, `toUid == fromUid`, non-pending status, or forged `requestId`.
 7. Updating a friend request as the sender (`fromUid`) to self-accept, or mutating a non-pending (`accepted`/`rejected`) request.
-8. Creating a friendship directly without an atomic accepted `friendRequests` write, or voting in `/dailyPollVotes/{topic}_{otherUid}` for another user.
-9. Shadow/ghost fields (`isAdmin: true`, `status: 'resolved'`) on `/users/{uid}`, `/twoTruths/{cardId}`, or `/safetyReports/{reportId}`.
-10. Oversized strings (`displayName` > 28, `dailyNotes.text` > 280, `roomMessages.text` > 1000, `offerSdp` > 24000) or invalid `roomId` / `communityId` / `optionId` / `lieIndex`.
-11. Sending a friend request or initiating `/calls/{callId}` when blocked or restricted by privacy settings.
-12. Forging client-side timestamps (`createdAt` / `updatedAt`), mutating `authorUid` or `statements` on `/twoTruths`, or updating/deleting `/safetyReports`.
+8. Creating a friendship directly without an atomic accepted `friendRequests` write, voting in `/dailyPollVotes/{topic}_{otherUid}`, or liking/commenting on a post without atomically updating `likesCount` / `commentsCount`.
+9. Shadow/ghost fields (`isAdmin: true`, `status: 'resolved'`, `likesCount: 999` on post create, or mutating `authorUid` / `imageUrl` during post edit).
+10. Oversized strings (`displayName` > 28, `caption` > 500, `comment.text` > 400, `status.caption` > 160, `coverPositionY` > 100), non-image uploads (`application/pdf`), or files > 5 MB in Storage.
+11. Sending a friend request, commenting on a post, or initiating `/calls/{callId}` when blocked or restricted by privacy settings.
+12. Forging client-side timestamps (`createdAt`, `updatedAt`, `expiresAt > 25h`), reading/viewing an expired status as a non-owner, or deleting another user's post, comment, or status.
+

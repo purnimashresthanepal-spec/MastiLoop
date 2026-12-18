@@ -34,10 +34,12 @@ import {
   downsampleFloat32Buffer,
   encodePcmFloat32ToBase64,
   extractPeerInfoFromCallDoc,
+  getNextCameraFacing,
   hasTurnRelayServer,
   isSafeRelayVideoFrame,
   mapMediaErrorMessage,
   mergeRtcIceServers,
+  pickAlternateVideoDeviceId,
   removeCallParticipant,
   resolveRelayChannelId,
   resolveSiblingRelayWsUrl,
@@ -47,6 +49,7 @@ import {
   upsertCallParticipant,
   type CallParticipant,
   type CallPhase,
+  type CameraFacingMode,
 } from '../utils/callLogic';
 import {
   ICE_RETRY_LIMITS,
@@ -59,7 +62,7 @@ import {
   type IceCandidateErrorRecord,
   type TurnDiagnosticsReport,
 } from '../utils/turnLogic';
-import { startRingtoneLoop } from '../utils/soundEffects';
+import { startRingtoneLoop, unlockCallAudioContext } from '../utils/soundEffects';
 
 export type CallMode = 'voice' | 'video';
 
@@ -312,6 +315,10 @@ export function useCallSession(
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
+  const [cameraFacing, setCameraFacing] = useState<CameraFacingMode>('user');
+  const [switchingCamera, setSwitchingCamera] = useState(false);
+  const [ringtoneBlocked, setRingtoneBlocked] = useState(false);
+  const [ringtoneRetryCount, setRingtoneRetryCount] = useState(0);
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -344,6 +351,7 @@ export function useCallSession(
   const authUidRef = useRef<string | null>(null);
   const audioEnabledRef = useRef(false);
   const videoEnabledRef = useRef(false);
+  const cameraFacingRef = useRef<CameraFacingMode>('user');
   const handRaisedRef = useRef(false);
   const onToastRef = useRef(onToast);
   const directUnsubsRef = useRef<(() => void)[]>([]);
@@ -507,6 +515,9 @@ export function useCallSession(
       localStreamRef.current.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     }
+    cameraFacingRef.current = 'user';
+    setCameraFacing('user');
+    setSwitchingCamera(false);
     setLocalStream(null);
   }, []);
 
@@ -1509,8 +1520,11 @@ export function useCallSession(
     ) {
       return;
     }
-    return startRingtoneLoop('ring-outgoing');
-  }, [activeCall?.kind, activeCall?.phase, activeCall?.isCaller]);
+    setRingtoneBlocked(false);
+    return startRingtoneLoop('ring-outgoing', {
+      onAutoplayBlocked: (blocked) => setRingtoneBlocked(blocked),
+    });
+  }, [activeCall?.kind, activeCall?.phase, activeCall?.isCaller, ringtoneRetryCount]);
 
   // Incoming ringtone loop while incoming call alert is visible
   useEffect(() => {
@@ -1522,8 +1536,11 @@ export function useCallSession(
     ) {
       return;
     }
-    return startRingtoneLoop('ring-incoming');
-  }, [incomingCall, activeCall]);
+    setRingtoneBlocked(false);
+    return startRingtoneLoop('ring-incoming', {
+      onAutoplayBlocked: (blocked) => setRingtoneBlocked(blocked),
+    });
+  }, [incomingCall, activeCall, ringtoneRetryCount]);
 
   // Subscribe to Firestore incoming direct calls when signed in
   useEffect(() => {
@@ -2231,6 +2248,7 @@ export function useCallSession(
       stopLocalMedia();
       closeAllPeerConnections();
       ensureRelayAudioContext();
+      unlockCallAudioContext();
 
       const [{ acquiredStream, notice, audioOn, videoOn }, runtimeIce] = await Promise.all([
         acquireUserMedia(options.mode, options.startMuted),
@@ -2836,7 +2854,7 @@ export function useCallSession(
       if (existingVideo.length === 0 && navigator.mediaDevices?.getUserMedia) {
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
+            video: { facingMode: cameraFacingRef.current },
           });
           const camTrack = camStream.getVideoTracks()[0];
           if (camTrack) {
@@ -2940,6 +2958,119 @@ export function useCallSession(
     }
   }, [sendRelayPayload, sendWs, startVideoRelayCapture]);
 
+  const switchCamera = useCallback(async () => {
+    const current = activeCallRef.current;
+    if (!current || switchingCamera) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      onToastRef.current('Camera switching is not supported in this browser.', 'warning');
+      return;
+    }
+
+    const previousFacing = cameraFacingRef.current;
+    const targetFacing = getNextCameraFacing(previousFacing);
+    const oldVideoTracks = localStreamRef.current?.getVideoTracks() ?? [];
+    const currentDeviceId = oldVideoTracks[0]?.getSettings?.().deviceId;
+
+    setSwitchingCamera(true);
+    try {
+      let alternateDeviceId: string | undefined;
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          alternateDeviceId = pickAlternateVideoDeviceId(
+            devices,
+            currentDeviceId,
+            targetFacing,
+          );
+        } catch {
+          // Proceed with facingMode constraints
+        }
+      }
+
+      // Release current camera before opening opposite lens (required on many Android browsers)
+      oldVideoTracks.forEach((track) => {
+        track.stop();
+        localStreamRef.current?.removeTrack(track);
+      });
+
+      let newCamStream: MediaStream | null = null;
+      const attempts: MediaTrackConstraints[] = [
+        { facingMode: { exact: targetFacing } },
+        ...(alternateDeviceId ? [{ deviceId: { exact: alternateDeviceId } }] : []),
+        { facingMode: targetFacing },
+      ];
+
+      let lastError: unknown = null;
+      for (const videoConstraint of attempts) {
+        try {
+          newCamStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
+          if (newCamStream.getVideoTracks().length > 0) break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      const newTrack = newCamStream?.getVideoTracks()[0];
+      if (!newTrack) {
+        // Restore previous camera cleanly if device has only 1 camera
+        try {
+          const fallbackStream = await navigator.mediaDevices.getUserMedia({
+            video: currentDeviceId ? { deviceId: { exact: currentDeviceId } } : { facingMode: previousFacing },
+          });
+          const fallbackTrack = fallbackStream.getVideoTracks()[0];
+          if (fallbackTrack) {
+            if (!localStreamRef.current) {
+              localStreamRef.current = fallbackStream;
+            } else {
+              localStreamRef.current.addTrack(fallbackTrack);
+            }
+            for (const pc of peersRef.current.values()) {
+              await replaceOrAttachLocalTrack(pc, fallbackTrack, localStreamRef.current);
+            }
+            setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+          }
+        } catch {
+          // Ignore fallback re-open failure
+        }
+        const errName = lastError instanceof Error ? lastError.name : '';
+        const msg =
+          errName === 'OverconstrainedError' || errName === 'NotFoundError'
+            ? 'No alternate back/front camera was found on this device.'
+            : 'Could not switch camera on this device.';
+        onToastRef.current(msg, 'warning');
+        return;
+      }
+
+      newTrack.enabled = videoEnabledRef.current;
+      if (!localStreamRef.current) {
+        localStreamRef.current = new MediaStream([newTrack]);
+      } else {
+        localStreamRef.current.addTrack(newTrack);
+      }
+
+      const activeLocal = localStreamRef.current;
+      for (const pc of peersRef.current.values()) {
+        await replaceOrAttachLocalTrack(pc, newTrack, activeLocal);
+      }
+
+      cameraFacingRef.current = targetFacing;
+      setCameraFacing(targetFacing);
+      setLocalStream(new MediaStream(activeLocal.getTracks()));
+
+      if (relayActiveRef.current && relayChannelIdRef.current && videoEnabledRef.current) {
+        startVideoRelayCapture(relayChannelIdRef.current);
+      }
+    } finally {
+      setSwitchingCamera(false);
+    }
+  }, [startVideoRelayCapture, switchingCamera]);
+
+  const unlockRingtoneAudio = useCallback(() => {
+    unlockCallAudioContext();
+    setRingtoneBlocked(false);
+    setRingtoneRetryCount((c) => c + 1);
+  }, []);
+
   const toggleHandRaised = useCallback(() => {
     const current = activeCallRef.current;
     if (!current) return;
@@ -2973,6 +3104,7 @@ export function useCallSession(
 
   const toggleSpeaker = useCallback(() => {
     ensureRelayAudioContext();
+    unlockCallAudioContext();
     setSpeakerOn((prev) => !prev);
   }, [ensureRelayAudioContext]);
 
@@ -3090,6 +3222,9 @@ export function useCallSession(
     videoEnabled,
     handRaised,
     speakerOn,
+    cameraFacing,
+    switchingCamera,
+    ringtoneBlocked,
     mediaNotice,
     canRetryConnection,
     elapsedSeconds,
@@ -3103,9 +3238,11 @@ export function useCallSession(
     retryCallConnection,
     toggleAudio,
     toggleVideo,
+    switchCamera,
     toggleHandRaised,
     toggleSpeaker,
     unlockAudioOutput,
+    unlockRingtoneAudio,
     moderateParticipant,
     declineIncomingCall,
     clearIncomingCall: () => {

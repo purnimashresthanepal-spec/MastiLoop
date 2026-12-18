@@ -16,6 +16,7 @@ import {
   INITIAL_APP_STATE,
   INITIAL_TWO_TRUTHS,
 } from './data/seedData';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import type {
   AppState,
   AuthAccountInfo,
@@ -24,8 +25,13 @@ import type {
   FriendRequestItem,
   FriendshipRecord,
   GameId,
+  ImageStatus,
   Person,
+  PostComment,
+  PostVisibility,
   Room,
+  SocialPost,
+  StatusViewerEntry,
   TabId,
   ToastNotice,
   TwoTruthsItem,
@@ -89,6 +95,31 @@ import {
   subscribeToSafetyReports,
   subscribeToTwoTruthsCards,
 } from './services/communityService';
+import {
+  uploadCompressedImageToStorage,
+  type ProcessedImageResult,
+} from './services/storageMediaService';
+import {
+  addPostCommentInFirestore,
+  createImageStatusInFirestore,
+  createSocialPostInFirestore,
+  deleteImageStatusInFirestore,
+  deletePostCommentInFirestore,
+  deleteSocialPostInFirestore,
+  fetchActiveStatusesFromFirestore,
+  fetchSocialPostsPage,
+  fetchStatusViewers,
+  fetchUserLikedPostIds,
+  recordStatusViewInFirestore,
+  togglePostLikeInFirestore,
+  updateSocialPostInFirestore,
+} from './services/socialService';
+import {
+  buildPostShareChatMessage,
+  filterAndGroupActiveStatuses,
+  filterAndSortPosts,
+  STATUS_LIFETIME_MS,
+} from './utils/socialFeedLogic';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
@@ -214,7 +245,7 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<{
-    type: 'person' | 'room' | 'message';
+    type: 'person' | 'room' | 'message' | 'post';
     id?: string;
     name: string;
   } | null>(null);
@@ -244,6 +275,14 @@ export default function App() {
   >({});
   const [liveTwoTruths, setLiveTwoTruths] = useState<FirestoreTwoTruthsRecord[]>([]);
   const [liveSafetyReports, setLiveSafetyReports] = useState<FirestoreSafetyReportRecord[]>([]);
+  const [livePosts, setLivePosts] = useState<SocialPost[]>([]);
+  const [liveLikedPostIds, setLiveLikedPostIds] = useState<string[]>([]);
+  const [liveStatuses, setLiveStatuses] = useState<ImageStatus[]>([]);
+  const [liveViewedStatusIds, setLiveViewedStatusIds] = useState<string[]>([]);
+  const [loadingLivePosts, setLoadingLivePosts] = useState(false);
+  const [loadingMoreLivePosts, setLoadingMoreLivePosts] = useState(false);
+  const [hasMoreLivePosts, setHasMoreLivePosts] = useState(false);
+  const [livePostsCursor, setLivePostsCursor] = useState<QueryDocumentSnapshot | null>(null);
   const hasRemoteProfileDocRef = useRef(false);
   const syncedUsernameRef = useRef<string | undefined>(undefined);
   const stateRef = useRef(state);
@@ -399,6 +438,12 @@ export default function App() {
         setLiveRoomMessagesByRoom({});
         setLiveTwoTruths([]);
         setLiveSafetyReports([]);
+        setLivePosts([]);
+        setLiveLikedPostIds([]);
+        setLiveStatuses([]);
+        setLiveViewedStatusIds([]);
+        setLivePostsCursor(null);
+        setHasMoreLivePosts(false);
         setAuthReady(true);
         return;
       }
@@ -425,6 +470,12 @@ export default function App() {
         setLiveRoomMessagesByRoom({});
         setLiveTwoTruths([]);
         setLiveSafetyReports([]);
+        setLivePosts([]);
+        setLiveLikedPostIds([]);
+        setLiveStatuses([]);
+        setLiveViewedStatusIds([]);
+        setLivePostsCursor(null);
+        setHasMoreLivePosts(false);
         setAuthScreenOpen(true);
         setAuthReady(true);
         return;
@@ -787,6 +838,12 @@ export default function App() {
       setLiveRoomMessagesByRoom({});
       setLiveTwoTruths([]);
       setLiveSafetyReports([]);
+      setLivePosts([]);
+      setLiveLikedPostIds([]);
+      setLiveStatuses([]);
+      setLiveViewedStatusIds([]);
+      setLivePostsCursor(null);
+      setHasMoreLivePosts(false);
       try {
         window.localStorage.removeItem(STORAGE_KEY);
       } catch {
@@ -964,6 +1021,83 @@ export default function App() {
   const effectiveReports = verifiedAuthUser
     ? mapFirestoreSafetyReports(liveSafetyReports)
     : state.reports;
+
+  const liveFriendKey = liveFriendUids.join(',');
+  const blockedKey = effectiveBlockedIds.join(',');
+
+  useEffect(() => {
+    if (!authReady || !verifiedAuthUser) return;
+    let active = true;
+    const friendList = liveFriendKey ? liveFriendKey.split(',') : [];
+    const blockedList = blockedKey ? blockedKey.split(',') : [];
+
+    setLoadingLivePosts(true);
+    void fetchSocialPostsPage({
+      selfUid: verifiedAuthUser.uid,
+      friendUids: friendList,
+      blockedIds: blockedList,
+    })
+      .then(async (res) => {
+        if (!active) return;
+        setLivePosts(res.posts);
+        setLivePostsCursor(res.publicCursor);
+        setHasMoreLivePosts(res.hasMorePublic);
+        const liked = await fetchUserLikedPostIds(
+          verifiedAuthUser.uid,
+          res.posts.map((p) => p.id),
+        );
+        if (active) setLiveLikedPostIds(liked);
+      })
+      .catch((error) => {
+        console.error(error);
+      })
+      .finally(() => {
+        if (active) setLoadingLivePosts(false);
+      });
+
+    void fetchActiveStatusesFromFirestore({
+      selfUid: verifiedAuthUser.uid,
+      friendUids: friendList,
+    })
+      .then((statuses) => {
+        if (active) setLiveStatuses(statuses);
+      })
+      .catch((error) => {
+        console.error(error);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, blockedKey, liveFriendKey, verifiedAuthUser]);
+
+  const effectiveSocialPosts = verifiedAuthUser
+    ? filterAndSortPosts(livePosts, {
+        selfUid: verifiedAuthUser.uid,
+        friendUids: liveFriendUids,
+        blockedIds: effectiveBlockedIds,
+      })
+    : filterAndSortPosts(state.socialPosts ?? [], {
+        selfUid: 'local-self',
+        friendUids: liveFriendUids,
+        blockedIds: effectiveBlockedIds,
+      });
+
+  const effectiveLikedPostIds = verifiedAuthUser
+    ? liveLikedPostIds
+    : state.likedPostIds ?? [];
+
+  const effectiveStatusGroups = filterAndGroupActiveStatuses(
+    verifiedAuthUser ? liveStatuses : state.socialStatuses ?? [],
+    {
+      selfUid: verifiedAuthUser?.uid ?? 'local-self',
+      friendUids: liveFriendUids,
+      blockedIds: effectiveBlockedIds,
+      viewedStatusIds: new Set(
+        verifiedAuthUser ? liveViewedStatusIds : state.viewedStatusIds ?? [],
+      ),
+    },
+  );
 
   const handleOnboardingComplete = (profile: UserProfile, initialTab?: TabId) => {
     const mergedProfile = verifiedAuthUser
@@ -1742,11 +1876,410 @@ export default function App() {
     showToast('Message request ignored.', 'info');
   };
 
+  const handleLoadMorePosts = async () => {
+    if (!verifiedAuthUser || !hasMoreLivePosts || loadingMoreLivePosts) return;
+    setLoadingMoreLivePosts(true);
+    try {
+      const res = await fetchSocialPostsPage({
+        selfUid: verifiedAuthUser.uid,
+        friendUids: liveFriendUids,
+        blockedIds: effectiveBlockedIds,
+        publicCursor: livePostsCursor,
+      });
+      setLivePosts((prev) =>
+        filterAndSortPosts([...prev, ...res.posts], {
+          selfUid: verifiedAuthUser.uid,
+          friendUids: liveFriendUids,
+          blockedIds: effectiveBlockedIds,
+        }),
+      );
+      setLivePostsCursor(res.publicCursor);
+      setHasMoreLivePosts(res.hasMorePublic);
+      const moreLiked = await fetchUserLikedPostIds(
+        verifiedAuthUser.uid,
+        res.posts.map((p) => p.id),
+      );
+      if (moreLiked.length > 0) {
+        setLiveLikedPostIds((prev) => Array.from(new Set([...prev, ...moreLiked])));
+      }
+    } catch (error) {
+      showToast(formatFirebaseErrorMessage(error, 'Unable to load more posts right now.'), 'warning');
+    } finally {
+      setLoadingMoreLivePosts(false);
+    }
+  };
+
+  const handleCreatePost = async (params: {
+    imageResult: ProcessedImageResult;
+    caption: string;
+    visibility: PostVisibility;
+  }) => {
+    if (verifiedAuthUser) {
+      const docId = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const uploaded = await uploadCompressedImageToStorage({
+        blob: params.imageResult.blob,
+        folder: 'posts',
+        uid: verifiedAuthUser.uid,
+        docId,
+      });
+      const created = await createSocialPostInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: uploaded.downloadUrl,
+        storagePath: uploaded.storagePath,
+        caption: params.caption,
+        visibility: params.visibility,
+      });
+      setLivePosts((prev) => [created, ...prev]);
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      }));
+      showToast('Your photo post is live!');
+      return;
+    }
+
+    const newPost: SocialPost = {
+      id: `post-${Date.now()}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorUsername: state.profile.username,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      regionLabel: state.profile.country,
+      imageUrl: params.imageResult.previewDataUrl,
+      caption: params.caption,
+      visibility: params.visibility,
+      likesCount: 0,
+      commentsCount: 0,
+      createdAtMs: Date.now(),
+    };
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      socialPosts: [newPost, ...(prev.socialPosts ?? [])],
+    }));
+    showToast('Your photo post is live!');
+  };
+
+  const handleUpdatePost = async (
+    postId: string,
+    caption: string,
+    visibility: PostVisibility,
+  ) => {
+    if (verifiedAuthUser) {
+      await updateSocialPostInFirestore({ postId, caption, visibility });
+      setLivePosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, caption, visibility } : p)),
+      );
+      showToast('Post updated.');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      socialPosts: (prev.socialPosts ?? []).map((p) =>
+        p.id === postId ? { ...p, caption, visibility } : p,
+      ),
+    }));
+    showToast('Post updated.');
+  };
+
+  const handleDeletePost = async (post: SocialPost) => {
+    if (verifiedAuthUser) {
+      await deleteSocialPostInFirestore({
+        post,
+        authorUid: verifiedAuthUser.uid,
+        currentPostsCount: state.profile.postsCount ?? 0,
+      });
+      setLivePosts((prev) => prev.filter((p) => p.id !== post.id));
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, postsCount: Math.max(0, (prev.profile.postsCount ?? 0) - 1) },
+      }));
+      showToast('Post deleted.', 'info');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, postsCount: Math.max(0, (prev.profile.postsCount ?? 0) - 1) },
+      socialPosts: (prev.socialPosts ?? []).filter((p) => p.id !== post.id),
+    }));
+    showToast('Post deleted.', 'info');
+  };
+
+  const handleToggleLikePost = async (post: SocialPost) => {
+    if (verifiedAuthUser) {
+      const res = await togglePostLikeInFirestore({
+        postId: post.id,
+        likerUid: verifiedAuthUser.uid,
+      });
+      setLivePosts((prev) =>
+        prev.map((p) => (p.id === post.id ? { ...p, likesCount: res.likesCount } : p)),
+      );
+      setLiveLikedPostIds((prev) =>
+        res.liked
+          ? Array.from(new Set([...prev, post.id]))
+          : prev.filter((id) => id !== post.id),
+      );
+      return;
+    }
+
+    setState((prev) => {
+      const liked = prev.likedPostIds ?? [];
+      const already = liked.includes(post.id);
+      return {
+        ...prev,
+        likedPostIds: already ? liked.filter((id) => id !== post.id) : [...liked, post.id],
+        socialPosts: (prev.socialPosts ?? []).map((p) =>
+          p.id === post.id
+            ? { ...p, likesCount: Math.max(0, p.likesCount + (already ? -1 : 1)) }
+            : p,
+        ),
+      };
+    });
+  };
+
+  const handleAddPostComment = async (postId: string, text: string) => {
+    if (verifiedAuthUser) {
+      const nextCount = await addPostCommentInFirestore({
+        postId,
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        text,
+      });
+      setLivePosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, commentsCount: nextCount } : p)),
+      );
+      return;
+    }
+
+    const newComment: PostComment = {
+      id: `cmt-${Date.now()}`,
+      postId,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorUsername: state.profile.username,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      text,
+      createdAtMs: Date.now(),
+    };
+    setState((prev) => ({
+      ...prev,
+      commentsByPostId: {
+        ...(prev.commentsByPostId ?? {}),
+        [postId]: [...(prev.commentsByPostId?.[postId] ?? []), newComment],
+      },
+      socialPosts: (prev.socialPosts ?? []).map((p) =>
+        p.id === postId ? { ...p, commentsCount: p.commentsCount + 1 } : p,
+      ),
+    }));
+  };
+
+  const handleDeletePostComment = async (postId: string, commentId: string) => {
+    if (verifiedAuthUser) {
+      const nextCount = await deletePostCommentInFirestore({ postId, commentId });
+      setLivePosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, commentsCount: nextCount } : p)),
+      );
+      showToast('Comment removed.', 'info');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      commentsByPostId: {
+        ...(prev.commentsByPostId ?? {}),
+        [postId]: (prev.commentsByPostId?.[postId] ?? []).filter((c) => c.id !== commentId),
+      },
+      socialPosts: (prev.socialPosts ?? []).map((p) =>
+        p.id === postId ? { ...p, commentsCount: Math.max(0, p.commentsCount - 1) } : p,
+      ),
+    }));
+    showToast('Comment removed.', 'info');
+  };
+
+  const handleSharePostToPerson = async (post: SocialPost, person: Person) => {
+    const shareText = buildPostShareChatMessage(post);
+    if (verifiedAuthUser) {
+      const targetUid = person.uid || person.id;
+      await sendDirectMessageToFirestore({
+        selfUid: verifiedAuthUser.uid,
+        selfProfile: state.profile,
+        peer: {
+          uid: targetUid,
+          name: person.name,
+          initials: person.initials,
+          avatarColor: person.avatarColor,
+          photoURL: person.photoURL,
+          regionLabel: person.regionLabel,
+          language: person.language,
+        },
+        text: shareText,
+        isVoiceNote: false,
+        areFriends: true,
+      });
+      showToast(`Shared post with ${person.name} in Inbox.`);
+      return;
+    }
+
+    setState((prev) => {
+      const existing = prev.conversations.find((c) => c.personId === person.id);
+      const nextMsg = {
+        id: `m-${Date.now()}`,
+        sender: 'self' as const,
+        text: shareText,
+        timestamp: 'Now',
+      };
+      if (existing) {
+        return {
+          ...prev,
+          conversations: prev.conversations.map((c) =>
+            c.id === existing.id
+              ? { ...c, lastActivityMinutes: 0, messages: [...c.messages, nextMsg] }
+              : c,
+          ),
+        };
+      }
+      return {
+        ...prev,
+        conversations: [
+          {
+            id: `c-${person.id}`,
+            personId: person.id,
+            personName: person.name,
+            personInitials: person.initials,
+            avatarColor: person.avatarColor,
+            regionLabel: person.regionLabel,
+            language: person.language.split('·')[0].trim(),
+            isRequest: false,
+            unreadCount: 0,
+            lastActivityMinutes: 0,
+            messages: [nextMsg],
+          },
+          ...prev.conversations,
+        ],
+      };
+    });
+    showToast(`Shared post with ${person.name} in Inbox.`);
+  };
+
+  const handlePublishStatus = async (params: {
+    imageResult: ProcessedImageResult;
+    caption: string;
+    visibility: PostVisibility;
+  }) => {
+    if (verifiedAuthUser) {
+      const docId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const uploaded = await uploadCompressedImageToStorage({
+        blob: params.imageResult.blob,
+        folder: 'statuses',
+        uid: verifiedAuthUser.uid,
+        docId,
+      });
+      const created = await createImageStatusInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: uploaded.downloadUrl,
+        storagePath: uploaded.storagePath,
+        caption: params.caption,
+        visibility: params.visibility,
+      });
+      setLiveStatuses((prev) => [...prev, created]);
+      showToast('Status shared! It will disappear after 24 hours.');
+      return;
+    }
+
+    const now = Date.now();
+    const newStatus: ImageStatus = {
+      id: `st-${now}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      imageUrl: params.imageResult.previewDataUrl,
+      caption: params.caption,
+      visibility: params.visibility,
+      viewsCount: 0,
+      createdAtMs: now,
+      expiresAtMs: now + STATUS_LIFETIME_MS,
+    };
+    setState((prev) => ({
+      ...prev,
+      socialStatuses: [...(prev.socialStatuses ?? []), newStatus],
+    }));
+    showToast('Status shared! It will disappear after 24 hours.');
+  };
+
+  const handleRecordStatusView = (status: ImageStatus) => {
+    if (verifiedAuthUser) {
+      if (status.authorUid === verifiedAuthUser.uid) return;
+      if (liveViewedStatusIds.includes(status.id)) return;
+      setLiveViewedStatusIds((prev) => [...prev, status.id]);
+      void recordStatusViewInFirestore({
+        statusId: status.id,
+        viewerUid: verifiedAuthUser.uid,
+        profile: state.profile,
+      }).then((nextCount) => {
+        if (typeof nextCount === 'number') {
+          setLiveStatuses((prev) =>
+            prev.map((s) => (s.id === status.id ? { ...s, viewsCount: nextCount } : s)),
+          );
+        }
+      });
+      return;
+    }
+
+    if (status.authorUid === 'local-self') return;
+    setState((prev) => {
+      const viewed = prev.viewedStatusIds ?? [];
+      if (viewed.includes(status.id)) return prev;
+      return {
+        ...prev,
+        viewedStatusIds: [...viewed, status.id],
+        socialStatuses: (prev.socialStatuses ?? []).map((s) =>
+          s.id === status.id ? { ...s, viewsCount: s.viewsCount + 1 } : s,
+        ),
+      };
+    });
+  };
+
+  const handleDeleteStatus = async (status: ImageStatus) => {
+    if (verifiedAuthUser) {
+      await deleteImageStatusInFirestore(status);
+      setLiveStatuses((prev) => prev.filter((s) => s.id !== status.id));
+      showToast('Status removed.', 'info');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      socialStatuses: (prev.socialStatuses ?? []).filter((s) => s.id !== status.id),
+    }));
+    showToast('Status removed.', 'info');
+  };
+
+  const handleLoadStatusViewers = async (statusId: string): Promise<StatusViewerEntry[]> => {
+    if (!verifiedAuthUser) return [];
+    try {
+      return await fetchStatusViewers(statusId);
+    } catch {
+      return [];
+    }
+  };
+
   const handleUpdateProfile = async (next: UserProfile): Promise<string | boolean> => {
+    const normalizedLocal: UserProfile = {
+      ...next,
+      photoURL: next.photoURL === '' ? undefined : next.photoURL,
+      coverPhotoURL: next.coverPhotoURL === '' ? undefined : next.coverPhotoURL,
+    };
+
     if (verifiedAuthUser) {
       if (!auth.currentUser) {
         const msg = 'Your session expired. Please log in again to sync to Firebase.';
-        setState((prev) => ({ ...prev, profile: next }));
+        setState((prev) => ({ ...prev, profile: normalizedLocal }));
         showToast(msg, 'warning');
         return msg;
       }
@@ -1761,19 +2294,19 @@ export default function App() {
         syncedUsernameRef.current = savedHandle;
         setState((prev) => ({
           ...prev,
-          profile: { ...next, username: savedHandle },
+          profile: { ...normalizedLocal, username: savedHandle },
         }));
         showToast('Profile and preferences synced to Firebase.');
         return true;
       } catch (error) {
         const msg = formatFirebaseErrorMessage(error, 'Saved locally, but Firebase sync failed.');
         console.error(error);
-        setState((prev) => ({ ...prev, profile: next }));
+        setState((prev) => ({ ...prev, profile: normalizedLocal }));
         showToast(msg, 'warning');
         return msg;
       }
     }
-    setState((prev) => ({ ...prev, profile: next }));
+    setState((prev) => ({ ...prev, profile: normalizedLocal }));
     showToast('Profile and preferences saved.');
     return true;
   };
@@ -2181,6 +2714,28 @@ export default function App() {
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}
+              posts={effectiveSocialPosts}
+              likedPostIds={effectiveLikedPostIds}
+              commentsByPostId={state.commentsByPostId ?? {}}
+              statusGroups={effectiveStatusGroups}
+              loadingPosts={Boolean(verifiedAuthUser) && loadingLivePosts}
+              hasMorePosts={Boolean(verifiedAuthUser) && hasMoreLivePosts}
+              loadingMorePosts={loadingMoreLivePosts}
+              onLoadMorePosts={() => void handleLoadMorePosts()}
+              onCreatePost={handleCreatePost}
+              onUpdatePost={handleUpdatePost}
+              onDeletePost={handleDeletePost}
+              onToggleLike={handleToggleLikePost}
+              onAddComment={handleAddPostComment}
+              onDeleteComment={handleDeletePostComment}
+              onSharePostToPerson={handleSharePostToPerson}
+              onReportPost={(post) =>
+                setReportTarget({ type: 'post', id: post.id, name: `${post.authorName}’s post` })
+              }
+              onPublishStatus={handlePublishStatus}
+              onRecordStatusView={handleRecordStatusView}
+              onDeleteStatus={handleDeleteStatus}
+              onLoadStatusViewers={handleLoadStatusViewers}
               onRefreshPeople={() => void loadRemoteDirectory()}
               onSendFriendRequest={handleSendFriendRequest}
               onAcceptFriendRequest={handleAcceptFriendRequest}
@@ -2260,6 +2815,8 @@ export default function App() {
               videoEnabled={callSession.videoEnabled}
               handRaised={callSession.handRaised}
               speakerOn={callSession.speakerOn}
+              cameraFacing={callSession.cameraFacing}
+              switchingCamera={callSession.switchingCamera}
               elapsedSeconds={callSession.elapsedSeconds}
               mediaNotice={callSession.mediaNotice}
               canRetryConnection={callSession.canRetryConnection}
@@ -2280,6 +2837,7 @@ export default function App() {
               onLeaveGroupCall={() => callSession.endCall()}
               onToggleAudio={() => void callSession.toggleAudio()}
               onToggleVideo={() => void callSession.toggleVideo()}
+              onSwitchCamera={() => void callSession.switchCamera()}
               onToggleHand={callSession.toggleHandRaised}
               onToggleSpeaker={callSession.toggleSpeaker}
               onModerateCall={callSession.moderateParticipant}
@@ -2478,6 +3036,9 @@ export default function App() {
           audioEnabled={callSession.audioEnabled}
           videoEnabled={callSession.videoEnabled}
           speakerOn={callSession.speakerOn}
+          cameraFacing={callSession.cameraFacing}
+          switchingCamera={callSession.switchingCamera}
+          ringtoneBlocked={callSession.ringtoneBlocked}
           elapsedSeconds={callSession.elapsedSeconds}
           mediaNotice={callSession.mediaNotice}
           canRetryConnection={callSession.canRetryConnection}
@@ -2486,9 +3047,11 @@ export default function App() {
           remoteRelayVideoFrames={callSession.remoteRelayVideoFrames}
           relayAudioBlocked={callSession.relayAudioBlocked}
           onUnlockAudio={callSession.unlockAudioOutput}
+          onUnlockRingtone={callSession.unlockRingtoneAudio}
           onRetryConnection={() => void callSession.retryCallConnection()}
           onToggleAudio={() => void callSession.toggleAudio()}
           onToggleVideo={() => void callSession.toggleVideo()}
+          onSwitchCamera={() => void callSession.switchCamera()}
           onToggleSpeaker={callSession.toggleSpeaker}
           onEndCall={() => callSession.endCall()}
           onReportAndEnd={() => {
@@ -2509,6 +3072,8 @@ export default function App() {
       {callSession.incomingCall && !pendingPermission && !callSession.activeCall && (
         <IncomingCallBanner
           incoming={callSession.incomingCall}
+          ringtoneBlocked={callSession.ringtoneBlocked}
+          onUnlockRingtone={callSession.unlockRingtoneAudio}
           onAccept={handleAcceptIncomingCall}
           onDecline={callSession.declineIncomingCall}
         />

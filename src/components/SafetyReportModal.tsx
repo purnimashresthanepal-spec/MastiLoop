@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
 
 interface SafetyReportModalProps {
-  targetType: 'person' | 'room' | 'message';
+  targetType: 'person' | 'room' | 'message' | 'post';
   targetName: string;
   onClose: () => void;
   onSubmit: (reason: string, details: string) => void;
@@ -15,6 +15,7 @@ const REASONS = [
   'Fake account or impersonation',
   'Possible underage user (under 18)',
   'Inappropriate room content',
+  'Inappropriate post or image',
 ];
 
 export const SafetyReportModal: React.FC<SafetyReportModalProps> = ({
@@ -24,7 +25,9 @@ export const SafetyReportModal: React.FC<SafetyReportModalProps> = ({
   onSubmit,
   onBlockAlso,
 }) => {
-  const [reason, setReason] = useState(REASONS[0]);
+  const [reason, setReason] = useState(
+    targetType === 'post' ? 'Inappropriate post or image' : REASONS[0],
+  );
   const [details, setDetails] = useState('');
   const [alsoBlock, setAlsoBlock] = useState(Boolean(onBlockAlso));
 

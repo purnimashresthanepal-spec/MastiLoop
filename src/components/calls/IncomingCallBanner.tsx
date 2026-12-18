@@ -1,16 +1,20 @@
 import React from 'react';
-import { Phone, PhoneOff, Video } from 'lucide-react';
+import { Phone, PhoneOff, Video, Volume2 } from 'lucide-react';
 import type { IncomingCallAlert } from '../../hooks/useCallSession';
 import { Avatar } from '../Avatar';
 
 interface IncomingCallBannerProps {
   incoming: IncomingCallAlert;
+  ringtoneBlocked?: boolean;
+  onUnlockRingtone?: () => void;
   onAccept: () => void;
   onDecline: () => void;
 }
 
 export const IncomingCallBanner: React.FC<IncomingCallBannerProps> = ({
   incoming,
+  ringtoneBlocked = false,
+  onUnlockRingtone,
   onAccept,
   onDecline,
 }) => {
@@ -43,6 +47,18 @@ export const IncomingCallBanner: React.FC<IncomingCallBannerProps> = ({
           </p>
         </div>
       </div>
+
+      {ringtoneBlocked && onUnlockRingtone && (
+        <button
+          type="button"
+          onClick={onUnlockRingtone}
+          data-testid="unlock-ringtone-button"
+          className="mt-3 flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#6C4CF1]/35 bg-[#F3F0FF] px-3 text-xs font-semibold text-[#6C4CF1] hover:bg-[#E7E0FF]"
+        >
+          <Volume2 className="h-4 w-4" aria-hidden="true" />
+          Tap to hear ringtone
+        </button>
+      )}
 
       <div className="mt-4 flex items-center justify-end gap-2.5">
         <button

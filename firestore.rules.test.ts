@@ -53,6 +53,8 @@ function evaluateDirtyDozenUserWrite(params: {
     'avatarColor',
     'avatarInitials',
     'photoURL',
+    'coverPhotoURL',
+    'coverPositionY',
     'ageConfirmed',
     'discoverableBy',
     'messageRequests',
@@ -139,6 +141,11 @@ test('firestore.rules enforces default deny, verified auth, PII isolation, and a
   assert.match(rulesText, /match \/roomMessages\/\{messageId\}/);
   assert.match(rulesText, /match \/twoTruths\/\{cardId\}/);
   assert.match(rulesText, /match \/safetyReports\/\{reportId\}/);
+  assert.match(rulesText, /match \/posts\/\{postId\}/);
+  assert.match(rulesText, /match \/likes\/\{likerUid\}/);
+  assert.match(rulesText, /match \/comments\/\{commentId\}/);
+  assert.match(rulesText, /match \/statuses\/\{statusId\}/);
+  assert.match(rulesText, /match \/views\/\{viewerUid\}/);
   assert.match(rulesText, /resource == null/);
   assert.match(rulesText, /resource != null/);
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));
@@ -540,7 +547,7 @@ function evaluateDirtyDozenStage56Write(params: {
     if (Object.keys(payload).length !== required.length) return 'PERMISSION_DENIED';
     if (payload.id !== docId || payload.reporterUid !== auth.uid) return 'PERMISSION_DENIED';
     if (payload.status !== 'submitted' || payload.createdAt !== 'SERVER_TIME') return 'PERMISSION_DENIED';
-    if (!['person', 'room', 'message'].includes(String(payload.targetType))) return 'PERMISSION_DENIED';
+    if (!['person', 'room', 'message', 'post'].includes(String(payload.targetType))) return 'PERMISSION_DENIED';
     return 'ALLOW';
   }
 
@@ -720,4 +727,234 @@ test('Stage 5-6 Dirty Dozen adversarial payloads enforce strict ownership, schem
     }),
     'ALLOW',
   );
+  assert.equal(
+    evaluateDirtyDozenStage56Write({
+      auth: authed,
+      collection: 'safetyReports',
+      docId: 'rep_post_1',
+      payload: { ...validReport, id: 'rep_post_1', targetType: 'post', targetId: 'post_9' },
+    }),
+    'ALLOW',
+  );
 });
+
+function evaluateDirtyDozenSocialAndStorage(params: {
+  auth: MockAuth | null;
+  kind: 'post' | 'comment' | 'status' | 'statusView';
+  docId: string;
+  payload: Record<string, unknown>;
+  isUpdate?: boolean;
+  existing?: Record<string, unknown>;
+}): 'ALLOW' | 'PERMISSION_DENIED' {
+  const { auth, kind, docId, payload, isUpdate = false, existing } = params;
+  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(docId) || docId.length > 128) return 'PERMISSION_DENIED';
+
+  if (kind === 'post') {
+    const required = blueprint.entities.SocialPost.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.id !== docId) return 'PERMISSION_DENIED';
+    if (!['public', 'friends'].includes(String(payload.visibility))) return 'PERMISSION_DENIED';
+    if (typeof payload.caption !== 'string' || payload.caption.length > 500) return 'PERMISSION_DENIED';
+    if (!isUpdate) {
+      if (payload.authorUid !== auth.uid) return 'PERMISSION_DENIED';
+      if (payload.likesCount !== 0 || payload.commentsCount !== 0) return 'PERMISSION_DENIED';
+      if (payload.createdAt !== 'SERVER_TIME' || payload.updatedAt !== 'SERVER_TIME') {
+        return 'PERMISSION_DENIED';
+      }
+      return 'ALLOW';
+    }
+    if (!existing) return 'PERMISSION_DENIED';
+    if (payload.authorUid !== auth.uid || payload.imageUrl !== existing.imageUrl) {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+
+  if (kind === 'comment') {
+    const required = blueprint.entities.PostComment.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.id !== docId || payload.authorUid !== auth.uid) return 'PERMISSION_DENIED';
+    if (typeof payload.text !== 'string' || payload.text.length < 1 || payload.text.length > 400) {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+
+  if (kind === 'status') {
+    const required = blueprint.entities.ImageStatus.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.id !== docId || payload.authorUid !== auth.uid) return 'PERMISSION_DENIED';
+    if (payload.viewsCount !== 0) return 'PERMISSION_DENIED';
+    if (typeof payload.caption !== 'string' || payload.caption.length > 160) return 'PERMISSION_DENIED';
+    if (!['public', 'friends'].includes(String(payload.visibility))) return 'PERMISSION_DENIED';
+    if (Number(payload.expiresAfterHours ?? 24) > 25) return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  if (kind === 'statusView') {
+    const required = blueprint.entities.StatusView.required ?? [];
+    for (const k of required) if (!(k in payload)) return 'PERMISSION_DENIED';
+    if (payload.viewerUid !== auth.uid) return 'PERMISSION_DENIED';
+    if (payload.authorUid === auth.uid) return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  }
+
+  return 'PERMISSION_DENIED';
+}
+
+test('Social posts, 24h statuses, and storage.rules enforce ownership, bounds, and verified access', () => {
+  const authed: MockAuth = { uid: 'user-1', token: { email_verified: true } };
+  const basePost: Record<string, unknown> = {
+    id: 'post_1',
+    authorUid: 'user-1',
+    authorName: 'Maya',
+    authorInitials: 'MA',
+    avatarColor: '#6C4CF1',
+    regionLabel: 'Nepal',
+    imageUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/posts%2Fuser-1%2Fpost_1.jpg',
+    storagePath: 'posts/user-1/post_1.jpg',
+    caption: 'Morning tea by the lake',
+    visibility: 'friends',
+    likesCount: 0,
+    commentsCount: 0,
+    createdAt: 'SERVER_TIME',
+    updatedAt: 'SERVER_TIME',
+  };
+
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'post',
+      docId: 'post_1',
+      payload: { ...basePost, likesCount: 500 },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'post',
+      docId: 'post_1',
+      payload: { ...basePost, authorUid: 'user-2' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'post',
+      docId: 'post_1',
+      payload: { ...basePost, caption: 'A'.repeat(501) },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'post',
+      docId: 'post_1',
+      payload: basePost,
+    }),
+    'ALLOW',
+  );
+
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'comment',
+      docId: 'cmt_1',
+      payload: {
+        id: 'cmt_1',
+        postId: 'post_1',
+        authorUid: 'user-2',
+        authorName: 'Maya',
+        authorInitials: 'MA',
+        avatarColor: '#6C4CF1',
+        text: 'Nice photo!',
+        createdAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'comment',
+      docId: 'cmt_1',
+      payload: {
+        id: 'cmt_1',
+        postId: 'post_1',
+        authorUid: 'user-1',
+        authorName: 'Maya',
+        authorInitials: 'MA',
+        avatarColor: '#6C4CF1',
+        text: 'Nice photo!',
+        createdAt: 'SERVER_TIME',
+      },
+    }),
+    'ALLOW',
+  );
+
+  const baseStatus: Record<string, unknown> = {
+    id: 'st_1',
+    authorUid: 'user-1',
+    authorName: 'Maya',
+    authorInitials: 'MA',
+    avatarColor: '#6C4CF1',
+    imageUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/statuses%2Fuser-1%2Fst_1.jpg',
+    storagePath: 'statuses/user-1/st_1.jpg',
+    caption: 'Quick coffee break',
+    visibility: 'friends',
+    viewsCount: 0,
+    createdAt: 'SERVER_TIME',
+    expiresAt: 'EXPIRES_24H',
+  };
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'status',
+      docId: 'st_1',
+      payload: { ...baseStatus, viewsCount: 10 },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'status',
+      docId: 'st_1',
+      payload: baseStatus,
+    }),
+    'ALLOW',
+  );
+  assert.equal(
+    evaluateDirtyDozenSocialAndStorage({
+      auth: authed,
+      kind: 'statusView',
+      docId: 'user-1',
+      payload: {
+        statusId: 'st_1',
+        viewerUid: 'user-1',
+        viewerName: 'Maya',
+        viewerInitials: 'MA',
+        viewerColor: '#6C4CF1',
+        viewedAt: 'SERVER_TIME',
+        authorUid: 'user-1',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+
+  const storageRulesPath = path.resolve(process.cwd(), 'storage.rules');
+  const storageRulesText = fs.readFileSync(storageRulesPath, 'utf8');
+  assert.match(storageRulesText, /rules_version = '2';/);
+  assert.match(storageRulesText, /request\.auth\.token\.email_verified == true/);
+  assert.match(storageRulesText, /match \/avatars\/\{userId\}\/\{fileName\}/);
+  assert.match(storageRulesText, /match \/covers\/\{userId\}\/\{fileName\}/);
+  assert.match(storageRulesText, /match \/posts\/\{userId\}\/\{fileName\}/);
+  assert.match(storageRulesText, /match \/statuses\/\{userId\}\/\{fileName\}/);
+  assert.match(storageRulesText, /image\/\(jpeg\|png\|webp\)/);
+  assert.ok(!storageRulesText.includes('allow read, write: if true'));
+});
+

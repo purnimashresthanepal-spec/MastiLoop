@@ -446,7 +446,7 @@ export function subscribeToSafetyReports(
         snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
           const targetType =
-            data.targetType === 'room' || data.targetType === 'message'
+            data.targetType === 'room' || data.targetType === 'message' || data.targetType === 'post'
               ? data.targetType
               : 'person';
           return {
@@ -475,7 +475,7 @@ export function subscribeToSafetyReports(
 
 export async function submitSafetyReportToFirestore(params: {
   reporterUid: string;
-  targetType: 'person' | 'room' | 'message';
+  targetType: 'person' | 'room' | 'message' | 'post';
   targetId?: string;
   targetName: string;
   reason: string;

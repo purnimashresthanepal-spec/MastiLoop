@@ -89,7 +89,7 @@ export interface FirestoreTwoTruthsRecord {
 export interface FirestoreSafetyReportRecord {
   id: string;
   reporterUid: string;
-  targetType: 'person' | 'room' | 'message';
+  targetType: 'person' | 'room' | 'message' | 'post';
   targetId: string;
   targetName: string;
   reason: string;

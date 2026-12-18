@@ -21,11 +21,18 @@ import type {
   DailyPromptReply,
   FriendRequestItem,
   GameId,
+  ImageStatus,
   Person,
+  PostComment,
+  PostVisibility,
   Room,
+  SocialPost,
+  StatusGroup,
+  StatusViewerEntry,
   TabId,
   UserProfile,
 } from '../types';
+import type { ProcessedImageResult } from '../services/storageMediaService';
 import { computePollResults, getStreakSnapshot } from '../utils/appLogic';
 import {
   getFriendRequestId,
@@ -33,6 +40,9 @@ import {
   sortPeopleForDirectory,
 } from '../utils/discoveryLogic';
 import { Avatar } from './Avatar';
+import { StoriesBar } from './social/StoriesBar';
+import { StoryViewerModal } from './social/StoryViewerModal';
+import { SocialFeedSection } from './social/SocialFeedSection';
 
 interface HomeViewProps {
   profile: UserProfile;
@@ -50,6 +60,34 @@ interface HomeViewProps {
   incomingRequests?: FriendRequestItem[];
   outgoingRequestUids?: string[];
   friendUids?: string[];
+  posts?: SocialPost[];
+  likedPostIds?: string[];
+  commentsByPostId?: Record<string, PostComment[]>;
+  statusGroups?: StatusGroup[];
+  loadingPosts?: boolean;
+  hasMorePosts?: boolean;
+  loadingMorePosts?: boolean;
+  onLoadMorePosts?: () => void;
+  onCreatePost?: (params: {
+    imageResult: ProcessedImageResult;
+    caption: string;
+    visibility: PostVisibility;
+  }) => Promise<void>;
+  onUpdatePost?: (postId: string, caption: string, visibility: PostVisibility) => Promise<void>;
+  onDeletePost?: (post: SocialPost) => Promise<void>;
+  onToggleLike?: (post: SocialPost) => Promise<void>;
+  onAddComment?: (postId: string, text: string) => Promise<void>;
+  onDeleteComment?: (postId: string, commentId: string) => Promise<void>;
+  onSharePostToPerson?: (post: SocialPost, person: Person) => Promise<void> | void;
+  onReportPost?: (post: SocialPost) => void;
+  onPublishStatus?: (params: {
+    imageResult: ProcessedImageResult;
+    caption: string;
+    visibility: PostVisibility;
+  }) => Promise<void>;
+  onRecordStatusView?: (status: ImageStatus) => void;
+  onDeleteStatus?: (status: ImageStatus) => Promise<void>;
+  onLoadStatusViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
   onRefreshPeople?: () => void;
   onSendFriendRequest?: (personId: string) => void;
   onAcceptFriendRequest?: (request: FriendRequestItem) => void;
@@ -82,6 +120,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
   incomingRequests = [],
   outgoingRequestUids = [],
   friendUids = [],
+  posts = [],
+  likedPostIds = [],
+  commentsByPostId = {},
+  statusGroups = [],
+  loadingPosts = false,
+  hasMorePosts = false,
+  loadingMorePosts = false,
+  onLoadMorePosts,
+  onCreatePost,
+  onUpdatePost,
+  onDeletePost,
+  onToggleLike,
+  onAddComment,
+  onDeleteComment,
+  onSharePostToPerson,
+  onReportPost,
+  onPublishStatus,
+  onRecordStatusView,
+  onDeleteStatus,
+  onLoadStatusViewers,
   onRefreshPeople,
   onSendFriendRequest,
   onAcceptFriendRequest,
@@ -98,6 +156,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenProfile,
 }) => {
   const [replyDraft, setReplyDraft] = useState('');
+  const [activeStoryAuthorUid, setActiveStoryAuthorUid] = useState<string | null>(null);
+  const activeStoryGroup = activeStoryAuthorUid
+    ? statusGroups.find((g) => g.authorUid === activeStoryAuthorUid) ?? null
+    : null;
 
   const blockedSet = new Set(blockedIds);
   const incomingFromSet = useMemo(
@@ -199,7 +261,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={onOpenProfile}
             className="inline-flex min-h-[48px] items-center gap-3 rounded-2xl border border-[#E7E3F3] bg-white px-3.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
           >
-            <Avatar initials={profile.avatarInitials} color={profile.avatarColor} size="sm" />
+            <Avatar
+              initials={profile.avatarInitials}
+              color={profile.avatarColor}
+              photoUrl={profile.photoURL}
+              size="sm"
+              shape="circle"
+              alt={profile.displayName}
+            />
             <span className="hidden sm:block">
               <span className="block text-sm font-semibold text-[#201C2B] leading-tight">
                 {profile.displayName}
@@ -211,6 +280,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
       </section>
+
+      {/* Stories & Social Photo Feed */}
+      {onPublishStatus && (
+        <StoriesBar
+          profile={profile}
+          statusGroups={statusGroups}
+          selfUid={selfUid ?? 'local-self'}
+          onSelectGroup={(group) => setActiveStoryAuthorUid(group.authorUid)}
+          onPublishStatus={onPublishStatus}
+        />
+      )}
+
+      {onCreatePost && onUpdatePost && onDeletePost && onToggleLike && onAddComment && onDeleteComment && onSharePostToPerson && onReportPost && (
+        <SocialFeedSection
+          profile={profile}
+          posts={posts}
+          likedPostIds={likedPostIds}
+          commentsByPostId={commentsByPostId}
+          friends={activeFriends}
+          selfUid={selfUid}
+          isLiveMode={isLiveMode}
+          loadingPosts={loadingPosts}
+          hasMorePosts={hasMorePosts}
+          loadingMorePosts={loadingMorePosts}
+          onLoadMorePosts={onLoadMorePosts}
+          onCreatePost={onCreatePost}
+          onUpdatePost={onUpdatePost}
+          onDeletePost={onDeletePost}
+          onToggleLike={onToggleLike}
+          onAddComment={onAddComment}
+          onDeleteComment={onDeleteComment}
+          onSharePostToPerson={onSharePostToPerson}
+          onReportPost={onReportPost}
+        />
+      )}
 
       {/* 2. Daily Social Check-in & Global Table */}
       <section
@@ -764,6 +868,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </p>
         </section>
       </div>
+
+      {activeStoryGroup && onRecordStatusView && onDeleteStatus && (
+        <StoryViewerModal
+          group={activeStoryGroup}
+          selfUid={selfUid ?? 'local-self'}
+          onClose={() => setActiveStoryAuthorUid(null)}
+          onRecordView={onRecordStatusView}
+          onDeleteStatus={onDeleteStatus}
+          onLoadViewers={onLoadStatusViewers}
+        />
+      )}
     </div>
   );
 };

@@ -10,6 +10,7 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  deleteField,
   doc,
   getDoc,
   serverTimestamp,
@@ -357,9 +358,36 @@ export async function saveUserAccountAndProfile(
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (cleanPublic.photoURL) {
+    if (profile.photoURL === '') {
+      updatePayload.photoURL = deleteField();
+    } else if (cleanPublic.photoURL) {
       updatePayload.photoURL = cleanPublic.photoURL;
     }
+
+    if (profile.coverPhotoURL === '') {
+      updatePayload.coverPhotoURL = deleteField();
+      updatePayload.coverPositionY = deleteField();
+    } else {
+      if (cleanPublic.coverPhotoURL) {
+        updatePayload.coverPhotoURL = cleanPublic.coverPhotoURL;
+      }
+      if (typeof cleanPublic.coverPositionY === 'number') {
+        updatePayload.coverPositionY = cleanPublic.coverPositionY;
+      }
+    }
+
+    const syncAuthPhoto = async () => {
+      if (!auth.currentUser) return;
+      try {
+        if (profile.photoURL === '') {
+          await updateProfile(auth.currentUser, { photoURL: '' });
+        } else if (cleanPublic.photoURL && cleanPublic.photoURL !== auth.currentUser.photoURL) {
+          await updateProfile(auth.currentUser, { photoURL: cleanPublic.photoURL });
+        }
+      } catch {
+        // Non-blocking: Firestore profile already holds the authoritative photoURL
+      }
+    };
 
     const nextSnap = await getDoc(doc(db, 'usernames', cleanPublic.username));
     const needsHandleReservation =
@@ -386,10 +414,12 @@ export async function saveUserAccountAndProfile(
       }
       batch.update(doc(db, 'users', authUser.uid), updatePayload);
       await batch.commit();
+      await syncAuthPhoto();
       return cleanPublic.username;
     }
 
     await updateDoc(doc(db, 'users', authUser.uid), updatePayload);
+    await syncAuthPhoto();
     return cleanPublic.username;
   } catch (error) {
     if (error instanceof Error && error.message.includes('already taken')) {

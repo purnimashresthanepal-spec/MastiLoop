@@ -9,6 +9,7 @@ import {
   Minimize2,
   PhoneOff,
   ShieldAlert,
+  SwitchCamera,
   Unlock,
   UserX,
   Video,
@@ -17,8 +18,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { ActiveCallSession, CallMode } from '../../hooks/useCallSession';
-import type { CallParticipant } from '../../utils/callLogic';
-import { formatCallDuration, hasLiveTrackOfKind } from '../../utils/callLogic';
+import type { CallParticipant, CameraFacingMode } from '../../utils/callLogic';
+import {
+  formatCallDuration,
+  hasLiveTrackOfKind,
+  shouldMirrorLocalVideo,
+} from '../../utils/callLogic';
 import { Avatar } from '../Avatar';
 
 interface GroupCallPanelProps {
@@ -32,6 +37,8 @@ interface GroupCallPanelProps {
   videoEnabled: boolean;
   handRaised: boolean;
   speakerOn: boolean;
+  cameraFacing?: CameraFacingMode;
+  switchingCamera?: boolean;
   elapsedSeconds: number;
   mediaNotice: string | null;
   canRetryConnection?: boolean;
@@ -45,6 +52,7 @@ interface GroupCallPanelProps {
   onLeaveCall: () => void;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
+  onSwitchCamera?: () => void;
   onToggleHand: () => void;
   onToggleSpeaker: () => void;
   onModerate: (action: 'mute-participant' | 'remove-participant' | 'toggle-pause', targetId?: string) => void;
@@ -55,6 +63,7 @@ interface GroupCallPanelProps {
 const ParticipantVideoTile: React.FC<{
   participant: CallParticipant;
   isSelf: boolean;
+  mirrorSelf?: boolean;
   stream?: MediaStream;
   relayFrame?: string;
   speakerOn: boolean;
@@ -67,6 +76,7 @@ const ParticipantVideoTile: React.FC<{
 }> = ({
   participant,
   isSelf,
+  mirrorSelf = true,
   stream,
   relayFrame,
   speakerOn,
@@ -179,7 +189,7 @@ const ParticipantVideoTile: React.FC<{
           muted
           className={
             showVideo
-              ? `absolute inset-0 h-full w-full object-cover ${isSelf ? 'scale-x-[-1]' : ''}`
+              ? `absolute inset-0 h-full w-full object-cover ${isSelf && mirrorSelf ? 'scale-x-[-1]' : ''}`
               : 'sr-only'
           }
         />
@@ -262,6 +272,8 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   videoEnabled,
   handRaised,
   speakerOn,
+  cameraFacing = 'user',
+  switchingCamera = false,
   elapsedSeconds,
   mediaNotice,
   canRetryConnection = false,
@@ -275,6 +287,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   onLeaveCall,
   onToggleAudio,
   onToggleVideo,
+  onSwitchCamera,
   onToggleHand,
   onToggleSpeaker,
   onModerate,
@@ -494,6 +507,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
               key={p.id}
               participant={p}
               isSelf={isSelf}
+              mirrorSelf={shouldMirrorLocalVideo(cameraFacing)}
               stream={isSelf ? localStream ?? undefined : remoteStreams[p.id]}
               relayFrame={isSelf ? undefined : remoteRelayVideoFrames?.[p.id]}
               speakerOn={speakerOn}
@@ -545,6 +559,27 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             {videoEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
             {videoEnabled ? 'Camera on' : 'Camera off'}
           </button>
+
+          {videoEnabled && onSwitchCamera && (
+            <button
+              type="button"
+              onClick={onSwitchCamera}
+              disabled={switchingCamera}
+              aria-label={
+                cameraFacing === 'user'
+                  ? 'Switch to back camera'
+                  : 'Switch to front camera'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border px-3.5 text-sm font-semibold transition-colors disabled:opacity-50 ${
+                isFullscreen
+                  ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  : 'border-[#DDD7EE] bg-white text-[#201C2B] hover:bg-[#F8F7FC]'
+              }`}
+            >
+              <SwitchCamera className="h-4 w-4" aria-hidden="true" />
+              {cameraFacing === 'user' ? 'Back cam' : 'Front cam'}
+            </button>
+          )}
 
           <button
             type="button"

@@ -64,6 +64,15 @@
           "maxLength": 512,
           "description": "Optional profile photo URL from Firebase Auth or Storage."
         },
+        "coverPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional cover banner image URL from Firebase Storage."
+        },
+        "coverPositionY": {
+          "type": "integer",
+          "description": "Vertical focal position percentage (0-100) for the profile cover photo."
+        },
         "ageConfirmed": {
           "type": "boolean",
           "description": "User confirmed 18+ eligibility."
@@ -1357,7 +1366,7 @@
         },
         "targetType": {
           "type": "string",
-          "enum": ["person", "room", "message"],
+          "enum": ["person", "room", "message", "post"],
           "description": "Kind of reported target."
         },
         "targetId": {
@@ -1403,6 +1412,380 @@
         "details",
         "status",
         "createdAt"
+      ]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Social image post stored at /posts/{postId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Post document ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Post author Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Author display name."
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Optional author username."
+        },
+        "authorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Author initials fallback."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Author avatar accent hex color."
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional author profile photo URL."
+        },
+        "regionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Author broad country or region."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Download URL for compressed image stored in Firebase Storage."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Firebase Storage object path for owner cleanup."
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Post caption text."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "friends"],
+          "description": "Who can view this post."
+        },
+        "likesCount": {
+          "type": "integer",
+          "description": "Denormalized count of likes maintained atomically via batch."
+        },
+        "commentsCount": {
+          "type": "integer",
+          "description": "Denormalized count of comments maintained atomically via batch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of post creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "regionLabel",
+        "imageUrl",
+        "storagePath",
+        "caption",
+        "visibility",
+        "likesCount",
+        "commentsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Like marker stored at /posts/{postId}/likes/{likerUid}.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent post ID."
+        },
+        "likerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of user who liked the post."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of like."
+        }
+      },
+      "required": ["postId", "likerUid", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment on a post stored at /posts/{postId}/comments/{commentId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Comment document ID."
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent post ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Comment author Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Comment author display name."
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Optional comment author username."
+        },
+        "authorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Comment author initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Comment author avatar hex color."
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional comment author photo URL."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Comment body text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of comment creation."
+        }
+      },
+      "required": [
+        "id",
+        "postId",
+        "authorUid",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "text",
+        "createdAt"
+      ]
+    },
+    "ImageStatus": {
+      "title": "ImageStatus",
+      "description": "24-hour expiring image status / story stored at /statuses/{statusId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Status document ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Status owner Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Status owner display name."
+        },
+        "authorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Status owner initials."
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Status owner avatar hex color."
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional status owner photo URL."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Download URL for compressed story image."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Firebase Storage object path for status media cleanup."
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short status caption."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "friends"],
+          "description": "Who can view this status."
+        },
+        "viewsCount": {
+          "type": "integer",
+          "description": "Total unique viewers count."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Expiration timestamp (24 hours after creation)."
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "imageUrl",
+        "storagePath",
+        "caption",
+        "visibility",
+        "viewsCount",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "StatusView": {
+      "title": "StatusView",
+      "description": "Viewer record for a status stored at /statuses/{statusId}/views/{viewerUid}.",
+      "type": "object",
+      "properties": {
+        "statusId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent status ID."
+        },
+        "viewerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Viewer Firebase UID."
+        },
+        "viewerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Viewer display name."
+        },
+        "viewerInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Viewer initials."
+        },
+        "viewerColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Viewer avatar color."
+        },
+        "viewerPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional viewer photo URL."
+        },
+        "viewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of view."
+        }
+      },
+      "required": [
+        "statusId",
+        "viewerUid",
+        "viewerName",
+        "viewerInitials",
+        "viewerColor",
+        "viewedAt"
       ]
     }
   },
@@ -1481,7 +1864,27 @@
     },
     "/safetyReports/{reportId}": {
       "schema": "SafetyReport",
-      "description": "Owner-isolated safety reports submitted from profiles, rooms, or calls."
+      "description": "Owner-isolated safety reports submitted from profiles, rooms, calls, or posts."
+    },
+    "/posts/{postId}": {
+      "schema": "SocialPost",
+      "description": "Social image posts shared with friends or public accounts."
+    },
+    "/posts/{postId}/likes/{likerUid}": {
+      "schema": "PostLike",
+      "description": "Per-user like markers for a social post."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": "PostComment",
+      "description": "Comments posted under a social image post."
+    },
+    "/statuses/{statusId}": {
+      "schema": "ImageStatus",
+      "description": "24-hour expiring image status updates / stories."
+    },
+    "/statuses/{statusId}/views/{viewerUid}": {
+      "schema": "StatusView",
+      "description": "Viewer receipts recorded when a member opens an active status."
     }
   }
 }

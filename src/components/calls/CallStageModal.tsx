@@ -1,21 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
+  Lock,
   Mic,
   MicOff,
   PhoneOff,
   ShieldAlert,
+  SwitchCamera,
   Video,
   VideoOff,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { ActiveCallSession } from '../../hooks/useCallSession';
-import type { CallParticipant } from '../../utils/callLogic';
+import type { CallParticipant, CameraFacingMode } from '../../utils/callLogic';
 import {
+  evaluateEarLockFromSensors,
   formatCallDuration,
   hasLiveTrackOfKind,
   resolveRemoteStreamForCall,
+  shouldMirrorLocalVideo,
 } from '../../utils/callLogic';
 import { Avatar } from '../Avatar';
 
@@ -30,6 +34,9 @@ interface CallStageModalProps {
   audioEnabled: boolean;
   videoEnabled: boolean;
   speakerOn: boolean;
+  cameraFacing?: CameraFacingMode;
+  switchingCamera?: boolean;
+  ringtoneBlocked?: boolean;
   elapsedSeconds: number;
   mediaNotice: string | null;
   canRetryConnection?: boolean;
@@ -38,9 +45,11 @@ interface CallStageModalProps {
   remoteRelayVideoFrames?: Record<string, string>;
   relayAudioBlocked?: boolean;
   onUnlockAudio?: () => void;
+  onUnlockRingtone?: () => void;
   onRetryConnection?: () => void;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
+  onSwitchCamera?: () => void;
   onToggleSpeaker: () => void;
   onEndCall: () => void;
   onReportAndEnd: () => void;
@@ -177,6 +186,9 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   audioEnabled,
   videoEnabled,
   speakerOn,
+  cameraFacing = 'user',
+  switchingCamera = false,
+  ringtoneBlocked = false,
   elapsedSeconds,
   mediaNotice,
   canRetryConnection = false,
@@ -185,9 +197,11 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   remoteRelayVideoFrames,
   relayAudioBlocked = false,
   onUnlockAudio,
+  onUnlockRingtone,
   onRetryConnection,
   onToggleAudio,
   onToggleVideo,
+  onSwitchCamera,
   onToggleSpeaker,
   onEndCall,
   onReportAndEnd,
@@ -198,10 +212,145 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const [remoteVideoFrameReady, setRemoteVideoFrameReady] = useState(false);
   const [unlockSignal, setUnlockSignal] = useState(0);
 
+  // Voice-call Ear Proximity / Screen Off Shield
+  const isVoiceCall = session.mode === 'voice' && !videoEnabled;
+  const [earLocked, setEarLocked] = useState(false);
+  const [manualEarHold, setManualEarHold] = useState(false);
+  const earLockedRef = useRef(false);
+  earLockedRef.current = earLocked;
+  const manualEarHoldRef = useRef(false);
+  manualEarHoldRef.current = manualEarHold;
+  const sensorReadingRef = useRef<{ betaDeg: number | null; gammaDeg: number | null; lux: number | null }>({
+    betaDeg: null,
+    gammaDeg: null,
+    lux: null,
+  });
+  const sensorTimerRef = useRef<number | null>(null);
+  const lastShieldTapRef = useRef<number>(0);
+
   const handleUnlockAudio = useCallback(() => {
     setUnlockSignal((n) => n + 1);
     onUnlockAudio?.();
   }, [onUnlockAudio]);
+
+  // Clear ear lock if video gets turned on
+  useEffect(() => {
+    if (!isVoiceCall) {
+      setEarLocked(false);
+      setManualEarHold(false);
+    }
+  }, [isVoiceCall]);
+
+  // Auto ear-proximity detection via DeviceOrientation + AmbientLightSensor during voice calls
+  useEffect(() => {
+    if (!isVoiceCall || typeof window === 'undefined') return;
+
+    const evaluateWithDebounce = () => {
+      if (manualEarHoldRef.current) return;
+      const shouldLock = evaluateEarLockFromSensors({
+        mode: session.mode,
+        reading: sensorReadingRef.current,
+        currentlyLocked: earLockedRef.current,
+      });
+      if (shouldLock === earLockedRef.current) {
+        if (sensorTimerRef.current !== null) {
+          window.clearTimeout(sensorTimerRef.current);
+          sensorTimerRef.current = null;
+        }
+        return;
+      }
+      if (sensorTimerRef.current !== null) return;
+      sensorTimerRef.current = window.setTimeout(() => {
+        sensorTimerRef.current = null;
+        if (!manualEarHoldRef.current) {
+          setEarLocked(
+            evaluateEarLockFromSensors({
+              mode: session.mode,
+              reading: sensorReadingRef.current,
+              currentlyLocked: earLockedRef.current,
+            }),
+          );
+        }
+      }, shouldLock ? 380 : 280);
+    };
+
+    const handleOrientation = (event: DeviceOrientationEvent) => {
+      sensorReadingRef.current.betaDeg = event.beta ?? null;
+      sensorReadingRef.current.gammaDeg = event.gamma ?? null;
+      evaluateWithDebounce();
+    };
+
+    window.addEventListener('deviceorientation', handleOrientation);
+
+    let lightSensor: { start: () => void; stop: () => void; illuminance?: number; onreading?: (() => void) | null } | null = null;
+    try {
+      const AmbientLightSensorCtor = (
+        window as unknown as {
+          AmbientLightSensor?: new () => {
+            start: () => void;
+            stop: () => void;
+            illuminance?: number;
+            onreading: (() => void) | null;
+            onerror: (() => void) | null;
+          };
+        }
+      ).AmbientLightSensor;
+      if (AmbientLightSensorCtor) {
+        const sensor = new AmbientLightSensorCtor();
+        sensor.onreading = () => {
+          sensorReadingRef.current.lux =
+            typeof sensor.illuminance === 'number' ? sensor.illuminance : null;
+          evaluateWithDebounce();
+        };
+        sensor.onerror = () => {};
+        sensor.start();
+        lightSensor = sensor;
+      }
+    } catch {
+      lightSensor = null;
+    }
+
+    return () => {
+      window.removeEventListener('deviceorientation', handleOrientation);
+      if (sensorTimerRef.current !== null) {
+        window.clearTimeout(sensorTimerRef.current);
+        sensorTimerRef.current = null;
+      }
+      if (lightSensor) {
+        try {
+          lightSensor.stop();
+        } catch {
+          // Ignore sensor cleanup failure
+        }
+      }
+    };
+  }, [isVoiceCall, session.mode]);
+
+  const handleEnableEarLock = useCallback(async () => {
+    const devOrientation = typeof DeviceOrientationEvent !== 'undefined'
+      ? (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> })
+      : undefined;
+    if (devOrientation && typeof devOrientation.requestPermission === 'function') {
+      try {
+        await devOrientation.requestPermission();
+      } catch {
+        // User declined iOS motion permission; manual ear shield still protects screen
+      }
+    }
+    setManualEarHold(true);
+    setEarLocked(true);
+  }, []);
+
+  const handleShieldTap = useCallback(() => {
+    const now = Date.now();
+    if (now - lastShieldTapRef.current <= 420) {
+      lastShieldTapRef.current = 0;
+      setManualEarHold(false);
+      setEarLocked(false);
+    } else {
+      lastShieldTapRef.current = now;
+    }
+  }, []);
 
   useEffect(() => {
     const el = localVideoRef.current;
@@ -234,6 +383,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const activeRelayFrame = !remoteCameraOff ? rawRelayFrame : undefined;
   const showNativeVideo = Boolean(shouldShowRemoteVideo && remoteVideoFrameReady);
   const showRelayVideo = Boolean(!showNativeVideo && activeRelayFrame);
+  const mirrorSelfVideo = shouldMirrorLocalVideo(cameraFacing);
 
   const shareUrl =
     typeof window !== 'undefined'
@@ -259,6 +409,9 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       onPointerDown={() => {
         if ((audioAutoplayBlocked || relayAudioBlocked) && speakerOn) {
           handleUnlockAudio();
+        }
+        if (session.phase === 'ringing' && ringtoneBlocked) {
+          onUnlockRingtone?.();
         }
       }}
     >
@@ -404,17 +557,48 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
+        {session.phase === 'ringing' && ringtoneBlocked && onUnlockRingtone && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30">
+            <button
+              type="button"
+              onClick={onUnlockRingtone}
+              data-testid="unlock-ringback-button"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#FFC857]/60 bg-[#141022]/90 px-4 py-1.5 text-xs font-semibold text-[#FFC857] shadow-xl hover:bg-[#1E1833]"
+            >
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              Tap to hear ringtone
+            </button>
+          </div>
+        )}
+
         {/* Local Camera Picture-in-Picture */}
         {(videoEnabled || session.mode === 'video') && (
           <div className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 z-20 overflow-hidden rounded-2xl border-2 border-white/30 bg-[#141022] shadow-2xl w-28 h-40 sm:w-36 sm:h-48 flex items-center justify-center">
             {videoEnabled && localStream ? (
-              <video
-                ref={localVideoRef}
-                muted
-                autoPlay
-                playsInline
-                className="h-full w-full object-cover scale-x-[-1]"
-              />
+              <>
+                <video
+                  ref={localVideoRef}
+                  muted
+                  autoPlay
+                  playsInline
+                  className={`h-full w-full object-cover ${mirrorSelfVideo ? 'scale-x-[-1]' : ''}`}
+                />
+                {onSwitchCamera && (
+                  <button
+                    type="button"
+                    onClick={onSwitchCamera}
+                    disabled={switchingCamera}
+                    aria-label={
+                      cameraFacing === 'user'
+                        ? 'Switch to back camera'
+                        : 'Switch to front camera'
+                    }
+                    className="absolute top-2 right-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs hover:bg-black/80 disabled:opacity-50"
+                  >
+                    <SwitchCamera className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </>
             ) : (
               <span className="px-2 text-center text-xs font-semibold text-white/75">
                 You · Cam off
@@ -444,7 +628,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
 
       {/* Bottom Safe-Area Call Controls */}
       <footer className="relative z-20 px-4 pb-6 pt-3 sm:pb-8 bg-gradient-to-t from-[#120E1F]/90 to-transparent">
-        <div className="mx-auto flex max-w-lg flex-wrap items-center justify-center gap-3 sm:gap-4">
+        <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
           <button
             type="button"
             onClick={onToggleAudio}
@@ -475,6 +659,41 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             {videoEnabled ? 'Camera on' : 'Camera off'}
           </button>
 
+          {videoEnabled && onSwitchCamera && (
+            <button
+              type="button"
+              onClick={onSwitchCamera}
+              disabled={switchingCamera}
+              data-testid="switch-camera-button"
+              aria-label={
+                cameraFacing === 'user'
+                  ? 'Switch to back camera'
+                  : 'Switch to front camera'
+              }
+              className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl border border-white/20 bg-white/15 px-4 text-sm font-semibold text-white hover:bg-white/25 disabled:opacity-50"
+            >
+              <SwitchCamera className="h-5 w-5" aria-hidden="true" />
+              {switchingCamera
+                ? 'Switching…'
+                : cameraFacing === 'user'
+                  ? 'Back cam'
+                  : 'Front cam'}
+            </button>
+          )}
+
+          {isVoiceCall && (
+            <button
+              type="button"
+              onClick={() => void handleEnableEarLock()}
+              data-testid="ear-lock-button"
+              aria-label="Lock screen for ear during voice call"
+              className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl border border-white/20 bg-white/15 px-4 text-sm font-semibold text-white hover:bg-white/25"
+            >
+              <Lock className="h-5 w-5" aria-hidden="true" />
+              Ear lock
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleSpeaker}
@@ -500,6 +719,32 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </button>
         </div>
       </footer>
+
+      {/* Pure-Black Ear Proximity Touch Lock Shield */}
+      {earLocked && (
+        <div
+          onClick={handleShieldTap}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+              setManualEarHold(false);
+              setEarLocked(false);
+            }
+          }}
+          role="button"
+          tabIndex={0}
+          aria-label="Screen locked for ear. Double-tap anywhere or move phone from ear to wake."
+          data-testid="ear-shield-overlay"
+          className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-black px-6 text-center select-none touch-none"
+        >
+          <Lock className="h-8 w-8 text-white/25 mb-3" aria-hidden="true" />
+          <p className="text-sm font-semibold text-white/40">
+            Screen off · {peerName}
+          </p>
+          <p className="mt-1.5 text-xs text-white/30 max-w-xs">
+            Prevents accidental ear touches. Lower phone or double-tap screen to wake.
+          </p>
+        </div>
+      )}
     </div>
   );
 };

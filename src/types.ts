@@ -34,6 +34,8 @@ export interface UserProfile {
   avatarColor: string;
   avatarInitials: string;
   photoURL?: string;
+  coverPhotoURL?: string;
+  coverPositionY?: number;
   ageConfirmed: boolean;
   isOnline?: boolean;
   lastActiveAt?: string;
@@ -196,11 +198,81 @@ export interface Conversation {
 
 export interface SafetyReport {
   id: string;
-  targetType: 'person' | 'room' | 'message';
+  targetType: 'person' | 'room' | 'message' | 'post';
   targetName: string;
   reason: string;
   details: string;
   createdAt: string;
+}
+
+export type PostVisibility = 'public' | 'friends';
+
+export interface SocialPost {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername?: string;
+  authorInitials: string;
+  avatarColor: string;
+  authorPhotoURL?: string;
+  regionLabel: string;
+  imageUrl: string;
+  storagePath?: string;
+  caption: string;
+  visibility: PostVisibility;
+  likesCount: number;
+  commentsCount: number;
+  createdAtMs: number;
+  updatedAtMs?: number;
+}
+
+export interface PostComment {
+  id: string;
+  postId: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername?: string;
+  authorInitials: string;
+  avatarColor: string;
+  authorPhotoURL?: string;
+  text: string;
+  createdAtMs: number;
+}
+
+export interface ImageStatus {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorInitials: string;
+  avatarColor: string;
+  authorPhotoURL?: string;
+  imageUrl: string;
+  storagePath?: string;
+  caption: string;
+  visibility: PostVisibility;
+  viewsCount: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface StatusViewerEntry {
+  viewerUid: string;
+  viewerName: string;
+  viewerInitials: string;
+  viewerColor: string;
+  viewerPhotoURL?: string;
+  viewedAtMs: number;
+}
+
+export interface StatusGroup {
+  authorUid: string;
+  authorName: string;
+  authorInitials: string;
+  avatarColor: string;
+  authorPhotoURL?: string;
+  statuses: ImageStatus[];
+  latestCreatedAtMs: number;
+  hasUnviewed: boolean;
 }
 
 export interface ToastNotice {
@@ -250,4 +322,9 @@ export interface AppState {
   reports: SafetyReport[];
   customTwoTruths: TwoTruthsItem[];
   joinedRoomIds: string[];
+  socialPosts?: SocialPost[];
+  socialStatuses?: ImageStatus[];
+  likedPostIds?: string[];
+  commentsByPostId?: Record<string, PostComment[]>;
+  viewedStatusIds?: string[];
 }

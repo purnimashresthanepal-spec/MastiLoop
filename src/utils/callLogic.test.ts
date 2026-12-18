@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canStartDirectCall,
+  evaluateEarLockFromSensors,
   formatCallDuration,
+  getNextCameraFacing,
   mapMediaErrorMessage,
+  pickAlternateVideoDeviceId,
   removeCallParticipant,
+  shouldMirrorLocalVideo,
   updateParticipantMedia,
   upsertCallParticipant,
   type CallParticipant,
@@ -468,5 +472,97 @@ test('deriveRelayStatusNotice reflects connection and peer readiness without dea
   assert.equal(
     buildRtcConfiguration({}).bundlePolicy,
     'max-bundle',
+  );
+});
+
+test('camera facing helpers alternate front/back, mirror only front, and pick alternate devices', () => {
+  assert.equal(getNextCameraFacing('user'), 'environment');
+  assert.equal(getNextCameraFacing('environment'), 'user');
+  assert.equal(shouldMirrorLocalVideo('user'), true);
+  assert.equal(shouldMirrorLocalVideo('environment'), false);
+
+  // Single camera returns undefined
+  assert.equal(
+    pickAlternateVideoDeviceId(
+      [{ kind: 'videoinput', deviceId: 'cam-1', label: 'Front Camera' }],
+      'cam-1',
+      'environment',
+    ),
+    undefined,
+  );
+
+  // Label matching picks rear/front accurately
+  const mobileCameras = [
+    { kind: 'audioinput', deviceId: 'mic-1', label: 'Mic' },
+    { kind: 'videoinput', deviceId: 'cam-front', label: 'camera2 1, facing front' },
+    { kind: 'videoinput', deviceId: 'cam-back', label: 'camera2 0, facing back' },
+  ];
+  assert.equal(
+    pickAlternateVideoDeviceId(mobileCameras, 'cam-front', 'environment'),
+    'cam-back',
+  );
+  assert.equal(
+    pickAlternateVideoDeviceId(mobileCameras, 'cam-back', 'user'),
+    'cam-front',
+  );
+
+  // Generic labels cycle through available cameras
+  const unlabeled = [
+    { kind: 'videoinput', deviceId: 'v0', label: '' },
+    { kind: 'videoinput', deviceId: 'v1', label: '' },
+  ];
+  assert.equal(pickAlternateVideoDeviceId(unlabeled, 'v0', 'environment'), 'v1');
+  assert.equal(pickAlternateVideoDeviceId(unlabeled, 'v1', 'user'), 'v0');
+});
+
+test('evaluateEarLockFromSensors locks voice calls at ear and wakes with hysteresis', () => {
+  // Never locks video calls
+  assert.equal(
+    evaluateEarLockFromSensors({
+      mode: 'video',
+      reading: { betaDeg: 85, lux: 2 },
+      currentlyLocked: false,
+    }),
+    false,
+  );
+
+  // Upright ear posture locks unlocked voice call
+  assert.equal(
+    evaluateEarLockFromSensors({
+      mode: 'voice',
+      reading: { betaDeg: 84, lux: 200 },
+      currentlyLocked: false,
+    }),
+    true,
+  );
+
+  // Dark ambient light locks unlocked voice call even if tilt unavailable
+  assert.equal(
+    evaluateEarLockFromSensors({
+      mode: 'voice',
+      reading: { betaDeg: null, lux: 4 },
+      currentlyLocked: false,
+    }),
+    true,
+  );
+
+  // Hysteresis keeps lock when ambient light is still dim (< 20 lux) even if lowered slightly
+  assert.equal(
+    evaluateEarLockFromSensors({
+      mode: 'voice',
+      reading: { betaDeg: 30, lux: 15 },
+      currentlyLocked: true,
+    }),
+    true,
+  );
+
+  // Wakes cleanly when lowered flat into viewing posture with light restored
+  assert.equal(
+    evaluateEarLockFromSensors({
+      mode: 'voice',
+      reading: { betaDeg: 28, lux: 120 },
+      currentlyLocked: true,
+    }),
+    false,
   );
 });

@@ -18,6 +18,9 @@ export const PROFILE_LIMITS = {
   AVATAR_COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
   AVATAR_INITIALS_MAX: 4,
   PHOTO_URL_MAX: 512,
+  COVER_PHOTO_URL_MAX: 512,
+  COVER_POS_MIN: 0,
+  COVER_POS_MAX: 100,
   BADGES_MAX: 24,
   BADGE_ITEM_MAX: 48,
   STREAK_DATE_MAX: 16,
@@ -36,6 +39,8 @@ export interface FirestoreUserProfileDoc {
   avatarColor: string;
   avatarInitials: string;
   photoURL?: string;
+  coverPhotoURL?: string;
+  coverPositionY?: number;
   ageConfirmed: boolean;
   discoverableBy: 'everyone' | 'friends' | 'nobody';
   messageRequests: 'requests' | 'friends';
@@ -267,9 +272,38 @@ export function sanitizeUserProfileForFirestore(
     streakBest: clampInt(profile.streak?.best, 10_000),
   };
 
-  const photo = clampString(profile.photoURL || authUser.photoURL, PROFILE_LIMITS.PHOTO_URL_MAX);
+  const photo =
+    profile.photoURL === ''
+      ? ''
+      : clampString(
+          profile.photoURL !== undefined ? profile.photoURL : authUser.photoURL,
+          PROFILE_LIMITS.PHOTO_URL_MAX,
+        );
   if (photo) {
     payload.photoURL = photo;
+  }
+
+  const coverPhoto =
+    profile.coverPhotoURL === ''
+      ? ''
+      : clampString(profile.coverPhotoURL, PROFILE_LIMITS.COVER_PHOTO_URL_MAX);
+  if (coverPhoto) {
+    payload.coverPhotoURL = coverPhoto;
+    payload.coverPositionY =
+      typeof profile.coverPositionY === 'number' && Number.isFinite(profile.coverPositionY)
+        ? Math.max(
+            PROFILE_LIMITS.COVER_POS_MIN,
+            Math.min(PROFILE_LIMITS.COVER_POS_MAX, Math.round(profile.coverPositionY)),
+          )
+        : 50;
+  } else if (
+    typeof profile.coverPositionY === 'number' &&
+    Number.isFinite(profile.coverPositionY)
+  ) {
+    payload.coverPositionY = Math.max(
+      PROFILE_LIMITS.COVER_POS_MIN,
+      Math.min(PROFILE_LIMITS.COVER_POS_MAX, Math.round(profile.coverPositionY)),
+    );
   }
 
   const lastStreakDate = clampString(
@@ -327,7 +361,15 @@ export function mergeAuthAndFirestoreProfile(
         typeof remoteData.avatarInitials === 'string'
           ? remoteData.avatarInitials
           : getInitials(remoteData.displayName),
-      photoURL: remoteData.photoURL || authUser.photoURL || baseProfile.photoURL,
+      photoURL:
+        remoteData.photoURL ||
+        (baseProfile.photoURL === '' ? undefined : authUser.photoURL || baseProfile.photoURL),
+      coverPhotoURL:
+        typeof remoteData.coverPhotoURL === 'string' && remoteData.coverPhotoURL
+          ? remoteData.coverPhotoURL
+          : undefined,
+      coverPositionY:
+        typeof remoteData.coverPositionY === 'number' ? remoteData.coverPositionY : 50,
       ageConfirmed: remoteData.ageConfirmed ?? true,
       isOnline: remoteData.isOnline ?? true,
       lastActiveAt: 'Just now',

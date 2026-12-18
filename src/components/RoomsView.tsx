@@ -12,7 +12,7 @@ import { ASSETS } from '../data/seedData';
 import type { ActiveCallSession, CallMode } from '../hooks/useCallSession';
 import type { Room, UserProfile } from '../types';
 import { filterRooms } from '../utils/appLogic';
-import type { CallParticipant } from '../utils/callLogic';
+import type { CallParticipant, CameraFacingMode } from '../utils/callLogic';
 import { Avatar } from './Avatar';
 import { GroupCallPanel } from './calls/GroupCallPanel';
 
@@ -29,6 +29,8 @@ interface RoomsViewProps {
   videoEnabled: boolean;
   handRaised: boolean;
   speakerOn: boolean;
+  cameraFacing?: CameraFacingMode;
+  switchingCamera?: boolean;
   elapsedSeconds: number;
   mediaNotice: string | null;
   canRetryConnection?: boolean;
@@ -47,6 +49,7 @@ interface RoomsViewProps {
   onLeaveGroupCall: () => void;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
+  onSwitchCamera?: () => void;
   onToggleHand: () => void;
   onToggleSpeaker: () => void;
   onModerateCall: (
@@ -72,6 +75,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   videoEnabled,
   handRaised,
   speakerOn,
+  cameraFacing = 'user',
+  switchingCamera = false,
   elapsedSeconds,
   mediaNotice,
   canRetryConnection = false,
@@ -90,6 +95,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   onLeaveGroupCall,
   onToggleAudio,
   onToggleVideo,
+  onSwitchCamera,
   onToggleHand,
   onToggleSpeaker,
   onModerateCall,
@@ -169,6 +175,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           videoEnabled={videoEnabled}
           handRaised={handRaised}
           speakerOn={speakerOn}
+          cameraFacing={cameraFacing}
+          switchingCamera={switchingCamera}
           elapsedSeconds={elapsedSeconds}
           mediaNotice={mediaNotice}
           canRetryConnection={canRetryConnection}
@@ -182,6 +190,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           onLeaveCall={onLeaveGroupCall}
           onToggleAudio={onToggleAudio}
           onToggleVideo={onToggleVideo}
+          onSwitchCamera={onSwitchCamera}
           onToggleHand={onToggleHand}
           onToggleSpeaker={onToggleSpeaker}
           onModerate={onModerateCall}

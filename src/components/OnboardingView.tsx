@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, LogOut, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Camera, Check, LogOut, ShieldCheck } from 'lucide-react';
 import { OrbitLogo } from './OrbitLogo';
+import { Avatar } from './Avatar';
+import { ImageCropModal } from './ImageCropModal';
 import {
   ASSETS,
   AVATAR_COLORS,
@@ -17,6 +19,11 @@ import type {
 } from '../types';
 import { getInitials, validateOnboardingBasics } from '../utils/appLogic';
 import { checkUsernameAvailability } from '../services/authProfileService';
+import {
+  uploadCompressedImageToStorage,
+  type ProcessedImageResult,
+} from '../services/storageMediaService';
+import { validateImageFileCandidate } from '../utils/mediaUploadLogic';
 import {
   generateDefaultUsername,
   normalizeUsername,
@@ -63,6 +70,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   const [country, setCountry] = useState(initialProfile.country);
   const [language, setLanguage] = useState(initialProfile.language);
   const [avatarColor, setAvatarColor] = useState(initialProfile.avatarColor);
+  const [customPhotoURL, setCustomPhotoURL] = useState<string | undefined>(
+    initialProfile.photoURL,
+  );
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const onboardingFileRef = useRef<HTMLInputElement | null>(null);
   const [interests, setInterests] = useState<string[]>(initialProfile.interests);
   const [discoverableBy, setDiscoverableBy] = useState<PrivacyLevel>(
     initialProfile.privacy.discoverableBy,
@@ -137,7 +150,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       ...initialProfile,
       uid: authUser?.uid ?? initialProfile.uid,
       username: resolvedHandle,
-      photoURL: authUser?.photoURL ?? initialProfile.photoURL,
+      photoURL: customPhotoURL ?? authUser?.photoURL ?? initialProfile.photoURL,
       displayName: displayName.trim() || 'Alex',
       avatarInitials: getInitials(displayName.trim() || 'Alex'),
       avatarColor,
@@ -416,26 +429,77 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-4">
-                  <span
-                    className="inline-flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl font-display text-xl font-semibold text-white"
-                    style={{ backgroundColor: avatarColor }}
-                  >
-                    {getInitials(displayName || 'Alex')}
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {AVATAR_COLORS.map((c) => (
+                <div className="flex flex-wrap items-center gap-4">
+                  <Avatar
+                    initials={getInitials(displayName || 'Alex')}
+                    color={avatarColor}
+                    photoUrl={customPhotoURL ?? authUser?.photoURL ?? undefined}
+                    size="xl"
+                    shape="circle"
+                    alt={displayName || 'Profile'}
+                  />
+                  <div className="flex-1 space-y-2.5 min-w-[200px]">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
-                        key={c}
                         type="button"
-                        onClick={() => setAvatarColor(c)}
-                        aria-label={`Select avatar color ${c}`}
-                        className={`h-10 w-10 rounded-xl transition-transform ${
-                          avatarColor === c ? 'ring-2 ring-[#201C2B] ring-offset-2 scale-105' : 'hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: c }}
+                        onClick={() => onboardingFileRef.current?.click()}
+                        disabled={photoUploading}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60"
+                      >
+                        <Camera className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                        {photoUploading ? 'Uploading…' : 'Upload custom photo'}
+                      </button>
+                      {customPhotoURL && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomPhotoURL('')}
+                          className="min-h-[38px] rounded-xl px-2.5 text-xs font-semibold text-[#D93D43] hover:bg-[#FFF4F4]"
+                        >
+                          Remove
+                        </button>
+                      )}
+                      <input
+                        ref={onboardingFileRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!f) return;
+                          const check = validateImageFileCandidate(f);
+                          if (!check.valid) {
+                            setErrors((prev) => ({
+                              ...prev,
+                              photo: check.error || 'Choose a JPG, PNG, or WebP photo.',
+                            }));
+                            return;
+                          }
+                          setErrors((prev) => ({ ...prev, photo: '' }));
+                          setCropFile(f);
+                        }}
+                        className="hidden"
+                        aria-label="Upload onboarding profile photo"
                       />
-                    ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {AVATAR_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setAvatarColor(c)}
+                          aria-label={`Select avatar color ${c}`}
+                          className={`h-9 w-9 rounded-xl transition-transform ${
+                            avatarColor === c ? 'ring-2 ring-[#201C2B] ring-offset-2 scale-105' : 'hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </div>
+                    {errors.photo && (
+                      <p className="text-xs font-medium text-[#D93D43]" role="alert">
+                        {errors.photo}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -729,6 +793,40 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           </div>
         )}
       </main>
+      {cropFile && (
+        <ImageCropModal
+          file={cropFile}
+          preset="avatar"
+          onCancel={() => setCropFile(null)}
+          onConfirm={async (result: ProcessedImageResult) => {
+            setCropFile(null);
+            if (authUser?.emailVerified) {
+              setPhotoUploading(true);
+              try {
+                const uploaded = await uploadCompressedImageToStorage({
+                  blob: result.blob,
+                  folder: 'avatars',
+                  uid: authUser.uid,
+                  docId: `avatar_${Date.now()}`,
+                });
+                setCustomPhotoURL(uploaded.downloadUrl);
+              } catch (error) {
+                setErrors((prev) => ({
+                  ...prev,
+                  photo:
+                    error instanceof Error
+                      ? error.message
+                      : 'Unable to upload photo right now.',
+                }));
+              } finally {
+                setPhotoUploading(false);
+              }
+            } else {
+              setCustomPhotoURL(result.previewDataUrl);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

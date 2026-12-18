@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   Calendar,
+  Camera,
   Check,
   Cloud,
   Flame,
+  ImagePlus,
   Lock,
   LogOut,
   ShieldCheck,
@@ -25,6 +27,12 @@ import type {
 } from '../types';
 import { getInitials, getStreakSnapshot } from '../utils/appLogic';
 import { checkUsernameAvailability } from '../services/authProfileService';
+import {
+  deleteStorageObjectByPathOrUrl,
+  uploadCompressedImageToStorage,
+  type ProcessedImageResult,
+} from '../services/storageMediaService';
+import { clampCoverPositionY, validateImageFileCandidate, type CropPreset } from '../utils/mediaUploadLogic';
 import { validateUsername } from '../utils/profileSyncLogic';
 import {
   isSoundEffectsEnabled,
@@ -32,6 +40,7 @@ import {
   setSoundEffectsEnabled,
 } from '../utils/soundEffects';
 import { Avatar } from './Avatar';
+import { ImageCropModal } from './ImageCropModal';
 
 interface ProfileSafetyDrawerProps {
   profile: UserProfile;
@@ -80,6 +89,15 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [country, setCountry] = useState(profile.country);
   const [language, setLanguage] = useState(profile.language);
   const [interests, setInterests] = useState(profile.interests);
+  const [coverPositionY, setCoverPositionY] = useState(() => clampCoverPositionY(profile.coverPositionY));
+  const [loadedCoverUrl, setLoadedCoverUrl] = useState<string | null>(null);
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
+  const coverImgRef = useRef<HTMLImageElement | null>(null);
+  const [cropRequest, setCropRequest] = useState<{ file: File; preset: CropPreset } | null>(null);
+  const [mediaBusy, setMediaBusy] = useState<CropPreset | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => isSoundEffectsEnabled());
 
@@ -90,7 +108,18 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     setCountry(profile.country);
     setLanguage(profile.language);
     setInterests(profile.interests);
+    setCoverPositionY(clampCoverPositionY(profile.coverPositionY));
   }, [profile]);
+
+  useEffect(() => {
+    const img = coverImgRef.current;
+    if (profile.coverPhotoURL && img && img.complete && img.naturalWidth > 0) {
+      setLoadedCoverUrl(profile.coverPhotoURL);
+    }
+  }, [profile.coverPhotoURL]);
+
+  const coverLoaded = Boolean(profile.coverPhotoURL && loadedCoverUrl === profile.coverPhotoURL);
+  const coverFailed = Boolean(profile.coverPhotoURL && failedCoverUrl === profile.coverPhotoURL);
 
   useEffect(() => {
     const normalizedCurrent = (profile.username || '').toLowerCase();
@@ -182,6 +211,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         bio: bio.trim(),
         country,
         language,
+        coverPositionY: clampCoverPositionY(coverPositionY),
         interests: interests.length > 0 ? interests : ['Games'],
       });
       if (result === false) {
@@ -191,6 +221,92 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
       }
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSelectImageFile = (
+    event: React.ChangeEvent<HTMLInputElement>,
+    preset: CropPreset,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const validation = validateImageFileCandidate(file);
+    if (!validation.valid) {
+      setMediaError(validation.error || 'Please choose a JPG, PNG, or WebP image.');
+      return;
+    }
+    setMediaError(null);
+    setCropRequest({ file, preset });
+  };
+
+  const handleConfirmCroppedImage = async (result: ProcessedImageResult) => {
+    if (!cropRequest) return;
+    const preset = cropRequest.preset;
+    setCropRequest(null);
+    setMediaBusy(preset);
+    setMediaError(null);
+
+    try {
+      const previousUrl = preset === 'avatar' ? profile.photoURL : profile.coverPhotoURL;
+      let nextUrl = result.previewDataUrl;
+
+      if (authUser?.emailVerified) {
+        const uploaded = await uploadCompressedImageToStorage({
+          blob: result.blob,
+          folder: preset === 'avatar' ? 'avatars' : 'covers',
+          uid: authUser.uid,
+          docId: `${preset}_${Date.now()}`,
+        });
+        nextUrl = uploaded.downloadUrl;
+        if (previousUrl && previousUrl !== nextUrl) {
+          void deleteStorageObjectByPathOrUrl(previousUrl);
+        }
+      }
+
+      const nextProfile: UserProfile =
+        preset === 'avatar'
+          ? { ...profile, photoURL: nextUrl }
+          : { ...profile, coverPhotoURL: nextUrl, coverPositionY: 50 };
+
+      if (preset === 'cover') {
+        setCoverPositionY(50);
+      }
+      const saveResult = await onUpdateProfile(nextProfile);
+      if (typeof saveResult === 'string') {
+        setMediaError(saveResult);
+      }
+    } catch (error) {
+      setMediaError(
+        error instanceof Error ? error.message : 'Unable to upload photo right now.',
+      );
+    } finally {
+      setMediaBusy(null);
+    }
+  };
+
+  const handleRemoveImage = async (preset: CropPreset) => {
+    setMediaBusy(preset);
+    setMediaError(null);
+    try {
+      const previousUrl = preset === 'avatar' ? profile.photoURL : profile.coverPhotoURL;
+      if (authUser?.emailVerified && previousUrl) {
+        void deleteStorageObjectByPathOrUrl(previousUrl);
+      }
+      const nextProfile: UserProfile =
+        preset === 'avatar'
+          ? { ...profile, photoURL: '' }
+          : { ...profile, coverPhotoURL: '', coverPositionY: 50 };
+      if (preset === 'cover') {
+        setCoverPositionY(50);
+      }
+      await onUpdateProfile(nextProfile);
+    } catch (error) {
+      setMediaError(
+        error instanceof Error ? error.message : 'Unable to remove photo right now.',
+      );
+    } finally {
+      setMediaBusy(null);
     }
   };
 
@@ -216,6 +332,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
               color={profile.avatarColor}
               photoUrl={profile.photoURL}
               size="md"
+              shape="circle"
               alt={profile.displayName}
             />
             <div className="min-w-0">
@@ -276,6 +393,149 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {section === 'profile' && (
             <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-5">
+              <div className="rounded-2xl border border-[#E7E3F3] bg-white overflow-hidden">
+                <div className="relative h-28 sm:h-32 w-full bg-gradient-to-r from-[#6C4CF1] via-[#8368F7] to-[#22C7B8]">
+                  {profile.coverPhotoURL && !coverFailed && (
+                    <>
+                      {!coverLoaded && (
+                        <div className="absolute inset-0 animate-pulse bg-[#E7E3F3]" />
+                      )}
+                      <img
+                        ref={coverImgRef}
+                        src={profile.coverPhotoURL}
+                        alt={`${profile.displayName} cover banner`}
+                        referrerPolicy="no-referrer"
+                        onLoad={() => setLoadedCoverUrl(profile.coverPhotoURL || null)}
+                        onError={() => setFailedCoverUrl(profile.coverPhotoURL || null)}
+                        style={{ objectPosition: `50% ${coverPositionY}%` }}
+                        className={`h-full w-full object-cover transition-opacity duration-200 ${
+                          coverLoaded ? 'opacity-100' : 'opacity-0'
+                        }`}
+                      />
+                    </>
+                  )}
+                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => coverInputRef.current?.click()}
+                      disabled={mediaBusy !== null}
+                      data-testid="upload-cover-button"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[#201C2B]/75 px-3 text-xs font-semibold text-white backdrop-blur-xs hover:bg-[#201C2B] disabled:opacity-60"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {mediaBusy === 'cover'
+                        ? 'Saving…'
+                        : profile.coverPhotoURL
+                          ? 'Change cover'
+                          : 'Add cover'}
+                    </button>
+                    {profile.coverPhotoURL && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveImage('cover')}
+                        disabled={mediaBusy !== null}
+                        aria-label="Remove cover photo"
+                        data-testid="remove-cover-button"
+                        className="inline-flex min-h-[34px] items-center justify-center rounded-xl bg-[#201C2B]/75 px-2.5 text-xs font-semibold text-white backdrop-blur-xs hover:bg-[#D93D43] disabled:opacity-60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={coverInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => handleSelectImageFile(e, 'cover')}
+                    className="hidden"
+                    aria-label="Upload cover picture"
+                    data-testid="cover-file-input"
+                  />
+                </div>
+
+                <div className="px-4 pb-4">
+                  <div className="-mt-8 flex flex-wrap items-end justify-between gap-3">
+                    <div className="flex items-end gap-3">
+                      <div className="rounded-full border-4 border-white bg-white shadow-xs">
+                        <Avatar
+                          initials={profile.avatarInitials}
+                          color={profile.avatarColor}
+                          photoUrl={profile.photoURL}
+                          size="xl"
+                          shape="circle"
+                          alt={profile.displayName}
+                        />
+                      </div>
+                      <div className="pb-1 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => avatarInputRef.current?.click()}
+                          disabled={mediaBusy !== null}
+                          data-testid="upload-avatar-button"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-60"
+                        >
+                          <Camera className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                          {mediaBusy === 'avatar'
+                            ? 'Saving…'
+                            : profile.photoURL
+                              ? 'Change photo'
+                              : 'Upload photo'}
+                        </button>
+                        {profile.photoURL && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveImage('avatar')}
+                            disabled={mediaBusy !== null}
+                            data-testid="remove-avatar-button"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-2.5 text-xs font-semibold text-[#D93D43] hover:bg-[#FFE6E7] disabled:opacity-60"
+                          >
+                            Remove
+                          </button>
+                        )}
+                        <input
+                          ref={avatarInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => handleSelectImageFile(e, 'avatar')}
+                          className="hidden"
+                          aria-label="Upload profile picture"
+                          data-testid="avatar-file-input"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {profile.coverPhotoURL && (
+                    <div className="mt-3 flex items-center gap-3 rounded-xl bg-[#F8F7FC] px-3 py-2">
+                      <label htmlFor="cover-pos-y" className="text-xs font-semibold text-[#524E5E] whitespace-nowrap">
+                        Cover focus
+                      </label>
+                      <input
+                        id="cover-pos-y"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={coverPositionY}
+                        onChange={(e) => setCoverPositionY(Number(e.target.value))}
+                        className="flex-1 accent-[#6C4CF1]"
+                      />
+                      <span className="text-xs font-medium text-[#716D7D] tabular-nums w-9 text-right">
+                        {coverPositionY}%
+                      </span>
+                    </div>
+                  )}
+
+                  {mediaError && (
+                    <p
+                      role="alert"
+                      className="mt-3 rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
+                    >
+                      {mediaError}
+                    </p>
+                  )}
+                </div>
+              </div>
+
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
@@ -719,6 +979,14 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
           )}
         </div>
       </div>
+      {cropRequest && (
+        <ImageCropModal
+          file={cropRequest.file}
+          preset={cropRequest.preset}
+          onCancel={() => setCropRequest(null)}
+          onConfirm={handleConfirmCroppedImage}
+        />
+      )}
     </div>
   );
 };

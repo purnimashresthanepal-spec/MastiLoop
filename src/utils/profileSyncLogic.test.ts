@@ -138,3 +138,22 @@ test('needsStage2Migration detects missing Stage 2 fields and formatFirebaseErro
   const takenErr = new Error('@alex_orbit is already taken.');
   assert.equal(formatFirebaseErrorMessage(takenErr, 'fallback'), '@alex_orbit is already taken.');
 });
+
+test('sanitizeUserProfileForFirestore handles coverPhotoURL, clamped coverPositionY, and explicit photo removal', () => {
+  const withCover = sanitizeUserProfileForFirestore(
+    {
+      ...INITIAL_APP_STATE.profile,
+      photoURL: '',
+      coverPhotoURL: 'https://example.com/cover.jpg',
+      coverPositionY: 140,
+    },
+    {
+      uid: 'uid_cover',
+      displayName: 'Alex',
+      photoURL: 'https://example.com/google-old.jpg',
+    },
+  );
+  assert.equal(withCover.photoURL, undefined);
+  assert.equal(withCover.coverPhotoURL, 'https://example.com/cover.jpg');
+  assert.equal(withCover.coverPositionY, 100);
+});
