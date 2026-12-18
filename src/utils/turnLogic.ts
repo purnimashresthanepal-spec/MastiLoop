@@ -408,6 +408,7 @@ export function formatTurnAndRelayErrorMessage(params: {
   iceAttemptsExhausted?: boolean;
   relayExhausted?: boolean;
   relayWsOpen?: boolean;
+  wsSupported?: boolean;
 }): string {
   const errors = params.candidateErrors ?? [];
   const report = params.turnReport;
@@ -437,11 +438,18 @@ export function formatTurnAndRelayErrorMessage(params: {
     return 'TURN server could not allocate a media relay from this network (UDP/TCP/TLS may be blocked). Tap Retry connection or switch networks.';
   }
 
+  if (
+    params.wsSupported === false &&
+    (!report || report.status === 'unconfigured' || !report.hasTurn)
+  ) {
+    return 'Unable to connect across different networks: no TURN server is configured on this deployment.';
+  }
+
   if ((!report || report.status === 'unconfigured' || !report.hasTurn) && params.relayExhausted) {
     return 'Unable to connect across different networks: no TURN server is configured and the server media relay could not connect after multiple attempts.';
   }
 
-  if (params.relayExhausted && !params.relayWsOpen) {
+  if (params.relayExhausted && !params.relayWsOpen && params.wsSupported !== false) {
     return 'Server media relay failed to connect after multiple attempts. Check your connection and tap Retry connection.';
   }
 

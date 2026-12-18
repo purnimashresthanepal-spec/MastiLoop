@@ -105,6 +105,7 @@ const RTC_CONFIG: RTCConfiguration = buildRtcConfiguration(
 let cachedRuntimeIce: {
   config: RTCConfiguration;
   hasTurn: boolean;
+  wsSupported: boolean;
   expiresAt?: number;
   turnReport: TurnDiagnosticsReport | null;
   fetchedAt: number;
@@ -113,6 +114,7 @@ let cachedRuntimeIce: {
 async function fetchRuntimeRtcConfiguration(forceRefresh = false): Promise<{
   config: RTCConfiguration;
   hasTurn: boolean;
+  wsSupported: boolean;
   expiresAt?: number;
   turnReport: TurnDiagnosticsReport | null;
 }> {
@@ -130,13 +132,20 @@ async function fetchRuntimeRtcConfiguration(forceRefresh = false): Promise<{
     return {
       config: cachedRuntimeIce.config,
       hasTurn: cachedRuntimeIce.hasTurn,
+      wsSupported: cachedRuntimeIce.wsSupported,
       expiresAt: cachedRuntimeIce.expiresAt,
       turnReport: cachedRuntimeIce.turnReport,
     };
   }
   const baseHasTurn = hasTurnRelayServer(RTC_CONFIG.iceServers);
+  const fallbackWsSupported = cachedRuntimeIce?.wsSupported ?? true;
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
-    return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
+    return {
+      config: RTC_CONFIG,
+      hasTurn: baseHasTurn,
+      wsSupported: fallbackWsSupported,
+      turnReport: null,
+    };
   }
   try {
     const controller = new AbortController();
@@ -148,11 +157,17 @@ async function fetchRuntimeRtcConfiguration(forceRefresh = false): Promise<{
     });
     window.clearTimeout(timer);
     if (!res.ok) {
-      return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
+      return {
+        config: RTC_CONFIG,
+        hasTurn: baseHasTurn,
+        wsSupported: fallbackWsSupported,
+        turnReport: null,
+      };
     }
     const data = (await res.json()) as {
       iceServers?: RTCIceServer[];
       hasTurn?: boolean;
+      wsSupported?: boolean;
       expiresAt?: number;
       diagnostics?: TurnDiagnosticsReport;
     };
@@ -171,17 +186,30 @@ async function fetchRuntimeRtcConfiguration(forceRefresh = false): Promise<{
     });
     const merged = mergeRtcIceServers(RTC_CONFIG, validatedServers);
     const hasTurn = hasTurnRelayServer(merged.iceServers);
+    const wsSupported = data.wsSupported !== false;
     const turnReport = data.diagnostics ?? null;
     cachedRuntimeIce = {
       config: merged,
       hasTurn,
+      wsSupported,
       expiresAt: data.expiresAt,
       turnReport,
       fetchedAt: Date.now(),
     };
-    return { config: merged, hasTurn, expiresAt: data.expiresAt, turnReport };
+    return {
+      config: merged,
+      hasTurn,
+      wsSupported,
+      expiresAt: data.expiresAt,
+      turnReport,
+    };
   } catch {
-    return { config: RTC_CONFIG, hasTurn: baseHasTurn, turnReport: null };
+    return {
+      config: RTC_CONFIG,
+      hasTurn: baseHasTurn,
+      wsSupported: fallbackWsSupported,
+      turnReport: null,
+    };
   }
 }
 
@@ -326,6 +354,8 @@ export function useCallSession(
   const runtimeRtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
   const runtimeHasTurnRef = useRef<boolean>(hasTurnRelayServer(RTC_CONFIG.iceServers));
   const runtimeTurnReportRef = useRef<TurnDiagnosticsReport | null>(null);
+  const wsSupportedRef = useRef<boolean>(true);
+  const wsEverOpenedRef = useRef<boolean>(false);
   const webrtcConnectedRef = useRef(false);
   const relayChannelIdRef = useRef<string | null>(null);
   const relayActiveRef = useRef(false);
@@ -664,10 +694,12 @@ export function useCallSession(
           iceAttemptsExhausted: iceAttemptsExhaustedRef.current,
           relayExhausted: true,
           relayWsOpen,
+          wsSupported: wsSupportedRef.current,
         }),
       );
       return;
     }
+    if (!wsSupportedRef.current) return;
     if (!relayActiveRef.current && !relayDesiredActiveRef.current) return;
     const { relayWsOpen, relayPeerCount } = getRelayTransportStatus();
     const notice = deriveRelayStatusNotice({
@@ -970,6 +1002,7 @@ export function useCallSession(
 
   const joinRelayChannel = useCallback(
     (channelId: string) => {
+      if (!wsSupportedRef.current) return;
       if (relayChannelIdRef.current !== channelId) {
         relayChannelIdRef.current = channelId;
         primaryRelayPeerCountRef.current = 0;
@@ -997,7 +1030,9 @@ export function useCallSession(
 
   const activateAudioRelayFallback = useCallback(
     (channelId: string) => {
-      if (webrtcConnectedRef.current || relayExhaustedRef.current) return;
+      if (!wsSupportedRef.current || webrtcConnectedRef.current || relayExhaustedRef.current) {
+        return;
+      }
       relayDesiredActiveRef.current = true;
       joinRelayChannel(channelId);
 
@@ -1040,13 +1075,20 @@ export function useCallSession(
 
   const scheduleRelayFallback = useCallback(
     (channelId: string) => {
-      if (webrtcConnectedRef.current || relayExhaustedRef.current) return;
+      if (!wsSupportedRef.current || webrtcConnectedRef.current || relayExhaustedRef.current) {
+        return;
+      }
       joinRelayChannel(channelId);
       if (relayFallbackTimerRef.current !== null) return;
       const delayMs = runtimeHasTurnRef.current ? 6500 : 3500;
       relayFallbackTimerRef.current = window.setTimeout(() => {
         relayFallbackTimerRef.current = null;
-        if (!webrtcConnectedRef.current && !relayExhaustedRef.current && activeCallRef.current) {
+        if (
+          wsSupportedRef.current &&
+          !webrtcConnectedRef.current &&
+          !relayExhaustedRef.current &&
+          activeCallRef.current
+        ) {
           activateAudioRelayFallback(channelId);
         }
       }, delayMs);
@@ -1067,7 +1109,7 @@ export function useCallSession(
         const attemptCount = iceRestartCountsRef.current.get(remoteId) ?? 0;
         if (!canAttemptIceRestart || !canRetryWithLimit(attemptCount, ICE_RETRY_LIMITS.MAX_ICE_RECONNECT_ATTEMPTS)) {
           iceAttemptsExhaustedRef.current = true;
-          if (!relayActiveRef.current && relayExhaustedRef.current) {
+          if (!relayActiveRef.current && (relayExhaustedRef.current || !wsSupportedRef.current)) {
             setCanRetryConnection(true);
             setMediaNotice(
               formatTurnAndRelayErrorMessage({
@@ -1076,6 +1118,7 @@ export function useCallSession(
                 iceAttemptsExhausted: true,
                 relayExhausted: relayExhaustedRef.current,
                 relayWsOpen: getRelayTransportStatus().relayWsOpen,
+                wsSupported: wsSupportedRef.current,
               }),
             );
           }
@@ -1099,6 +1142,7 @@ export function useCallSession(
             runtimeRtcConfigRef.current = refreshed.config;
             runtimeHasTurnRef.current = refreshed.hasTurn;
             runtimeTurnReportRef.current = refreshed.turnReport;
+            wsSupportedRef.current = refreshed.wsSupported;
             if (typeof pc.setConfiguration === 'function') {
               try {
                 pc.setConfiguration(refreshed.config);
@@ -1148,6 +1192,7 @@ export function useCallSession(
                 iceAttemptsExhausted: true,
                 relayExhausted: relayExhaustedRef.current,
                 relayWsOpen: getRelayTransportStatus().relayWsOpen,
+                wsSupported: wsSupportedRef.current,
               }),
             );
           }
@@ -1532,7 +1577,7 @@ export function useCallSession(
     let disposed = false;
 
     const connect = () => {
-      if (disposed) return;
+      if (disposed || !wsSupportedRef.current) return;
       const existingWs = wsRef.current;
       if (
         existingWs &&
@@ -1571,6 +1616,8 @@ export function useCallSession(
           window.clearTimeout(wsConnectTimeoutRef.current);
           wsConnectTimeoutRef.current = null;
         }
+        wsEverOpenedRef.current = true;
+        wsSupportedRef.current = true;
         relayReconnectAttemptRef.current = 0;
         wsIdleReconnectAttemptsRef.current = 0;
         relayExhaustedRef.current = false;
@@ -1899,6 +1946,9 @@ export function useCallSession(
         if (disposed) return;
         setWsConnected(false);
         primaryRelayPeerCountRef.current = 0;
+        if (!wsSupportedRef.current) {
+          return;
+        }
 
         const hasActiveCall = Boolean(activeCallRef.current);
         const needsRelay = Boolean(
@@ -1937,9 +1987,25 @@ export function useCallSession(
                 iceAttemptsExhausted: iceAttemptsExhaustedRef.current,
                 relayExhausted: true,
                 relayWsOpen: false,
+                wsSupported: wsSupportedRef.current,
               }),
             );
           }
+          return;
+        }
+
+        if (!wsEverOpenedRef.current && wsIdleReconnectAttemptsRef.current === 0) {
+          wsIdleReconnectAttemptsRef.current = 1;
+          void fetchRuntimeRtcConfiguration(false).then((info) => {
+            if (disposed) return;
+            wsSupportedRef.current = info.wsSupported;
+            runtimeRtcConfigRef.current = info.config;
+            runtimeHasTurnRef.current = info.hasTurn;
+            runtimeTurnReportRef.current = info.turnReport;
+            if (info.wsSupported && !wsEverOpenedRef.current && !activeCallRef.current) {
+              reconnectTimerRef.current = window.setTimeout(connect, 3000);
+            }
+          });
           return;
         }
 
@@ -2174,6 +2240,7 @@ export function useCallSession(
       runtimeRtcConfigRef.current = runtimeIce.config;
       runtimeHasTurnRef.current = runtimeIce.hasTurn;
       runtimeTurnReportRef.current = runtimeIce.turnReport;
+      wsSupportedRef.current = runtimeIce.wsSupported;
       if (
         !notice &&
         runtimeIce.turnReport &&
@@ -2184,13 +2251,30 @@ export function useCallSession(
         setMediaNotice(
           formatTurnAndRelayErrorMessage({
             turnReport: runtimeIce.turnReport,
+            wsSupported: runtimeIce.wsSupported,
           }),
         );
       } else {
         setMediaNotice(notice);
       }
 
-      if (connectWsRef.current && (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)) {
+      if (!runtimeIce.wsSupported) {
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        const staleWs = wsRef.current;
+        if (staleWs && staleWs.readyState !== WebSocket.CLOSED) {
+          try {
+            staleWs.close();
+          } catch {
+            // Ignore close error
+          }
+        }
+      } else if (
+        connectWsRef.current &&
+        (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)
+      ) {
         wsIdleReconnectAttemptsRef.current = 0;
         relayReconnectAttemptRef.current = 0;
         relayExhaustedRef.current = false;
@@ -2947,6 +3031,7 @@ export function useCallSession(
     runtimeRtcConfigRef.current = refreshed.config;
     runtimeHasTurnRef.current = refreshed.hasTurn;
     runtimeTurnReportRef.current = refreshed.turnReport;
+    wsSupportedRef.current = refreshed.wsSupported;
 
     for (const [remoteId, pc] of peersRef.current.entries()) {
       if (pc.connectionState !== 'closed') {
@@ -2964,17 +3049,34 @@ export function useCallSession(
       }
     }
 
-    if (connectWsRef.current) {
-      connectWsRef.current();
-    }
+    if (refreshed.wsSupported) {
+      if (connectWsRef.current) {
+        connectWsRef.current();
+      }
 
-    const relayId = resolveRelayChannelId({
-      callId: activeCallRef.current.callId,
-      channelId: activeCallRef.current.channelId,
-      kind: activeCallRef.current.kind,
-    });
-    if (relayId && !webrtcConnectedRef.current) {
-      activateAudioRelayFallback(relayId);
+      const relayId = resolveRelayChannelId({
+        callId: activeCallRef.current.callId,
+        channelId: activeCallRef.current.channelId,
+        kind: activeCallRef.current.kind,
+      });
+      if (relayId && !webrtcConnectedRef.current) {
+        activateAudioRelayFallback(relayId);
+      }
+    } else if (
+      !refreshed.hasTurn ||
+      refreshed.turnReport?.status === 'invalid_credentials' ||
+      refreshed.turnReport?.status === 'expired' ||
+      refreshed.turnReport?.status === 'unreachable'
+    ) {
+      setCanRetryConnection(true);
+      setMediaNotice(
+        formatTurnAndRelayErrorMessage({
+          turnReport: refreshed.turnReport,
+          wsSupported: false,
+        }),
+      );
+    } else {
+      setMediaNotice('Refreshing TURN relay and reconnecting media…');
     }
   }, [activateAudioRelayFallback]);
 

@@ -247,4 +247,150 @@ test('bounded retry limits, backoff math, and meaningful TURN/relay failure mess
     }),
     /no TURN server is configured and the server media relay could not connect/i,
   );
+
+  assert.equal(
+    formatTurnAndRelayErrorMessage({
+      turnReport: {
+        status: 'unconfigured',
+        hasTurn: false,
+        hasValidCredentials: false,
+        transports: { udp: false, tcp: false, tls: false },
+        reachableUrls: [],
+        unreachableUrls: [],
+        probes: [],
+        errors: [],
+        checkedAt: Date.now(),
+      },
+      wsSupported: false,
+    }),
+    'Unable to connect across different networks: no TURN server is configured on this deployment.',
+  );
+
+  assert.match(
+    formatTurnAndRelayErrorMessage({
+      turnReport: {
+        status: 'verified',
+        hasTurn: true,
+        hasValidCredentials: true,
+        transports: { udp: true, tcp: true, tls: true },
+        reachableUrls: ['turn:relay.example.com:3478?transport=udp'],
+        unreachableUrls: [],
+        probes: [],
+        errors: [],
+        checkedAt: Date.now(),
+      },
+      iceAttemptsExhausted: true,
+      relayExhausted: false,
+      wsSupported: false,
+    }),
+    /repeated ICE recovery attempts/i,
+  );
 });
+
+test('createTurnService normalizes METERED_APP_NAME domains cleanly', async () => {
+  const requestedUrls: string[] = [];
+  const service = createTurnService({
+    env: {
+      METERED_APP_NAME: 'https://demoapp.metered.live/dashboard',
+      METERED_API_KEY: 'secret-key-123',
+    },
+    fetchFn: (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify([
+          {
+            urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+            username: 'u1',
+            credential: 'p1',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+    probeFn: async (url) => ({
+      url,
+      transport: 'tcp',
+      host: 'global.relay.metered.ca',
+      port: 80,
+      reachable: true,
+      latencyMs: 15,
+    }),
+  });
+
+  const payload = await service.resolveIceServers({ verifyReachability: true });
+  assert.equal(
+    requestedUrls[0],
+    'https://demoapp.metered.live/api/v1/turn/credentials?apiKey=secret-key-123',
+  );
+  assert.equal(payload.hasTurn, true);
+  assert.equal(payload.turnStatus, 'verified');
+});
+
+test('Vercel API handlers (/api/health, /api/ice-servers, /api/turn/verify) respond with JSON and wsSupported=false', async () => {
+  const { default: healthHandler } = await import('../../api/health.mjs');
+  const { default: iceHandler } = await import('../../api/ice-servers.mjs');
+  const { default: verifyHandler } = await import('../../api/turn/verify.mjs');
+
+  const createMockRes = () => {
+    const headers: Record<string, string> = {};
+    let body = '';
+    const res = {
+      statusCode: 200,
+      setHeader(name: string, val: string) {
+        headers[name.toLowerCase()] = val;
+      },
+      end(chunk?: string) {
+        if (chunk) body += chunk;
+      },
+    };
+    return {
+      res: res as unknown as import('node:http').ServerResponse,
+      getHeaders: () => headers,
+      getBody: () => body,
+    };
+  };
+
+  const healthMock = createMockRes();
+  healthHandler({ method: 'GET', url: '/api/health' } as import('node:http').IncomingMessage, healthMock.res);
+  assert.equal(healthMock.res.statusCode, 200);
+  assert.equal(healthMock.getHeaders()['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(healthMock.getBody()), {
+    ok: true,
+    wsSupported: false,
+    activeChannels: 0,
+    activeRelays: 0,
+  });
+
+  const iceMock = createMockRes();
+  await iceHandler(
+    { method: 'GET', url: '/api/ice-servers' } as import('node:http').IncomingMessage,
+    iceMock.res,
+  );
+  assert.equal(iceMock.res.statusCode, 200);
+  assert.equal(iceMock.getHeaders()['cache-control'], 'no-store');
+  const iceJson = JSON.parse(iceMock.getBody()) as {
+    wsSupported: boolean;
+    iceServers: unknown[];
+    turnStatus: string;
+  };
+  assert.equal(iceJson.wsSupported, false);
+  assert.ok(Array.isArray(iceJson.iceServers) && iceJson.iceServers.length > 0);
+  assert.equal(iceJson.turnStatus, 'unconfigured');
+
+  const verifyMock = createMockRes();
+  await verifyHandler(
+    { method: 'GET', url: '/api/turn/verify' } as import('node:http').IncomingMessage,
+    verifyMock.res,
+  );
+  assert.equal(verifyMock.res.statusCode, 200);
+  assert.equal(verifyMock.getHeaders()['cache-control'], 'no-store');
+  const verifyJson = JSON.parse(verifyMock.getBody()) as {
+    ok: boolean;
+    turnStatus: string;
+    hasTurn: boolean;
+  };
+  assert.equal(typeof verifyJson.ok, 'boolean');
+  assert.equal(verifyJson.turnStatus, 'unconfigured');
+  assert.equal(verifyJson.hasTurn, false);
+});
+

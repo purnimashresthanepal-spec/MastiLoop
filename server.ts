@@ -499,7 +499,7 @@ async function startServer() {
       verifyReachability,
     });
     res.setHeader('Cache-Control', 'no-store');
-    res.json(payload);
+    res.json({ ...payload, wsSupported: true });
   });
 
   app.get('/api/turn/verify', async (_req, res) => {
@@ -518,7 +518,12 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, activeChannels: channels.size, activeRelays: relayChannels.size });
+    res.json({
+      ok: true,
+      wsSupported: true,
+      activeChannels: channels.size,
+      activeRelays: relayChannels.size,
+    });
   });
 
   app.get('/api/calls/channels/:channelId', (req, res) => {
