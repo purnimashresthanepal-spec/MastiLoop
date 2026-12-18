@@ -9,7 +9,7 @@ import {
   validateImageFileCandidate,
 } from '../utils/mediaUploadLogic';
 
-export type StorageFolder = 'avatars' | 'covers' | 'posts' | 'statuses';
+export type StorageFolder = 'avatars' | 'covers' | 'posts' | 'statuses' | 'chat_images';
 
 const CLOUDINARY_SAFE_BLOB_BYTES = 2.8 * 1024 * 1024; // Keeps base64 JSON under Vercel 4.5 MB limit
 
@@ -524,6 +524,76 @@ export async function uploadVoiceNoteToStorage(params: {
     payload && typeof payload.storagePath === 'string' ? payload.storagePath.trim() : '';
   if (!downloadUrl || !storagePath) {
     throw new Error('Voice upload returned an incomplete response.');
+  }
+  return { downloadUrl, storagePath };
+}
+
+export async function uploadChatVideoToStorage(params: {
+  file: File | Blob;
+  docId?: string;
+}): Promise<{ downloadUrl: string; storagePath: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    throw new Error('Please sign in with a verified account before sending videos.');
+  }
+  if (!params.file || params.file.size === 0) {
+    throw new Error('Selected video appears empty. Please try another clip.');
+  }
+  if (params.file.size > 3 * 1024 * 1024) {
+    throw new Error('Video is too large (max 3 MB). Please choose or record a shorter clip (about 5–10 seconds).');
+  }
+
+  const safeId =
+    (params.docId || `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 96) || `vid_${Date.now()}`;
+
+  const [idToken, rawDataUrl] = await Promise.all([
+    currentUser.getIdToken(),
+    blobToPreviewDataUrl(params.file),
+  ]);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        videoDataUrl: rawDataUrl,
+        folder: 'chat_videos',
+        docId: safeId,
+      }),
+    });
+  } catch {
+    throw new Error('Could not reach the server to upload your video. Check your connection.');
+  }
+
+  let payload: { downloadUrl?: unknown; storagePath?: unknown; error?: unknown } | null = null;
+  try {
+    payload = (await response.json()) as {
+      downloadUrl?: unknown;
+      storagePath?: unknown;
+      error?: unknown;
+    };
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const serverError =
+      payload && typeof payload.error === 'string' ? payload.error.trim() : '';
+    throw new Error(serverError || 'Could not upload your video right now.');
+  }
+
+  const downloadUrl =
+    payload && typeof payload.downloadUrl === 'string' ? payload.downloadUrl.trim() : '';
+  const storagePath =
+    payload && typeof payload.storagePath === 'string' ? payload.storagePath.trim() : '';
+  if (!downloadUrl || !storagePath) {
+    throw new Error('Video upload returned an incomplete response.');
   }
   return { downloadUrl, storagePath };
 }

@@ -77,6 +77,16 @@ export function subscribeToDirectThreads(
           lastMessageAtMs: timestampToMs(raw.lastMessageAt),
           unreadForA: typeof raw.unreadForA === 'number' ? raw.unreadForA : 0,
           unreadForB: typeof raw.unreadForB === 'number' ? raw.unreadForB : 0,
+          lastReadAtAMs:
+            raw.lastReadAtA &&
+            typeof (raw.lastReadAtA as { toMillis?: unknown }).toMillis === 'function'
+              ? (raw.lastReadAtA as { toMillis: () => number }).toMillis()
+              : undefined,
+          lastReadAtBMs:
+            raw.lastReadAtB &&
+            typeof (raw.lastReadAtB as { toMillis?: unknown }).toMillis === 'function'
+              ? (raw.lastReadAtB as { toMillis: () => number }).toMillis()
+              : undefined,
         };
       });
       onUpdate(threads);
@@ -116,6 +126,14 @@ export function subscribeToThreadMessages(
           text: String(raw.text || ''),
           isVoiceNote: Boolean(raw.isVoiceNote),
           voiceDuration: typeof raw.voiceDuration === 'string' ? raw.voiceDuration : undefined,
+          mediaType:
+            raw.mediaType === 'image' || raw.mediaType === 'video' ? raw.mediaType : undefined,
+          mediaUrl: typeof raw.mediaUrl === 'string' && raw.mediaUrl ? raw.mediaUrl : undefined,
+          isDeletedForEveryone: Boolean(raw.isDeletedForEveryone),
+          deletedAtMs:
+            raw.deletedAt && typeof (raw.deletedAt as { toMillis?: unknown }).toMillis === 'function'
+              ? (raw.deletedAt as { toMillis: () => number }).toMillis()
+              : undefined,
           originalLanguage:
             typeof raw.originalLanguage === 'string' ? raw.originalLanguage : undefined,
           reaction: typeof raw.reaction === 'string' ? raw.reaction : undefined,
@@ -156,6 +174,8 @@ export async function sendDirectMessageToFirestore(params: {
   text: string;
   isVoiceNote?: boolean;
   voiceDuration?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
   areFriends: boolean;
 }): Promise<string> {
   const {
@@ -164,9 +184,12 @@ export async function sendDirectMessageToFirestore(params: {
     peer,
     isVoiceNote = false,
     voiceDuration,
+    mediaType,
+    mediaUrl,
     areFriends,
   } = params;
-  const cleanText = clampChatText(params.text);
+  const fallbackLabel = mediaType === 'video' ? 'Video' : mediaType === 'image' ? 'Photo' : '';
+  const cleanText = clampChatText(params.text || fallbackLabel);
   if (!cleanText) {
     throw new Error('Write a message before sending.');
   }
@@ -183,7 +206,13 @@ export async function sendDirectMessageToFirestore(params: {
     typeof voiceDuration === 'string' && voiceDuration.trim()
       ? voiceDuration.trim().slice(0, 16)
       : '0:01';
-  const previewText = isVoiceNote ? `Voice note (${safeDuration})` : cleanText;
+  const previewText = isVoiceNote
+    ? `Voice note (${safeDuration})`
+    : mediaType === 'video'
+      ? 'Sent a video'
+      : mediaType === 'image'
+        ? 'Sent a photo'
+        : cleanText;
 
   const messagePayload: Record<string, unknown> = {
     id: messageId,
@@ -197,6 +226,10 @@ export async function sendDirectMessageToFirestore(params: {
 
   if (isVoiceNote) {
     messagePayload.voiceDuration = safeDuration;
+  }
+  if (mediaType && mediaUrl) {
+    messagePayload.mediaType = mediaType;
+    messagePayload.mediaUrl = mediaUrl.slice(0, CHAT_LIMITS.PHOTO_URL_MAX);
   }
   const sourceLang = (selfProfile.language || '').trim().slice(0, CHAT_LIMITS.LANGUAGE_MAX);
   if (sourceLang) {
@@ -310,8 +343,8 @@ export async function markDirectThreadReadInFirestore(
   try {
     const patch =
       selfUid === uidA
-        ? { unreadForA: 0, updatedAt: serverTimestamp() }
-        : { unreadForB: 0, updatedAt: serverTimestamp() };
+        ? { unreadForA: 0, lastReadAtA: serverTimestamp(), updatedAt: serverTimestamp() }
+        : { unreadForB: 0, lastReadAtB: serverTimestamp(), updatedAt: serverTimestamp() };
     await updateDoc(doc(db, 'directThreads', threadId), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -360,6 +393,7 @@ export async function editDirectMessageInFirestore(
   threadId: string,
   messageId: string,
   nextText: string,
+  selfUid?: string,
 ): Promise<void> {
   const cleanText = clampChatText(nextText);
   if (!cleanText) {
@@ -367,11 +401,33 @@ export async function editDirectMessageInFirestore(
   }
   const path = `directThreads/${threadId}/messages/${messageId}`;
   try {
+    if (selfUid) {
+      const [threadSnap, msgSnap] = await Promise.all([
+        getDoc(doc(db, 'directThreads', threadId)),
+        getDoc(doc(db, 'directThreads', threadId, 'messages', messageId)),
+      ]);
+      if (threadSnap.exists() && msgSnap.exists()) {
+        const tData = threadSnap.data() as Record<string, unknown>;
+        const mData = msgSnap.data() as Record<string, unknown>;
+        const createdMs = timestampToMs(mData.createdAt);
+        const peerReadRaw = selfUid === tData.uidA ? tData.lastReadAtB : tData.lastReadAtA;
+        const peerReadMs =
+          peerReadRaw && typeof (peerReadRaw as { toMillis?: unknown }).toMillis === 'function'
+            ? (peerReadRaw as { toMillis: () => number }).toMillis()
+            : 0;
+        if (peerReadMs > 0 && createdMs <= peerReadMs) {
+          throw new Error('This message has already been seen and can no longer be edited.');
+        }
+      }
+    }
     await updateDoc(doc(db, 'directThreads', threadId, 'messages', messageId), {
       text: cleanText,
       editedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (error instanceof Error && error.message.includes('already been seen')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -379,16 +435,23 @@ export async function editDirectMessageInFirestore(
 export async function deleteMessageForEveryoneInFirestore(
   threadId: string,
   messageId: string,
-  voiceNoteUrl?: string,
+  mediaUrlToDelete?: string,
 ): Promise<void> {
   const path = `directThreads/${threadId}/messages/${messageId}`;
   try {
-    await deleteDoc(doc(db, 'directThreads', threadId, 'messages', messageId));
-    if (voiceNoteUrl) {
-      void deleteStorageObjectByPathOrUrl(voiceNoteUrl);
+    await updateDoc(doc(db, 'directThreads', threadId, 'messages', messageId), {
+      isDeletedForEveryone: true,
+      deletedAt: serverTimestamp(),
+      text: '[deleted]',
+      reaction: '',
+      mediaUrl: '',
+      voiceDuration: '',
+    });
+    if (mediaUrlToDelete) {
+      void deleteStorageObjectByPathOrUrl(mediaUrlToDelete);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

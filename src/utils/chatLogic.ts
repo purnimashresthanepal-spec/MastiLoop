@@ -46,6 +46,8 @@ export interface FirestoreDirectThreadDoc {
   lastMessageAtMs: number;
   unreadForA: number;
   unreadForB: number;
+  lastReadAtAMs?: number;
+  lastReadAtBMs?: number;
 }
 
 export interface FirestoreDirectMessageDoc {
@@ -56,6 +58,10 @@ export interface FirestoreDirectMessageDoc {
   text: string;
   isVoiceNote: boolean;
   voiceDuration?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
+  isDeletedForEveryone?: boolean;
+  deletedAtMs?: number;
   originalLanguage?: string;
   reaction?: string;
   editedAtMs?: number;
@@ -106,6 +112,7 @@ export function mapFirestoreMessagesToChatMessages(
   docs: FirestoreDirectMessageDoc[],
   selfUid: string,
   nowMs = Date.now(),
+  peerLastReadAtMs = 0,
 ): ChatMessage[] {
   return [...docs]
     .filter((m) => !m.deletedForUids?.includes(selfUid))
@@ -113,18 +120,32 @@ export function mapFirestoreMessagesToChatMessages(
       if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
       return a.id.localeCompare(b.id);
     })
-    .map((m) => ({
-      id: m.id,
-      sender: m.senderUid === selfUid ? 'self' : 'other',
-      text: m.text,
-      originalLanguage: m.originalLanguage,
-      timestamp: formatChatTimestamp(m.createdAtMs, nowMs),
-      reaction: m.reaction || undefined,
-      isVoiceNote: m.isVoiceNote,
-      voiceDuration: m.voiceDuration,
-      isEdited: Boolean(m.editedAtMs),
-      deletedForUids: m.deletedForUids,
-    }));
+    .map((m) => {
+      const isSelf = m.senderUid === selfUid;
+      const isDeletedForEveryone = Boolean(m.isDeletedForEveryone);
+      const isSeen =
+        isSelf &&
+        Number.isFinite(peerLastReadAtMs) &&
+        peerLastReadAtMs > 0 &&
+        m.createdAtMs > 0 &&
+        m.createdAtMs <= peerLastReadAtMs;
+      return {
+        id: m.id,
+        sender: isSelf ? 'self' : 'other',
+        text: m.text,
+        originalLanguage: m.originalLanguage,
+        timestamp: formatChatTimestamp(m.createdAtMs, nowMs),
+        reaction: isDeletedForEveryone ? undefined : m.reaction || undefined,
+        isVoiceNote: isDeletedForEveryone ? false : m.isVoiceNote,
+        voiceDuration: isDeletedForEveryone ? undefined : m.voiceDuration,
+        mediaType: isDeletedForEveryone ? undefined : m.mediaType,
+        mediaUrl: isDeletedForEveryone ? undefined : m.mediaUrl || undefined,
+        isDeletedForEveryone,
+        isSeen,
+        isEdited: isDeletedForEveryone ? false : Boolean(m.editedAtMs),
+        deletedForUids: m.deletedForUids,
+      };
+    });
 }
 
 export function buildDraftConversationForPerson(
@@ -204,9 +225,13 @@ export function mergeFirestoreThreadsIntoConversations(params: {
       (isSelfA ? thread.uidBLanguage : thread.uidALanguage) ||
       'English';
 
+    const peerLastReadAtMs = isSelfA
+      ? (thread.lastReadAtBMs ?? 0)
+      : (thread.lastReadAtAMs ?? 0);
+
     const rawMessages = messagesByThreadId[thread.id];
     const mappedMessages = rawMessages
-      ? mapFirestoreMessagesToChatMessages(rawMessages, selfUid, nowMs)
+      ? mapFirestoreMessagesToChatMessages(rawMessages, selfUid, nowMs, peerLastReadAtMs)
       : [];
 
     const isIncomingRequest =
@@ -233,6 +258,7 @@ export function mergeFirestoreThreadsIntoConversations(params: {
       lastMessagePreview: thread.lastMessageText,
       unreadCount,
       lastActivityMinutes: computeRelativeActivityMinutes(thread.lastMessageAtMs, nowMs),
+      peerLastReadAtMs,
       messages: mappedMessages,
     });
   }

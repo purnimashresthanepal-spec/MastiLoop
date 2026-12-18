@@ -211,3 +211,50 @@ test('MESSAGE_REACTIONS includes Happy, Laugh, Sad, Cry, and Love emojis', () =>
   assert.ok(labels.includes('Cry'));
   assert.ok(labels.includes('Love'));
 });
+
+test('mapFirestoreMessagesToChatMessages tracks isSeen from peerLastReadAtMs and clears metadata on deleted tombstones', () => {
+  const now = 1_700_000_000_000;
+  const msgs: FirestoreDirectMessageDoc[] = [
+    {
+      id: 'm_seen',
+      threadId: 'uid_a_uid_b',
+      senderUid: 'uid_a',
+      targetUid: 'uid_b',
+      text: 'Already seen',
+      isVoiceNote: false,
+      createdAtMs: now - 60_000,
+    },
+    {
+      id: 'm_unseen',
+      threadId: 'uid_a_uid_b',
+      senderUid: 'uid_a',
+      targetUid: 'uid_b',
+      text: 'Not yet seen',
+      isVoiceNote: false,
+      createdAtMs: now - 10_000,
+    },
+    {
+      id: 'm_tombstone',
+      threadId: 'uid_a_uid_b',
+      senderUid: 'uid_a',
+      targetUid: 'uid_b',
+      text: '[deleted]',
+      isVoiceNote: false,
+      isDeletedForEveryone: true,
+      reaction: '❤️',
+      mediaType: 'image',
+      mediaUrl: 'https://res.cloudinary.com/demo/image/upload/x.jpg',
+      editedAtMs: now - 5_000,
+      createdAtMs: now - 5_000,
+    },
+  ];
+
+  const mapped = mapFirestoreMessagesToChatMessages(msgs, 'uid_a', now, now - 30_000);
+  assert.equal(mapped[0].isSeen, true);
+  assert.equal(mapped[1].isSeen, false);
+  assert.equal(mapped[2].isDeletedForEveryone, true);
+  assert.equal(mapped[2].reaction, undefined);
+  assert.equal(mapped[2].mediaUrl, undefined);
+  assert.equal(mapped[2].mediaType, undefined);
+  assert.equal(mapped[2].isEdited, false);
+});

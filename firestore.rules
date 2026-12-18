@@ -533,6 +533,8 @@ service cloud.firestore {
         'lastMessageAt',
         'unreadForA',
         'unreadForB',
+        'lastReadAtA',
+        'lastReadAtB',
         'createdAt',
         'updatedAt'
       ])
@@ -587,6 +589,8 @@ service cloud.firestore {
       && data.unreadForB is int
       && data.unreadForB >= 0
       && data.unreadForB <= 10000
+      && (!('lastReadAtA' in data) || data.lastReadAtA is timestamp)
+      && (!('lastReadAtB' in data) || data.lastReadAtB is timestamp)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -611,6 +615,10 @@ service cloud.firestore {
         'voiceDuration',
         'originalLanguage',
         'reaction',
+        'mediaType',
+        'mediaUrl',
+        'isDeletedForEveryone',
+        'deletedAt',
         'editedAt',
         'deletedForUids',
         'createdAt'
@@ -632,6 +640,10 @@ service cloud.firestore {
       && (!('voiceDuration' in data) || (data.voiceDuration is string && data.voiceDuration.size() <= 16))
       && (!('originalLanguage' in data) || (data.originalLanguage is string && data.originalLanguage.size() <= 48))
       && (!('reaction' in data) || (data.reaction is string && data.reaction.size() <= 16))
+      && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 512))
+      && (!('isDeletedForEveryone' in data) || data.isDeletedForEveryone is bool)
+      && (!('deletedAt' in data) || data.deletedAt is timestamp)
       && (!('editedAt' in data) || data.editedAt is timestamp)
       && (
         !('deletedForUids' in data)
@@ -1862,16 +1874,20 @@ service cloud.firestore {
           || (
             request.auth.uid == existing().uidA
             && incoming().unreadForA == 0
+            && (!('lastReadAtA' in incoming()) || incoming().lastReadAtA == request.time)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'unreadForA',
+              'lastReadAtA',
               'updatedAt'
             ])
           )
           || (
             request.auth.uid == existing().uidB
             && incoming().unreadForB == 0
+            && (!('lastReadAtB' in incoming()) || incoming().lastReadAtB == request.time)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'unreadForB',
+              'lastReadAtB',
               'updatedAt'
             ])
           )
@@ -1909,14 +1925,47 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && (
             (
-              incoming().text == existing().text
+              !('isDeletedForEveryone' in existing() && existing().isDeletedForEveryone == true)
+              && incoming().text == existing().text
               && incoming().diff(existing()).affectedKeys().hasOnly(['reaction'])
             )
             || (
               request.auth.uid == existing().senderUid
               && existing().isVoiceNote == false
+              && !('mediaType' in existing())
+              && !('isDeletedForEveryone' in existing() && existing().isDeletedForEveryone == true)
               && incoming().editedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt'])
+              && (
+                (
+                  request.auth.uid == get(/databases/$(database)/documents/directThreads/$(threadId)).data.uidA
+                  && (
+                    !('lastReadAtB' in get(/databases/$(database)/documents/directThreads/$(threadId)).data)
+                    || get(/databases/$(database)/documents/directThreads/$(threadId)).data.lastReadAtB < existing().createdAt
+                  )
+                )
+                || (
+                  request.auth.uid == get(/databases/$(database)/documents/directThreads/$(threadId)).data.uidB
+                  && (
+                    !('lastReadAtA' in get(/databases/$(database)/documents/directThreads/$(threadId)).data)
+                    || get(/databases/$(database)/documents/directThreads/$(threadId)).data.lastReadAtA < existing().createdAt
+                  )
+                )
+              )
+            )
+            || (
+              request.auth.uid == existing().senderUid
+              && incoming().isDeletedForEveryone == true
+              && incoming().deletedAt == request.time
+              && incoming().text == '[deleted]'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'isDeletedForEveryone',
+                'deletedAt',
+                'text',
+                'reaction',
+                'mediaUrl',
+                'voiceDuration'
+              ])
             )
             || (
               incoming().text == existing().text

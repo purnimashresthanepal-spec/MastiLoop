@@ -1,6 +1,14 @@
 import crypto from 'node:crypto';
 
-export const ALLOWED_UPLOAD_FOLDERS = ['avatars', 'covers', 'posts', 'statuses', 'voices'];
+export const ALLOWED_UPLOAD_FOLDERS = [
+  'avatars',
+  'covers',
+  'posts',
+  'statuses',
+  'voices',
+  'chat_images',
+  'chat_videos',
+];
 export const CLOUDINARY_PUBLIC_PREFIX = 'mastiloop';
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB decoded (fits under Vercel 4.5 MB body cap after base64)
 export const MAX_DOWNLOAD_URL_LENGTH = 512;
@@ -10,10 +18,12 @@ const ALLOWED_FOLDER_SET = new Set(ALLOWED_UPLOAD_FOLDERS);
 const SAFE_UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const SAFE_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,96}$/;
 const OWNED_PUBLIC_ID_PATTERN =
-  /^mastiloop\/(avatars|covers|posts|statuses|voices)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
+  /^mastiloop\/(avatars|covers|posts|statuses|voices|chat_images|chat_videos)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
 const DATA_URL_PATTERN = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
 const AUDIO_DATA_URL_PATTERN =
   /^data:audio\/(webm|ogg|mp4|x-m4a|m4a|mpeg|mp3|wav|wave)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
+const VIDEO_DATA_URL_PATTERN =
+  /^data:video\/(mp4|webm|quicktime|mov|x-m4v|ogg|3gpp)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
 const ALLOWED_CLOUDINARY_ORIGIN = 'https://res.cloudinary.com/';
 
 /**
@@ -94,7 +104,7 @@ export function extractCloudinaryPublicId(pathOrUrl) {
     if (prefixIdx === -1) return null;
     candidate = afterUpload
       .slice(prefixIdx)
-      .replace(/\.(jpe?g|png|webp|webm|ogg|mp4|m4a|mp3|wav)$/i, '');
+      .replace(/\.(jpe?g|png|webp|webm|ogg|mp4|mov|m4v|m4a|mp3|wav|3gp)$/i, '');
   } else {
     return null;
   }
@@ -336,6 +346,96 @@ export function parseAudioDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
 }
 
 /**
+ * Validates real video container bytes by magic header.
+ * @param {Buffer} buffer
+ * @returns {'video/mp4' | 'video/webm' | 'video/ogg' | null}
+ */
+export function detectVideoMimeFromBytes(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // MP4 / MOV / 3GP / M4V: ....ftyp
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'video/mp4';
+  }
+  // WebM / EBML: 1A 45 DF A3
+  if (
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    return 'video/webm';
+  }
+  // OGG: OggS
+  if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'video/ogg';
+  }
+  return null;
+}
+
+/**
+ * @param {unknown} rawDataUrl
+ * @param {number} [maxBytes]
+ */
+export function parseVideoDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
+  if (typeof rawDataUrl !== 'string' || !rawDataUrl.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Video file appears empty. Please select another video.',
+    };
+  }
+  const match = VIDEO_DATA_URL_PATTERN.exec(rawDataUrl.trim());
+  if (!match) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Unsupported video format. Please choose an MP4, MOV, or WebM video.',
+    };
+  }
+  const base64Body = match[2].replace(/\s+/g, '');
+  if (!base64Body) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Video data is empty.',
+    };
+  }
+  const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
+  if (estimatedBytes > maxBytes + 64) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'Video is too large to send (max 3 MB). Please choose or record a shorter clip.',
+    };
+  }
+  const buffer = Buffer.from(base64Body, 'base64');
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    return {
+      ok: false,
+      status: buffer.length > maxBytes ? 413 : 400,
+      error:
+        buffer.length > maxBytes
+          ? 'Video is too large to send (max 3 MB). Please choose or record a shorter clip.'
+          : 'Could not read video data.',
+    };
+  }
+  const detectedMime = detectVideoMimeFromBytes(buffer);
+  if (!detectedMime) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'The uploaded file is not a valid MP4, MOV, or WebM video.',
+    };
+  }
+  return {
+    ok: true,
+    buffer,
+    mimeType: detectedMime,
+    normalizedDataUrl: `data:${detectedMime};base64,${buffer.toString('base64')}`,
+  };
+}
+
+/**
  * Generates Cloudinary SHA-1 signature over sorted non-empty parameter pairs.
  * @param {Record<string, string | number | boolean | undefined | null>} params
  * @param {string} apiSecret
@@ -540,8 +640,10 @@ export async function handleUploadRequest({
       signature,
     });
 
-    const isVoiceDestroy = publicId.startsWith(`${CLOUDINARY_PUBLIC_PREFIX}/voices/`);
-    const destroyResourceType = isVoiceDestroy ? 'video' : 'image';
+    const isVideoResourceDestroy =
+      publicId.startsWith(`${CLOUDINARY_PUBLIC_PREFIX}/voices/`) ||
+      publicId.startsWith(`${CLOUDINARY_PUBLIC_PREFIX}/chat_videos/`);
+    const destroyResourceType = isVideoResourceDestroy ? 'video' : 'image';
 
     let response;
     try {
@@ -585,9 +687,12 @@ export async function handleUploadRequest({
   }
 
   const isVoiceUpload = folder === 'voices';
+  const isChatVideoUpload = folder === 'chat_videos';
   const parsedMedia = isVoiceUpload
     ? parseAudioDataInput(safeBody.audioDataUrl ?? safeBody.imageDataUrl ?? safeBody.mediaDataUrl)
-    : parseImageDataInput(safeBody.imageDataUrl ?? safeBody.image);
+    : isChatVideoUpload
+      ? parseVideoDataInput(safeBody.videoDataUrl ?? safeBody.mediaDataUrl)
+      : parseImageDataInput(safeBody.imageDataUrl ?? safeBody.image);
   if (!parsedMedia.ok) {
     return { status: parsedMedia.status, json: { error: parsedMedia.error } };
   }
@@ -626,7 +731,7 @@ export async function handleUploadRequest({
     signature,
   });
 
-  const resourceType = isVoiceUpload ? 'video' : 'image';
+  const resourceType = isVoiceUpload || isChatVideoUpload ? 'video' : 'image';
   let response;
   try {
     response = await fetchImpl(

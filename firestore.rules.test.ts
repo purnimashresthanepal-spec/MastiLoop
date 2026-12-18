@@ -195,6 +195,10 @@ function evaluateDirtyDozenDirectMessage(params: {
     'voiceDuration',
     'originalLanguage',
     'reaction',
+    'mediaType',
+    'mediaUrl',
+    'isDeletedForEveryone',
+    'deletedAt',
     'editedAt',
     'deletedForUids',
     'createdAt',
@@ -225,16 +229,33 @@ function evaluateDirtyDozenDirectMessage(params: {
   const changed = Object.keys(payload).filter(
     (k) => JSON.stringify(payload[k]) !== JSON.stringify(existing[k]),
   );
-  if (changed.length === 1 && changed[0] === 'reaction') {
+  if (
+    existing.isDeletedForEveryone !== true &&
+    changed.length === 1 &&
+    changed[0] === 'reaction'
+  ) {
     return 'ALLOW';
   }
   if (
     auth.uid === existing.senderUid &&
     existing.isVoiceNote === false &&
+    !('mediaType' in existing) &&
+    existing.isDeletedForEveryone !== true &&
     changed.length === 2 &&
     changed.includes('text') &&
     changed.includes('editedAt') &&
     payload.editedAt === 'SERVER_TIME'
+  ) {
+    return 'ALLOW';
+  }
+  if (
+    auth.uid === existing.senderUid &&
+    payload.isDeletedForEveryone === true &&
+    payload.deletedAt === 'SERVER_TIME' &&
+    payload.text === '[deleted]' &&
+    changed.every((k) =>
+      ['isDeletedForEveryone', 'deletedAt', 'text', 'reaction', 'mediaUrl', 'voiceDuration'].includes(k),
+    )
   ) {
     return 'ALLOW';
   }

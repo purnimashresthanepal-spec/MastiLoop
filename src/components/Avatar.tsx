@@ -7,6 +7,7 @@ interface AvatarProps {
   shape?: 'rounded' | 'circle';
   alt?: string;
   photoUrl?: string;
+  className?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
@@ -23,6 +24,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   shape = 'rounded',
   alt = '',
   photoUrl,
+  className = '',
 }) => {
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   if (photoUrl && !imgFailed) {
     return (
       <span
-        className={`relative inline-flex shrink-0 overflow-hidden select-none bg-[#EFEBF9] ${radiusClass} ${SIZE_CLASSES[size]}`}
+        className={`relative inline-flex shrink-0 overflow-hidden select-none bg-[#EFEBF9] ${radiusClass} ${SIZE_CLASSES[size]} ${className}`}
       >
         {!imgLoaded && (
           <span
@@ -68,7 +70,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex shrink-0 items-center justify-center font-display font-semibold text-white select-none ${radiusClass} ${SIZE_CLASSES[size]}`}
+      className={`inline-flex shrink-0 items-center justify-center font-display font-semibold text-white select-none ${radiusClass} ${SIZE_CLASSES[size]} ${className}`}
       style={{ backgroundColor: color }}
     >
       {initials.slice(0, 2).toUpperCase()}

@@ -2,15 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
+  Camera,
   Check,
   Flame,
   Gamepad2,
+  Image as ImageIcon,
   Languages,
-  Lightbulb,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
   Mic,
+  MoreVertical,
   Pencil,
   Phone,
   RefreshCw,
@@ -47,7 +49,12 @@ import {
   searchPeopleDirectory,
   sortPeopleForDirectory,
 } from '../utils/discoveryLogic';
-import { uploadVoiceNoteToStorage } from '../services/storageMediaService';
+import {
+  compressImageFileToBlob,
+  uploadChatVideoToStorage,
+  uploadCompressedImageToStorage,
+  uploadVoiceNoteToStorage,
+} from '../services/storageMediaService';
 import { Avatar } from './Avatar';
 import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
 
@@ -76,13 +83,14 @@ interface InboxViewProps {
     text: string,
     isVoiceNote?: boolean,
     voiceDuration?: string,
+    media?: { type: 'image' | 'video'; url: string },
   ) => void;
   onReactMessage: (conversationId: string, messageId: string, emoji: string) => void;
   onEditMessage?: (conversationId: string, messageId: string, nextText: string) => void;
   onDeleteMessageForEveryone?: (
     conversationId: string,
     messageId: string,
-    voiceNoteUrl?: string,
+    mediaUrl?: string,
   ) => void;
   onDeleteMessageForMe?: (conversationId: string, messageId: string) => void;
   onAcceptRequest: (conversationId: string) => void;
@@ -134,19 +142,28 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatQuery, setNewChatQuery] = useState('');
   const [icebreakerOffset, setIcebreakerOffset] = useState(0);
-  const [showIcebreakersDrawer, setShowIcebreakersDrawer] = useState(false);
   const [showGameMenu, setShowGameMenu] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState<'image' | 'video' | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; originalText: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     sender: 'self' | 'other';
     isVoiceNote: boolean;
-    voiceUrl?: string;
+    mediaType?: 'image' | 'video';
+    isDeletedForEveryone?: boolean;
+    mediaUrl?: string;
   } | null>(null);
   const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'uploading'>('idle');
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraVideoInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -438,20 +455,30 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   useEffect(() => {
     setIcebreakerOffset(0);
-    setShowIcebreakersDrawer(false);
     setDraft('');
     setReactionPickerMsgId(null);
     setEditingMsg(null);
     setDeleteTarget(null);
+    setShowHeaderMenu(false);
+    setShowCameraMenu(false);
+    setShowGameMenu(false);
+    setMediaError(null);
+    setLightboxImageUrl(null);
   }, [activeConversationId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (deleteTarget) {
+        if (lightboxImageUrl) {
+          setLightboxImageUrl(null);
+        } else if (deleteTarget) {
           setDeleteTarget(null);
         } else if (reactionPickerMsgId) {
           setReactionPickerMsgId(null);
+        } else if (showCameraMenu) {
+          setShowCameraMenu(false);
+        } else if (showHeaderMenu) {
+          setShowHeaderMenu(false);
         } else if (editingMsg) {
           setEditingMsg(null);
           setDraft('');
@@ -460,7 +487,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deleteTarget, reactionPickerMsgId, editingMsg]);
+  }, [lightboxImageUrl, deleteTarget, reactionPickerMsgId, showCameraMenu, showHeaderMenu, editingMsg]);
 
   const messageCount = activeConversation?.messages.length ?? 0;
   useEffect(() => {
@@ -483,12 +510,84 @@ export const InboxView: React.FC<InboxViewProps> = ({
     }
     onSendMessage(activeConversation.id, trimmed);
     setDraft('');
-    setShowIcebreakersDrawer(false);
+  };
+
+  const handleMediaFileSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    forcedType?: 'image' | 'video',
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !activeConversation) {
+      input.value = '';
+      return;
+    }
+
+    const conversationId = activeConversation.id;
+    const isVideo =
+      forcedType === 'video' ||
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|m4v|webm|3gp|ogg)$/i.test(file.name);
+
+    setMediaError(null);
+    setShowCameraMenu(false);
+
+    try {
+      if (isVideo) {
+        if (file.size > 3 * 1024 * 1024) {
+          setMediaError('Video is too large (max 3 MB). Please choose or record a shorter clip.');
+          return;
+        }
+        setUploadingMedia('video');
+        if (!isLiveMode) {
+          const previewUrl = URL.createObjectURL(file);
+          onSendMessage(conversationId, 'Video', false, undefined, {
+            type: 'video',
+            url: previewUrl,
+          });
+          return;
+        }
+        const { downloadUrl } = await uploadChatVideoToStorage({ file });
+        onSendMessage(conversationId, 'Video', false, undefined, {
+          type: 'video',
+          url: downloadUrl,
+        });
+      } else {
+        setUploadingMedia('image');
+        const processed = await compressImageFileToBlob(file, 1280);
+        if (!isLiveMode) {
+          onSendMessage(conversationId, 'Photo', false, undefined, {
+            type: 'image',
+            url: processed.previewDataUrl,
+          });
+          return;
+        }
+        const docId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const { downloadUrl } = await uploadCompressedImageToStorage({
+          blob: processed.blob,
+          folder: 'chat_images',
+          uid: selfUid || 'user',
+          docId,
+        });
+        onSendMessage(conversationId, 'Photo', false, undefined, {
+          type: 'image',
+          url: downloadUrl,
+        });
+      }
+    } catch (err) {
+      setMediaError(
+        err instanceof Error
+          ? err.message
+          : 'Could not send this media file. Please try again.',
+      );
+    } finally {
+      setUploadingMedia(null);
+      input.value = '';
+    }
   };
 
   const handleStartEdit = (messageId: string, currentText: string) => {
     setReactionPickerMsgId(null);
-    setShowIcebreakersDrawer(false);
     setEditingMsg({ id: messageId, originalText: currentText });
     setDraft(currentText);
     window.setTimeout(() => {
@@ -512,7 +611,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
     if (!activeConversation) return;
     onSendMessage(activeConversation.id, prompt);
     setDraft('');
-    setShowIcebreakersDrawer(false);
   };
 
   const toggleTranslate = (messageId: string) => {
@@ -775,10 +873,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
         {/* Thread pane */}
         <section
-          className={`lg:col-span-7 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden flex flex-col min-w-0 ${
+          className={`lg:col-span-7 bg-white overflow-hidden flex-col min-w-0 ${
             activeConversation
-              ? 'h-[calc(100dvh-10.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[360px] max-h-[680px] lg:h-[620px] flex'
-              : 'min-h-[460px] lg:h-[620px] hidden lg:flex'
+              ? 'fixed inset-0 z-40 h-[100dvh] rounded-none border-0 flex lg:static lg:z-auto lg:h-[640px] lg:rounded-[20px] lg:border lg:border-[#E7E3F3]'
+              : 'min-h-[460px] lg:h-[640px] rounded-[20px] border border-[#E7E3F3] hidden lg:flex'
           }`}
         >
           {!activeConversation ? (
@@ -787,18 +885,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 Choose a conversation
               </p>
               <p className="max-w-xs text-sm text-[#716D7D]">
-                You can translate messages with LoopTranslate, send a voice note, or start a friend-only call.
+                You can translate messages with LoopTranslate, share photos, videos, or voice notes, and start friend-only calls.
               </p>
             </div>
           ) : (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFEBF9] p-3 sm:gap-3 sm:p-4">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#EFEBF9] px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] lg:p-4">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => onSelectConversation(null)}
                     aria-label="Back to conversations"
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] lg:hidden"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#6C4CF1] hover:bg-[#F3F0FF] lg:hidden"
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
@@ -903,26 +1001,57 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       </>
                     );
                   })()}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onReportPersonById(activeConversation.personId, activeConversation.personName)
-                    }
-                    aria-label={`Report ${activeConversation.personName}`}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF] hover:text-[#201C2B]"
-                  >
-                    <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onBlockPersonById(activeConversation.personId, activeConversation.personName)
-                    }
-                    aria-label={`Block ${activeConversation.personName}`}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#D93D43] hover:bg-[#FFF0F0]"
-                  >
-                    <Ban className="h-4 w-4" aria-hidden="true" />
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGameMenu(false);
+                        setShowHeaderMenu((prev) => !prev);
+                      }}
+                      aria-expanded={showHeaderMenu}
+                      aria-label={`More options for ${activeConversation.personName}`}
+                      className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#6C4CF1] hover:bg-[#F3F0FF]"
+                    >
+                      <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    {showHeaderMenu && (
+                      <div
+                        role="menu"
+                        className="game-pop-in absolute right-0 top-11 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            onReportPersonById(
+                              activeConversation.personId,
+                              activeConversation.personName,
+                            );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                        >
+                          <ShieldAlert className="h-4 w-4 text-[#716D7D]" aria-hidden="true" />
+                          Report
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            onBlockPersonById(
+                              activeConversation.personId,
+                              activeConversation.personName,
+                            );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#D93D43] hover:bg-[#FFF0F0]"
+                        >
+                          <Ban className="h-4 w-4" aria-hidden="true" />
+                          Block
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1025,200 +1154,305 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   </section>
                 )}
 
-                {activeConversation.messages.map((msg) => {
-                  const isSelf = msg.sender === 'self';
-                  const showTranslation = Boolean(translatedIds[msg.id]);
-                  const canTranslate = !isSelf && msg.originalLanguage && msg.originalLanguage !== 'English';
-                  const isPickerOpen = reactionPickerMsgId === msg.id;
-                  const isBeingEdited = editingMsg?.id === msg.id;
+                {(() => {
+                  const lastSeenSelfMsgId = [...activeConversation.messages]
+                    .reverse()
+                    .find((m) => m.sender === 'self' && m.isSeen)?.id;
+                  return activeConversation.messages.map((msg) => {
+                    const isSelf = msg.sender === 'self';
+                    const isTombstone = Boolean(msg.isDeletedForEveryone);
+                    const showTranslation = !isTombstone && Boolean(translatedIds[msg.id]);
+                    const canTranslate =
+                      !isTombstone &&
+                      !isSelf &&
+                      !msg.isVoiceNote &&
+                      !msg.mediaType &&
+                      msg.originalLanguage &&
+                      msg.originalLanguage !== 'English';
+                    const isPickerOpen = !isTombstone && reactionPickerMsgId === msg.id;
+                    const isBeingEdited = !isTombstone && editingMsg?.id === msg.id;
+                    const canEdit =
+                      isSelf &&
+                      !isTombstone &&
+                      !msg.isVoiceNote &&
+                      !msg.mediaType &&
+                      !msg.isSeen &&
+                      Boolean(onEditMessage);
+                    const isLastSeenMsg = isSelf && msg.id === lastSeenSelfMsgId;
+                    const deletableMediaUrl = msg.isVoiceNote
+                      ? msg.text
+                      : msg.mediaUrl || undefined;
 
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
-                    >
-                      {isPickerOpen && (
-                        <div
-                          role="group"
-                          aria-label="Choose a reaction"
-                          className={`game-pop-in relative z-20 mb-1.5 flex items-center gap-0.5 rounded-full border border-[#E7E3F3] bg-white px-1.5 py-1 shadow-xl ${
-                            isSelf ? 'self-end' : 'self-start'
-                          }`}
-                        >
-                          {MESSAGE_REACTIONS.map((item) => {
-                            const selected = msg.reaction === item.emoji;
-                            return (
-                              <button
-                                key={item.emoji}
-                                type="button"
-                                aria-label={`${item.label}${selected ? ' (remove reaction)' : ''}`}
-                                aria-pressed={selected}
-                                onClick={() => {
-                                  onReactMessage(
-                                    activeConversation.id,
-                                    msg.id,
-                                    selected ? '' : item.emoji,
-                                  );
-                                  setReactionPickerMsgId(null);
-                                }}
-                                className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform hover:scale-125 active:scale-95 ${
-                                  selected ? 'bg-[#F3F0FF] ring-1 ring-[#6C4CF1]' : 'hover:bg-[#F3F0FF]'
-                                }`}
-                              >
-                                <span aria-hidden="true">{item.emoji}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <div className="relative max-w-[85%] sm:max-w-[78%]">
-                        <div
-                          className={`rounded-2xl px-4 py-3 text-[15px] leading-snug transition-shadow ${
-                            isSelf
-                              ? 'bg-[#6C4CF1] text-white'
-                              : 'bg-[#F8F7FC] text-[#201C2B] border border-[#EFEBF9]'
-                          } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''}`}
-                        >
-                          {msg.isVoiceNote ? (
-                            <VoiceNotePlayer
-                              src={msg.text}
-                              durationLabel={msg.voiceDuration}
-                              isSelf={isSelf}
-                            />
-                          ) : (
-                            <p className="break-words">{msg.text}</p>
-                          )}
-                          {showTranslation && canTranslate && (
-                            <p className="mt-2 border-t border-[#E4DFF3] pt-2 text-sm text-[#524E5E]">
-                              {getLoopTranslateText(msg.text, msg.originalLanguage || 'English')}
-                            </p>
-                          )}
-                        </div>
-
-                        {msg.reaction && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
-                            }
-                            aria-label={`Change reaction (${msg.reaction})`}
-                            className={`absolute -bottom-3 inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1.5 text-sm shadow-xs transition-transform hover:scale-110 ${
-                              isSelf ? 'right-2' : 'left-2'
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
+                      >
+                        {isPickerOpen && (
+                          <div
+                            role="group"
+                            aria-label="Choose a reaction"
+                            className={`game-pop-in relative z-20 mb-1.5 flex items-center gap-0.5 rounded-full border border-[#E7E3F3] bg-white px-1.5 py-1 shadow-xl ${
+                              isSelf ? 'self-end' : 'self-start'
                             }`}
                           >
-                            {msg.reaction}
-                          </button>
+                            {MESSAGE_REACTIONS.map((item) => {
+                              const selected = msg.reaction === item.emoji;
+                              return (
+                                <button
+                                  key={item.emoji}
+                                  type="button"
+                                  aria-label={`${item.label}${selected ? ' (remove reaction)' : ''}`}
+                                  aria-pressed={selected}
+                                  onClick={() => {
+                                    onReactMessage(
+                                      activeConversation.id,
+                                      msg.id,
+                                      selected ? '' : item.emoji,
+                                    );
+                                    setReactionPickerMsgId(null);
+                                  }}
+                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform hover:scale-125 active:scale-95 ${
+                                    selected ? 'bg-[#F3F0FF] ring-1 ring-[#6C4CF1]' : 'hover:bg-[#F3F0FF]'
+                                  }`}
+                                >
+                                  <span aria-hidden="true">{item.emoji}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
-                      </div>
 
-                      <div
-                        className={`flex flex-wrap items-center gap-2.5 text-xs text-[#716D7D] ${
-                          msg.reaction ? 'mt-4' : 'mt-1'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1 tabular-nums">
-                          {msg.timestamp}
-                          {msg.isEdited && (
-                            <span className="text-[11px] italic text-[#8D87A0]">· Edited</span>
+                        <div className="relative max-w-[85%] sm:max-w-[78%]">
+                          {isTombstone ? (
+                            <div className="inline-flex items-center gap-1.5 rounded-2xl border border-dashed border-[#D8D3E8] bg-[#F8F7FC] px-3.5 py-2.5 text-sm italic text-[#716D7D]">
+                              <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                              <span>
+                                {isSelf ? 'You deleted a message' : 'This message was deleted'}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              className={`rounded-2xl text-[15px] leading-snug transition-shadow overflow-hidden ${
+                                msg.mediaType
+                                  ? isSelf
+                                    ? 'bg-[#6C4CF1] p-1.5 text-white'
+                                    : 'bg-[#F8F7FC] p-1.5 text-[#201C2B] border border-[#EFEBF9]'
+                                  : isSelf
+                                    ? 'bg-[#6C4CF1] px-4 py-3 text-white'
+                                    : 'bg-[#F8F7FC] px-4 py-3 text-[#201C2B] border border-[#EFEBF9]'
+                              } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''}`}
+                            >
+                              {msg.isVoiceNote ? (
+                                <VoiceNotePlayer
+                                  src={msg.text}
+                                  durationLabel={msg.voiceDuration}
+                                  isSelf={isSelf}
+                                />
+                              ) : msg.mediaType === 'image' && msg.mediaUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
+                                  aria-label="Open full photo"
+                                  className="block overflow-hidden rounded-xl focus:outline-none"
+                                >
+                                  <img
+                                    src={msg.mediaUrl}
+                                    alt={msg.text && msg.text !== 'Photo' ? msg.text : 'Shared photo'}
+                                    className="max-h-[320px] w-full max-w-[260px] rounded-xl object-cover"
+                                  />
+                                </button>
+                              ) : msg.mediaType === 'video' && msg.mediaUrl ? (
+                                <video
+                                  src={msg.mediaUrl}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="max-h-[320px] w-full max-w-[260px] rounded-xl bg-black"
+                                />
+                              ) : (
+                                <p className="break-words">{msg.text}</p>
+                              )}
+                              {msg.mediaType && msg.text && msg.text !== 'Photo' && msg.text !== 'Video' && (
+                                <p className="px-2 pt-1.5 pb-1 text-sm break-words">{msg.text}</p>
+                              )}
+                              {showTranslation && canTranslate && (
+                                <p className="mt-2 border-t border-[#E4DFF3] pt-2 text-sm text-[#524E5E]">
+                                  {getLoopTranslateText(msg.text, msg.originalLanguage || 'English')}
+                                </p>
+                              )}
+                            </div>
                           )}
-                        </span>
-                        {canTranslate && (
-                          <button
-                            type="button"
-                            onClick={() => toggleTranslate(msg.id)}
-                            className="inline-flex items-center gap-1 font-semibold text-[#6C4CF1] hover:underline"
-                          >
-                            <Languages className="h-3.5 w-3.5" aria-hidden="true" />
-                            {showTranslation ? 'Hide translation' : 'Translate'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
-                          }
-                          aria-expanded={isPickerOpen}
-                          aria-label="React to message"
-                          className={`inline-flex items-center gap-1 hover:text-[#201C2B] ${
-                            isPickerOpen ? 'text-[#6C4CF1] font-semibold' : ''
+
+                          {!isTombstone && msg.reaction && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
+                              }
+                              aria-label={`Change reaction (${msg.reaction})`}
+                              className={`absolute -bottom-3 inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1.5 text-sm shadow-xs transition-transform hover:scale-110 ${
+                                isSelf ? 'right-2' : 'left-2'
+                              }`}
+                            >
+                              {msg.reaction}
+                            </button>
+                          )}
+                        </div>
+
+                        <div
+                          className={`flex flex-wrap items-center gap-2.5 text-xs text-[#716D7D] ${
+                            !isTombstone && msg.reaction ? 'mt-4' : 'mt-1'
                           }`}
                         >
-                          <Smile className="h-3.5 w-3.5" aria-hidden="true" />
-                          React
-                        </button>
-                        {isSelf && !msg.isVoiceNote && onEditMessage && (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(msg.id, msg.text)}
-                            aria-label="Edit message"
-                            className="inline-flex items-center gap-1 hover:text-[#6C4CF1]"
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            {msg.timestamp}
+                            {!isTombstone && msg.isEdited && (
+                              <span className="text-[11px] italic text-[#8D87A0]">· Edited</span>
+                            )}
+                          </span>
+                          {canTranslate && (
+                            <button
+                              type="button"
+                              onClick={() => toggleTranslate(msg.id)}
+                              className="inline-flex items-center gap-1 font-semibold text-[#6C4CF1] hover:underline"
+                            >
+                              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+                              {showTranslation ? 'Hide translation' : 'Translate'}
+                            </button>
+                          )}
+                          {!isTombstone && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
+                              }
+                              aria-expanded={isPickerOpen}
+                              aria-label="React to message"
+                              className={`inline-flex items-center gap-1 hover:text-[#201C2B] ${
+                                isPickerOpen ? 'text-[#6C4CF1] font-semibold' : ''
+                              }`}
+                            >
+                              <Smile className="h-3.5 w-3.5" aria-hidden="true" />
+                              React
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(msg.id, msg.text)}
+                              aria-label="Edit message"
+                              className="inline-flex items-center gap-1 hover:text-[#6C4CF1]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              Edit
+                            </button>
+                          )}
+                          {(onDeleteMessageForEveryone || onDeleteMessageForMe) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReactionPickerMsgId(null);
+                                setDeleteTarget({
+                                  id: msg.id,
+                                  sender: msg.sender,
+                                  isVoiceNote: Boolean(msg.isVoiceNote),
+                                  mediaType: msg.mediaType,
+                                  isDeletedForEveryone: isTombstone,
+                                  mediaUrl: deletableMediaUrl,
+                                });
+                              }}
+                              aria-label={
+                                isTombstone
+                                  ? 'Remove deleted message'
+                                  : msg.isVoiceNote
+                                    ? 'Delete voice message'
+                                    : 'Delete message'
+                              }
+                              className="inline-flex items-center gap-1 hover:text-[#D93D43]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              {isTombstone ? 'Remove' : 'Delete'}
+                            </button>
+                          )}
+                        </div>
+
+                        {isLastSeenMsg && (
+                          <div
+                            className="mt-1 flex items-center gap-1"
+                            aria-label={`Seen by ${activeConversation.personName}`}
+                            title={`Seen by ${activeConversation.personName}`}
                           >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            Edit
-                          </button>
-                        )}
-                        {(onDeleteMessageForEveryone || onDeleteMessageForMe) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReactionPickerMsgId(null);
-                              setDeleteTarget({
-                                id: msg.id,
-                                sender: msg.sender,
-                                isVoiceNote: Boolean(msg.isVoiceNote),
-                                voiceUrl: msg.isVoiceNote ? msg.text : undefined,
-                              });
-                            }}
-                            aria-label={msg.isVoiceNote ? 'Delete voice message' : 'Delete message'}
-                            className="inline-flex items-center gap-1 hover:text-[#D93D43]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Delete
-                          </button>
+                            <span className="text-[10px] font-medium text-[#8D87A0]">Seen</span>
+                            <Avatar
+                              initials={activeConversation.personInitials}
+                              color={activeConversation.avatarColor}
+                              photoUrl={activeConversation.personPhotoURL}
+                              size="sm"
+                              shape="circle"
+                              alt={activeConversation.personName}
+                              className="!h-4 !w-4 !text-[8px]"
+                            />
+                          </div>
                         )}
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
 
-              {!activeConversation.isRequest && showIcebreakersDrawer && !isNewConversation && (
-                <div
-                  aria-label="Quick icebreaker ideas"
-                  className="border-t border-[#EFEBF9] bg-[#F8F7FC] px-4 py-3 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#6C4CF1]">
-                      Icebreaker ideas for {activeConversation.personName}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIcebreakerOffset((prev) => prev + 3)}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#201C2B] hover:text-[#6C4CF1]"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Shuffle
-                    </button>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    {icebreakers.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          handleUseIcebreaker(item.prompt);
-                          setShowIcebreakersDrawer(false);
-                        }}
-                        className="rounded-xl border border-[#E7E3F3] bg-white px-3.5 py-2.5 text-left text-sm text-[#201C2B] hover:border-[#6C4CF1] hover:bg-[#F3F0FF]/50 transition-colors"
-                      >
-                        <span className="block text-[11px] font-semibold text-[#6C4CF1]">
-                          {item.category}
-                        </span>
-                        <span className="mt-0.5 block leading-snug">{item.prompt}</span>
-                      </button>
-                    ))}
-                  </div>
+              {/* Hidden file inputs for mobile gallery & direct camera capture */}
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept="image/*,video/*"
+                className="hidden"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
+                onChange={(e) => void handleMediaFileSelected(e)}
+              />
+              <input
+                ref={cameraPhotoInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
+                onChange={(e) => void handleMediaFileSelected(e, 'image')}
+              />
+              <input
+                ref={cameraVideoInputRef}
+                type="file"
+                accept="video/*"
+                capture="environment"
+                className="hidden"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
+                onChange={(e) => void handleMediaFileSelected(e, 'video')}
+              />
+
+              {!activeConversation.isRequest && uploadingMedia && (
+                <div className="flex shrink-0 items-center gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs font-semibold text-[#6C4CF1]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>{uploadingMedia === 'video' ? 'Sending video…' : 'Sending photo…'}</span>
+                </div>
+              )}
+
+              {!activeConversation.isRequest && mediaError && (
+                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#F5C5C7] bg-[#FFF4F4] px-3.5 py-2 text-xs font-medium text-[#B4232A]">
+                  <span>{mediaError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMediaError(null)}
+                    aria-label="Dismiss media error"
+                    className="shrink-0 rounded p-0.5 hover:bg-black/5"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                 </div>
               )}
 
@@ -1237,7 +1471,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
               )}
 
               {!activeConversation.isRequest && recordingState !== 'idle' ? (
-                <div className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-t border-[#EFEBF9] bg-white p-2.5 sm:p-3.5">
+                <div className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-t border-[#EFEBF9] bg-white px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] lg:p-3.5">
                   <button
                     type="button"
                     onClick={cancelVoiceRecording}
@@ -1279,13 +1513,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </div>
               ) : (
                 !activeConversation.isRequest && (
-                  <div className="shrink-0">
+                  <div className="shrink-0 relative bg-white pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0">
                     {editingMsg && (
                       <div className="flex items-center justify-between gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs">
                         <div className="flex min-w-0 items-center gap-2 text-[#6C4CF1]">
                           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span className="truncate font-semibold">
-                            Editing message
+                            Editing message (only before seen)
                           </span>
                         </div>
                         <button
@@ -1298,39 +1532,88 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         </button>
                       </div>
                     )}
+                    {showCameraMenu && !editingMsg && (
+                      <div
+                        role="menu"
+                        className="game-pop-in absolute bottom-[calc(100%+0.35rem)] left-2.5 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowCameraMenu(false);
+                            cameraPhotoInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                        >
+                          <Camera className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          Take photo
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowCameraMenu(false);
+                            cameraVideoInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                        >
+                          <Video className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          Record video
+                        </button>
+                      </div>
+                    )}
                     <form
                       onSubmit={handleSend}
-                      className="flex w-full min-w-0 shrink-0 items-center gap-1.5 border-t border-[#EFEBF9] bg-white p-2.5 sm:gap-2 sm:p-3.5"
+                      className="flex w-full min-w-0 shrink-0 items-center gap-1 border-t border-[#EFEBF9] bg-white px-2 py-2 sm:gap-1.5 sm:p-3"
                     >
-                      {!editingMsg && !isNewConversation && (
-                        <button
-                          type="button"
-                          onClick={() => setShowIcebreakersDrawer((prev) => !prev)}
-                          aria-pressed={showIcebreakersDrawer}
-                          aria-label="Toggle icebreaker prompts"
-                          title="Icebreaker prompts"
-                          className={`inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border transition-colors ${
-                            showIcebreakersDrawer
-                              ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
-                              : 'border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]'
-                          }`}
-                        >
-                          <Lightbulb className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      )}
                       {!editingMsg && (
-                        <button
-                          type="button"
-                          onClick={() => void startVoiceRecording()}
-                          aria-label="Record voice note"
-                          title="Record voice note"
-                          className="inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
-                        >
-                          <Mic className="h-4 w-4" aria-hidden="true" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={uploadingMedia !== null}
+                            onClick={() => setShowCameraMenu((prev) => !prev)}
+                            aria-expanded={showCameraMenu}
+                            aria-label="Open camera to take photo or video"
+                            title="Camera"
+                            className={`inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45 ${
+                              showCameraMenu
+                                ? 'bg-[#F3F0FF] text-[#6C4CF1]'
+                                : 'text-[#6C4CF1] hover:bg-[#F3F0FF]'
+                            }`}
+                          >
+                            <Camera className="h-5 w-5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={uploadingMedia !== null}
+                            onClick={() => {
+                              setShowCameraMenu(false);
+                              galleryInputRef.current?.click();
+                            }}
+                            aria-label="Send photo or video from gallery"
+                            title="Gallery"
+                            className="inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-45"
+                          >
+                            <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={uploadingMedia !== null}
+                            onClick={() => {
+                              setShowCameraMenu(false);
+                              void startVoiceRecording();
+                            }}
+                            aria-label="Record voice note"
+                            title="Voice note"
+                            className="inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-45"
+                          >
+                            <Mic className="h-5 w-5" aria-hidden="true" />
+                          </button>
+                        </>
                       )}
                       <label htmlFor="chat-reply-input" className="sr-only">
-                        {editingMsg ? 'Edit message' : 'Write a message'}
+                        {editingMsg ? 'Edit message' : 'Message'}
                       </label>
                       <input
                         ref={replyInputRef}
@@ -1338,29 +1621,23 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         type="text"
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
-                        placeholder={
-                          editingMsg
-                            ? 'Update your message…'
-                            : isNewConversation
-                              ? `Say hi to ${activeConversation.personName}…`
-                              : 'Write a message…'
-                        }
-                        className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                        placeholder={editingMsg ? 'Update your message…' : 'Message'}
+                        className="min-h-[42px] sm:min-h-[44px] min-w-0 w-full flex-1 rounded-full border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
                       />
                       <button
                         type="submit"
                         aria-label={editingMsg ? 'Save edited message' : 'Send message'}
-                        className="inline-flex h-[44px] sm:h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB]"
+                        className="inline-flex h-[42px] w-[42px] sm:h-[44px] sm:w-auto sm:px-4 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#6C4CF1] text-sm font-semibold text-white hover:bg-[#5738DB]"
                       >
                         {editingMsg ? (
                           <>
                             <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span>Save</span>
+                            <span className="hidden sm:inline">Save</span>
                           </>
                         ) : (
                           <>
                             <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span>Send</span>
+                            <span className="hidden sm:inline">Send</span>
                           </>
                         )}
                       </button>
@@ -1600,38 +1877,50 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 id="delete-message-dialog-title"
                 className="font-display text-lg font-semibold text-[#201C2B]"
               >
-                {deleteTarget.isVoiceNote ? 'Delete voice message?' : 'Delete message?'}
+                {deleteTarget.isDeletedForEveryone
+                  ? 'Remove deleted message?'
+                  : deleteTarget.isVoiceNote
+                    ? 'Delete voice message?'
+                    : deleteTarget.mediaType === 'video'
+                      ? 'Delete video?'
+                      : deleteTarget.mediaType === 'image'
+                        ? 'Delete photo?'
+                        : 'Delete message?'}
               </h2>
               <p className="text-sm text-[#716D7D]">
-                {deleteTarget.sender === 'self'
-                  ? 'Choose whether to remove it for everyone in this chat or only for you.'
-                  : 'This will remove the message only from your chat view.'}
+                {deleteTarget.isDeletedForEveryone
+                  ? 'This will remove the deleted message notice from your chat view.'
+                  : deleteTarget.sender === 'self'
+                    ? 'Delete for everyone shows a deleted notice in chat. Delete for me hides it only for you.'
+                    : 'This will remove the message only from your chat view.'}
               </p>
             </div>
 
             <div className="flex flex-col gap-2">
-              {deleteTarget.sender === 'self' && onDeleteMessageForEveryone && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = deleteTarget;
-                    setDeleteTarget(null);
-                    if (editingMsg?.id === target.id) {
-                      setEditingMsg(null);
-                      setDraft('');
-                    }
-                    onDeleteMessageForEveryone(
-                      activeConversation.id,
-                      target.id,
-                      target.voiceUrl,
-                    );
-                  }}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[14px] bg-[#D93D43] px-4 text-sm font-semibold text-white hover:bg-[#B82F35]"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  Delete for everyone
-                </button>
-              )}
+              {deleteTarget.sender === 'self' &&
+                !deleteTarget.isDeletedForEveryone &&
+                onDeleteMessageForEveryone && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = deleteTarget;
+                      setDeleteTarget(null);
+                      if (editingMsg?.id === target.id) {
+                        setEditingMsg(null);
+                        setDraft('');
+                      }
+                      onDeleteMessageForEveryone(
+                        activeConversation.id,
+                        target.id,
+                        target.mediaUrl,
+                      );
+                    }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[14px] bg-[#D93D43] px-4 text-sm font-semibold text-white hover:bg-[#B82F35]"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    Delete for everyone
+                  </button>
+                )}
 
               {onDeleteMessageForMe && (
                 <button
@@ -1647,7 +1936,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   }}
                   className="inline-flex min-h-[44px] w-full items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white px-4 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                 >
-                  Delete for me
+                  {deleteTarget.isDeletedForEveryone ? 'Remove for me' : 'Delete for me'}
                 </button>
               )}
 
@@ -1660,6 +1949,31 @@ export const InboxView: React.FC<InboxViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {lightboxImageUrl && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full photo preview"
+          onClick={() => setLightboxImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            aria-label="Close photo preview"
+            className="absolute right-4 top-[max(1rem,env(safe-area-inset-top))] inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="h-6 w-6" aria-hidden="true" />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Full screen shared photo"
+            className="max-h-[90dvh] max-w-[95vw] rounded-2xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>

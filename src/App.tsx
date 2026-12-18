@@ -1888,6 +1888,7 @@ export default function App() {
     text: string,
     isVoiceNote = false,
     voiceDuration?: string,
+    media?: { type: 'image' | 'video'; url: string },
   ) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     if (verifiedAuthUser) {
@@ -1913,6 +1914,8 @@ export default function App() {
         text,
         isVoiceNote,
         voiceDuration,
+        mediaType: media?.type,
+        mediaUrl: media?.url,
         areFriends,
       })
         .then((threadId) => {
@@ -1954,6 +1957,8 @@ export default function App() {
                     text,
                     isVoiceNote,
                     voiceDuration: isVoiceNote ? voiceDuration || '0:01' : undefined,
+                    mediaType: media?.type,
+                    mediaUrl: media?.url,
                     timestamp: 'Now',
                   },
                 ],
@@ -1994,7 +1999,12 @@ export default function App() {
     const clean = nextText.trim();
     if (!clean) return;
     if (verifiedAuthUser) {
-      void editDirectMessageInFirestore(conversationId, messageId, clean)
+      void editDirectMessageInFirestore(
+        conversationId,
+        messageId,
+        clean,
+        verifiedAuthUser.uid,
+      )
         .then(() => {
           showToast('Message updated.');
         })
@@ -2023,12 +2033,12 @@ export default function App() {
   const handleDeleteMessageForEveryone = (
     conversationId: string,
     messageId: string,
-    voiceNoteUrl?: string,
+    mediaUrl?: string,
   ) => {
     if (verifiedAuthUser) {
-      void deleteMessageForEveryoneInFirestore(conversationId, messageId, voiceNoteUrl)
+      void deleteMessageForEveryoneInFirestore(conversationId, messageId, mediaUrl)
         .then(() => {
-          showToast(voiceNoteUrl ? 'Voice message deleted for everyone.' : 'Message deleted for everyone.');
+          showToast('Message deleted for everyone.');
         })
         .catch((error) => {
           const msg = formatFirebaseErrorMessage(error, 'Could not delete message for everyone.');
@@ -2040,11 +2050,27 @@ export default function App() {
       ...prev,
       conversations: prev.conversations.map((c) =>
         c.id === conversationId
-          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      isDeletedForEveryone: true,
+                      text: '[deleted]',
+                      reaction: undefined,
+                      isVoiceNote: false,
+                      voiceDuration: undefined,
+                      mediaType: undefined,
+                      mediaUrl: undefined,
+                    }
+                  : m,
+              ),
+            }
           : c,
       ),
     }));
-    showToast(voiceNoteUrl ? 'Voice message deleted for everyone.' : 'Message deleted for everyone.');
+    showToast('Message deleted for everyone.');
   };
 
   const handleDeleteMessageForMe = (conversationId: string, messageId: string) => {
@@ -2879,9 +2905,19 @@ export default function App() {
       </aside>
 
       {/* Main content area */}
-      <div className="flex min-h-dvh min-w-0 flex-1 flex-col pt-[calc(3.5rem+env(safe-area-inset-top))] lg:pt-0 lg:pl-64">
-        {/* Fixed safe-area mobile top bar */}
-        <header className="fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden">
+      <div
+        className={`flex min-h-dvh min-w-0 flex-1 flex-col lg:pt-0 lg:pl-64 ${
+          activeTab === 'inbox' && activeConversationId
+            ? 'pt-0'
+            : 'pt-[calc(3.5rem+env(safe-area-inset-top))]'
+        }`}
+      >
+        {/* Fixed safe-area mobile top bar (hidden in full-screen chat on mobile) */}
+        <header
+          className={`fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
+            activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
+          }`}
+        >
           <div className="flex h-14 items-center justify-between px-4">
           <OrbitLogo size="sm" />
           <div className="flex items-center gap-1.5">
@@ -2936,7 +2972,13 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10">
+        <main
+          className={`mx-auto w-full min-w-0 max-w-6xl flex-1 lg:px-10 lg:py-8 lg:pb-10 ${
+            activeTab === 'inbox' && activeConversationId
+              ? 'p-0'
+              : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           {activeTab === 'home' && (
             <HomeView
               profile={state.profile}
@@ -3140,10 +3182,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Fixed 5-tab mobile bottom navigation */}
+      {/* Fixed 5-tab mobile bottom navigation (hidden inside full-screen chat) */}
       <nav
         aria-label="Bottom navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden"
+        className={`fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
+          activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
+        }`}
       >
         <div className="grid h-16 grid-cols-5 items-center px-1">
           {NAV_ITEMS.map(({ id, label, Icon }) => {

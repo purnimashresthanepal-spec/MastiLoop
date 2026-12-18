@@ -176,6 +176,10 @@ export interface ChatMessage {
   reaction?: string;
   isVoiceNote?: boolean;
   voiceDuration?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
+  isDeletedForEveryone?: boolean;
+  isSeen?: boolean;
   isEdited?: boolean;
   deletedForUids?: string[];
 }
@@ -195,6 +199,7 @@ export interface Conversation {
   lastMessagePreview?: string;
   unreadCount: number;
   lastActivityMinutes: number;
+  peerLastReadAtMs?: number;
   messages: ChatMessage[];
 }
 
