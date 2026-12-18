@@ -3,6 +3,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   computeCropSourceRect,
   computeResizedDimensions,
+  detectClientImageContainerFromBytes,
   formatStorageUploadError as formatStorageUploadErrorBase,
   MEDIA_LIMITS,
   validateImageFileCandidate,
@@ -11,6 +12,11 @@ import {
 export type StorageFolder = 'avatars' | 'covers' | 'posts' | 'statuses';
 
 const CLOUDINARY_SAFE_BLOB_BYTES = 2.8 * 1024 * 1024; // Keeps base64 JSON under Vercel 4.5 MB limit
+
+const HEIC_UNSUPPORTED_ERROR =
+  'This photo is in HEIC format (common on Samsung/iPhone). Please select a JPG, PNG, or WebP photo, or take a screenshot of it first.';
+const DECODE_FAILED_ERROR =
+  'Could not open this photo. If it is stored in Google Photos cloud or is an unsupported format, download it to your device first or pick a JPG/PNG screenshot.';
 
 export interface ProcessedImageResult {
   blob: Blob;
@@ -23,28 +29,129 @@ export function formatStorageUploadError(error: unknown): string {
   return formatStorageUploadErrorBase(error, firebaseConfig.projectId);
 }
 
-export async function loadImageElementFromFile(file: File): Promise<{
-  image: HTMLImageElement;
-  objectUrl: string;
-}> {
+async function materializeNormalizedImageBlob(file: File): Promise<Blob> {
   const check = validateImageFileCandidate(file);
   if (!check.valid) {
     throw new Error(check.error || 'Invalid image file.');
   }
 
-  const objectUrl = URL.createObjectURL(file);
+  let bytes: ArrayBuffer;
   try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Could not decode this image file.'));
-      img.src = objectUrl;
-    });
-    return { image, objectUrl };
-  } catch (error) {
-    URL.revokeObjectURL(objectUrl);
-    throw error;
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw new Error(
+      'Could not read this photo from your device. If it is in cloud storage, download it first and try again.',
+    );
   }
+  if (!bytes || bytes.byteLength === 0) {
+    throw new Error('The selected image appears empty or unreadable.');
+  }
+
+  const header = new Uint8Array(bytes.slice(0, 16));
+  const detected = detectClientImageContainerFromBytes(header);
+  if (detected === 'heic') {
+    throw new Error(HEIC_UNSUPPORTED_ERROR);
+  }
+
+  const fallbackMime =
+    file.type && file.type.startsWith('image/') ? file.type : 'image/jpeg';
+  return new Blob([bytes], { type: detected || fallbackMime });
+}
+
+function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if ((img.naturalWidth || img.width) > 0 && (img.naturalHeight || img.height) > 0) {
+        resolve(img);
+      } else {
+        reject(new Error('Image has zero dimensions.'));
+      }
+    };
+    img.onerror = () => reject(new Error(DECODE_FAILED_ERROR));
+    img.src = src;
+  });
+}
+
+async function loadImageElementFromBlob(blob: Blob): Promise<{
+  image: HTMLImageElement;
+  objectUrl: string;
+}> {
+  // Stage 1: object URL (fast, low memory)
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const image = await loadImageFromSrc(objectUrl);
+    return { image, objectUrl };
+  } catch {
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  // Stage 2: Data URL fallback (fixes intermittent Android content:// blob decode errors)
+  const dataUrl = await blobToPreviewDataUrl(blob);
+  const image = await loadImageFromSrc(dataUrl);
+  return { image, objectUrl: '' };
+}
+
+interface DecodedDrawable {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}
+
+async function decodeImageDrawableFromFile(file: File): Promise<DecodedDrawable> {
+  const blob = await materializeNormalizedImageBlob(file);
+
+  // Stage 1: createImageBitmap (handles 50MP+ phone camera shots & EXIF rotation reliably)
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => bitmap.close(),
+        };
+      }
+      bitmap.close();
+    } catch {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        if (bitmap.width > 0 && bitmap.height > 0) {
+          return {
+            source: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            cleanup: () => bitmap.close(),
+          };
+        }
+        bitmap.close();
+      } catch {
+        // Fall through to HTMLImageElement pipeline
+      }
+    }
+  }
+
+  // Stage 2 & 3: HTMLImageElement via objectURL, then dataURL fallback
+  const { image, objectUrl } = await loadImageElementFromBlob(blob);
+  return {
+    source: image,
+    width: image.naturalWidth || image.width,
+    height: image.naturalHeight || image.height,
+    cleanup: () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    },
+  };
+}
+
+export async function loadImageElementFromFile(file: File): Promise<{
+  image: HTMLImageElement;
+  objectUrl: string;
+}> {
+  const blob = await materializeNormalizedImageBlob(file);
+  return loadImageElementFromBlob(blob);
 }
 
 export function blobToPreviewDataUrl(blob: Blob): Promise<string> {
@@ -89,11 +196,11 @@ export async function cropImageFileToBlob(params: {
   offsetXPercent: number;
   offsetYPercent: number;
 }): Promise<ProcessedImageResult> {
-  const { image, objectUrl } = await loadImageElementFromFile(params.file);
+  const drawable = await decodeImageDrawableFromFile(params.file);
   try {
     const sourceRect = computeCropSourceRect({
-      naturalWidth: image.naturalWidth || image.width,
-      naturalHeight: image.naturalHeight || image.height,
+      naturalWidth: drawable.width,
+      naturalHeight: drawable.height,
       aspectWidth: params.aspectWidth,
       aspectHeight: params.aspectHeight,
       zoom: params.zoom,
@@ -113,7 +220,7 @@ export async function cropImageFileToBlob(params: {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
-      image,
+      drawable.source,
       sourceRect.sx,
       sourceRect.sy,
       sourceRect.sWidth,
@@ -133,7 +240,7 @@ export async function cropImageFileToBlob(params: {
       height: params.outputHeight,
     };
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    drawable.cleanup();
   }
 }
 
@@ -141,11 +248,11 @@ export async function compressImageFileToBlob(
   file: File,
   maxDimension: number = MEDIA_LIMITS.POST_MAX_DIM,
 ): Promise<ProcessedImageResult> {
-  const { image, objectUrl } = await loadImageElementFromFile(file);
+  const drawable = await decodeImageDrawableFromFile(file);
   try {
     const dims = computeResizedDimensions(
-      image.naturalWidth || image.width,
-      image.naturalHeight || image.height,
+      drawable.width,
+      drawable.height,
       maxDimension,
     );
     const canvas = document.createElement('canvas');
@@ -159,7 +266,7 @@ export async function compressImageFileToBlob(
     ctx.fillRect(0, 0, dims.width, dims.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(image, 0, 0, dims.width, dims.height);
+    ctx.drawImage(drawable.source, 0, 0, dims.width, dims.height);
 
     const blob = await encodeCanvasUnderByteLimit(canvas, 0.84);
     const previewDataUrl = await blobToPreviewDataUrl(blob);
@@ -170,7 +277,7 @@ export async function compressImageFileToBlob(
       height: dims.height,
     };
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    drawable.cleanup();
   }
 }
 

@@ -63,6 +63,60 @@ export function validateImageFileCandidate(file: {
   return { valid: true };
 }
 
+/**
+ * Sniffs the real image container format from the first 16 bytes so we can
+ * normalize mismatched Android gallery MIME types and give a clear message for HEIC/HEIF.
+ */
+export function detectClientImageContainerFromBytes(
+  bytes: Uint8Array,
+): 'image/jpeg' | 'image/png' | 'image/webp' | 'heic' | null {
+  if (bytes.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  const ascii = (start: number, end: number) =>
+    Array.from(bytes.slice(start, end))
+      .map((b) => String.fromCharCode(b))
+      .join('');
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  // ISO BMFF (HEIC/HEIF): ....ftyp<brand>
+  if (ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12).toLowerCase();
+    if (
+      brand === 'heic' ||
+      brand === 'heix' ||
+      brand === 'hevc' ||
+      brand === 'hevx' ||
+      brand === 'heim' ||
+      brand === 'heis' ||
+      brand === 'hevm' ||
+      brand === 'hevs' ||
+      brand === 'mif1' ||
+      brand === 'msf1'
+    ) {
+      return 'heic';
+    }
+  }
+  return null;
+}
+
 export function clampCoverPositionY(value: number | undefined | null): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 50;
   return Math.max(0, Math.min(100, Math.round(value)));

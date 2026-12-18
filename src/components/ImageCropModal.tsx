@@ -50,7 +50,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     void loadImageElementFromFile(file)
       .then(({ image, objectUrl }) => {
         if (!active) {
-          URL.revokeObjectURL(objectUrl);
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
           return;
         }
         urlToRevoke = objectUrl;

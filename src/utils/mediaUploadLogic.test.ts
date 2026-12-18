@@ -4,6 +4,7 @@ import {
   clampCoverPositionY,
   computeCropSourceRect,
   computeResizedDimensions,
+  detectClientImageContainerFromBytes,
   formatStorageUploadError,
   MEDIA_LIMITS,
   validateImageFileCandidate,
@@ -124,4 +125,33 @@ test('formatStorageUploadError explains missing bucket/storage-unknown and permi
 
   const unauth = formatStorageUploadError({ code: 'storage/unauthenticated' });
   assert.match(unauth, /sign in/i);
+});
+
+test('detectClientImageContainerFromBytes identifies JPEG, PNG, WebP, and HEIC/HEIF headers', () => {
+  assert.equal(
+    detectClientImageContainerFromBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    'image/jpeg',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]),
+    ),
+    'image/png',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('RIFFxxxxWEBP')),
+    'image/webp',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('\x00\x00\x00\x18ftypheic')),
+    'heic',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('\x00\x00\x00\x18ftypmif1')),
+    'heic',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('not-an-image-file')),
+    null,
+  );
 });
