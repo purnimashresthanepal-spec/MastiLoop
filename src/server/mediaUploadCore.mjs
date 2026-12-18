@@ -1,0 +1,580 @@
+import crypto from 'node:crypto';
+
+export const ALLOWED_UPLOAD_FOLDERS = ['avatars', 'covers', 'posts', 'statuses'];
+export const CLOUDINARY_PUBLIC_PREFIX = 'mastiloop';
+export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB decoded (fits under Vercel 4.5 MB body cap after base64)
+export const MAX_DOWNLOAD_URL_LENGTH = 512;
+export const MAX_STORAGE_PATH_LENGTH = 256;
+
+const ALLOWED_FOLDER_SET = new Set(ALLOWED_UPLOAD_FOLDERS);
+const SAFE_UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,96}$/;
+const OWNED_PUBLIC_ID_PATTERN =
+  /^mastiloop\/(avatars|covers|posts|statuses)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
+const DATA_URL_PATTERN = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
+const ALLOWED_CLOUDINARY_ORIGIN = 'https://res.cloudinary.com/';
+
+/**
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function getCloudinaryConfig(env = process.env) {
+  const cloudName = String(env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const apiKey = String(env.CLOUDINARY_API_KEY || '').trim();
+  const apiSecret = String(env.CLOUDINARY_API_SECRET || '').trim();
+  return {
+    configured: Boolean(cloudName && apiKey && apiSecret),
+    cloudName,
+    apiKey,
+    apiSecret,
+  };
+}
+
+/**
+ * @param {unknown} docId
+ * @returns {string}
+ */
+export function sanitizeDocId(docId) {
+  const cleaned = String(docId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 96);
+  return cleaned || `img_${Date.now().toString(36)}`;
+}
+
+/**
+ * @param {string} folder
+ * @param {string} uid
+ * @param {unknown} docId
+ * @returns {string}
+ */
+export function buildCloudinaryPublicId(folder, uid, docId) {
+  if (!ALLOWED_FOLDER_SET.has(folder)) {
+    throw new Error('Invalid upload folder.');
+  }
+  if (!SAFE_UID_PATTERN.test(uid)) {
+    throw new Error('Invalid user identifier.');
+  }
+  const safeId = sanitizeDocId(docId);
+  if (!SAFE_DOC_ID_PATTERN.test(safeId)) {
+    throw new Error('Invalid document identifier.');
+  }
+  return `${CLOUDINARY_PUBLIC_PREFIX}/${folder}/${uid}/${safeId}`;
+}
+
+/**
+ * Extracts a validated Cloudinary public_id from either `cloudinary:<publicId>`
+ * or a full `https://res.cloudinary.com/.../image/upload/...` URL.
+ * @param {unknown} pathOrUrl
+ * @returns {string | null}
+ */
+export function extractCloudinaryPublicId(pathOrUrl) {
+  if (typeof pathOrUrl !== 'string') return null;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return null;
+
+  let candidate = '';
+  if (trimmed.startsWith('cloudinary:')) {
+    candidate = trimmed.slice('cloudinary:'.length).trim();
+  } else if (trimmed.startsWith(ALLOWED_CLOUDINARY_ORIGIN)) {
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    const marker = '/image/upload/';
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx === -1) return null;
+    const afterUpload = parsed.pathname.slice(idx + marker.length);
+    const prefixToken = `${CLOUDINARY_PUBLIC_PREFIX}/`;
+    const prefixIdx = afterUpload.indexOf(prefixToken);
+    if (prefixIdx === -1) return null;
+    candidate = afterUpload
+      .slice(prefixIdx)
+      .replace(/\.(jpe?g|png|webp)$/i, '');
+  } else {
+    return null;
+  }
+
+  if (!OWNED_PUBLIC_ID_PATTERN.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * @param {string | null} publicId
+ * @param {string} uid
+ * @returns {boolean}
+ */
+export function isOwnedCloudinaryPublicId(publicId, uid) {
+  if (!publicId || !SAFE_UID_PATTERN.test(uid)) return false;
+  const match = OWNED_PUBLIC_ID_PATTERN.exec(publicId);
+  if (!match) return false;
+  return match[2] === uid;
+}
+
+/**
+ * Validates real image bytes by magic header instead of trusting MIME strings.
+ * @param {Buffer} buffer
+ * @returns {'image/jpeg' | 'image/png' | 'image/webp' | null}
+ */
+export function detectImageMimeFromBytes(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/**
+ * @param {unknown} rawDataUrl
+ * @param {number} [maxBytes]
+ */
+export function parseImageDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
+  if (typeof rawDataUrl !== 'string' || !rawDataUrl.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Please select a valid JPG, PNG, or WebP photo.',
+    };
+  }
+  const match = DATA_URL_PATTERN.exec(rawDataUrl.trim());
+  if (!match) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Unsupported image format. Only JPG, PNG, and WebP images are allowed.',
+    };
+  }
+  const declared = match[1].toLowerCase() === 'jpg' ? 'image/jpeg' : `image/${match[1].toLowerCase()}`;
+  const base64Body = match[2].replace(/\s+/g, '');
+  if (!base64Body) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Image data is empty.',
+    };
+  }
+
+  // Reject oversized base64 before allocating full decode buffer
+  const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
+  if (estimatedBytes > maxBytes + 64) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'Photo is too large to upload (max 3 MB). Please choose a smaller photo.',
+    };
+  }
+
+  const buffer = Buffer.from(base64Body, 'base64');
+  if (buffer.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Could not read image data.',
+    };
+  }
+  if (buffer.length > maxBytes) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'Photo is too large to upload (max 3 MB). Please choose a smaller photo.',
+    };
+  }
+
+  const detectedMime = detectImageMimeFromBytes(buffer);
+  if (!detectedMime) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'The uploaded file is not a valid JPG, PNG, or WebP image.',
+    };
+  }
+  if (detectedMime !== declared) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Image file content does not match its declared format.',
+    };
+  }
+
+  return {
+    ok: true,
+    buffer,
+    mimeType: detectedMime,
+    normalizedDataUrl: `data:${detectedMime};base64,${buffer.toString('base64')}`,
+  };
+}
+
+/**
+ * Generates Cloudinary SHA-1 signature over sorted non-empty parameter pairs.
+ * @param {Record<string, string | number | boolean | undefined | null>} params
+ * @param {string} apiSecret
+ * @returns {string}
+ */
+export function signCloudinaryParams(params, apiSecret) {
+  const excluded = new Set(['file', 'cloud_name', 'resource_type', 'api_key', 'signature']);
+  const pairs = Object.keys(params)
+    .filter((key) => {
+      if (excluded.has(key)) return false;
+      const value = params[key];
+      return value !== undefined && value !== null && String(value) !== '';
+    })
+    .sort()
+    .map((key) => `${key}=${String(params[key])}`);
+  return crypto
+    .createHash('sha1')
+    .update(`${pairs.join('&')}${apiSecret}`)
+    .digest('hex');
+}
+
+/**
+ * Verifies a Firebase Auth ID token server-side via Identity Toolkit REST API.
+ * Enforces `emailVerified === true` without requiring Admin SDK IAM privileges.
+ * @param {string | undefined} authHeader
+ * @param {string | undefined} firebaseApiKey
+ * @param {typeof fetch} [fetchImpl]
+ */
+export async function verifyFirebaseIdToken(
+  authHeader,
+  firebaseApiKey,
+  fetchImpl = fetch,
+) {
+  if (!authHeader || typeof authHeader !== 'string') {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Please sign in before uploading photos.',
+    };
+  }
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const idToken = match ? match[1].trim() : '';
+  if (!idToken || idToken.length > 8192) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid sign-in session. Please sign in again.',
+    };
+  }
+  if (!firebaseApiKey || typeof firebaseApiKey !== 'string') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Authentication verification is not configured on the server.',
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      error: 'Could not verify your account right now. Please try again.',
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your sign-in session has expired. Please sign in again.',
+    };
+  }
+
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      error: 'Unexpected response while verifying your account.',
+    };
+  }
+
+  const user = Array.isArray(data?.users) ? data.users[0] : null;
+  const uid = typeof user?.localId === 'string' ? user.localId.trim() : '';
+  if (!uid || !SAFE_UID_PATTERN.test(uid)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid sign-in session. Please sign in again.',
+    };
+  }
+  if (user?.disabled === true) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'This account is currently disabled.',
+    };
+  }
+  if (user?.emailVerified !== true) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Please verify your email address before uploading photos.',
+    };
+  }
+
+  return {
+    ok: true,
+    uid,
+    email: typeof user.email === 'string' ? user.email : '',
+  };
+}
+
+/**
+ * Shared handler used by both Express (`server.ts`) and Vercel (`api/upload.mjs`).
+ * @param {{
+ *   method?: string;
+ *   headers?: Record<string, string | string[] | undefined>;
+ *   body?: Record<string, unknown> | null;
+ *   env?: Record<string, string | undefined>;
+ *   firebaseApiKey?: string;
+ *   fetchImpl?: typeof fetch;
+ *   nowMs?: number;
+ * }} params
+ * @returns {Promise<{ status: number; json: Record<string, unknown> | null }>}
+ */
+export async function handleUploadRequest({
+  method,
+  headers = {},
+  body = null,
+  env = process.env,
+  firebaseApiKey,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+}) {
+  const upperMethod = String(method || '').toUpperCase();
+  if (upperMethod === 'OPTIONS') {
+    return { status: 204, json: null };
+  }
+  if (upperMethod !== 'POST' && upperMethod !== 'DELETE') {
+    return { status: 405, json: { error: 'Method not allowed.' } };
+  }
+
+  const rawAuthHeader =
+    headers.authorization ?? headers.Authorization ?? '';
+  const authHeader = Array.isArray(rawAuthHeader) ? rawAuthHeader[0] : String(rawAuthHeader || '');
+
+  const authCheck = await verifyFirebaseIdToken(authHeader, firebaseApiKey, fetchImpl);
+  if (!authCheck.ok) {
+    return { status: authCheck.status, json: { error: authCheck.error } };
+  }
+
+  const cfg = getCloudinaryConfig(env);
+  if (!cfg.configured) {
+    return {
+      status: 503,
+      json: {
+        code: 'cloudinary-not-configured',
+        error:
+          'Free photo hosting is not configured yet. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in your server environment variables.',
+      },
+    };
+  }
+
+  const safeBody = body && typeof body === 'object' ? body : {};
+  const timestamp = Math.floor(nowMs / 1000);
+
+  if (upperMethod === 'DELETE') {
+    const rawTarget = safeBody.storagePath ?? safeBody.url ?? safeBody.pathOrUrl;
+    const publicId = extractCloudinaryPublicId(rawTarget);
+    if (!publicId || !isOwnedCloudinaryPublicId(publicId, authCheck.uid)) {
+      return {
+        status: 403,
+        json: { error: 'You can only delete your own uploaded photos.' },
+      };
+    }
+
+    const destroyParams = {
+      invalidate: 'true',
+      public_id: publicId,
+      timestamp,
+    };
+    const signature = signCloudinaryParams(destroyParams, cfg.apiSecret);
+    const form = new URLSearchParams({
+      public_id: publicId,
+      timestamp: String(timestamp),
+      invalidate: 'true',
+      api_key: cfg.apiKey,
+      signature,
+    });
+
+    let response;
+    try {
+      response = await fetchImpl(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/destroy`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+    } catch {
+      return { status: 502, json: { error: 'Could not reach photo storage to remove this photo.' } };
+    }
+
+    if (!response.ok) {
+      return { status: 502, json: { error: 'Failed to delete photo from storage.' } };
+    }
+
+    let resultJson = null;
+    try {
+      resultJson = await response.json();
+    } catch {
+      resultJson = null;
+    }
+    const resultStatus = String(resultJson?.result || '').toLowerCase();
+    return {
+      status: 200,
+      json: { ok: true, deleted: resultStatus === 'ok' },
+    };
+  }
+
+  // POST upload
+  const folder = String(safeBody.folder || '').trim();
+  if (!ALLOWED_FOLDER_SET.has(folder)) {
+    return {
+      status: 400,
+      json: { error: 'Invalid upload destination folder.' },
+    };
+  }
+
+  const parsedImage = parseImageDataInput(safeBody.imageDataUrl ?? safeBody.image);
+  if (!parsedImage.ok) {
+    return { status: parsedImage.status, json: { error: parsedImage.error } };
+  }
+
+  let publicId;
+  try {
+    // Always bind path owner to the verified token UID, never client-supplied uid.
+    publicId = buildCloudinaryPublicId(folder, authCheck.uid, safeBody.docId);
+  } catch (err) {
+    return {
+      status: 400,
+      json: { error: err instanceof Error ? err.message : 'Invalid upload parameters.' },
+    };
+  }
+
+  const storagePath = `cloudinary:${publicId}`;
+  if (storagePath.length > MAX_STORAGE_PATH_LENGTH) {
+    return {
+      status: 400,
+      json: { error: 'Upload identifier is too long.' },
+    };
+  }
+
+  const signParams = {
+    overwrite: 'true',
+    public_id: publicId,
+    timestamp,
+  };
+  const signature = signCloudinaryParams(signParams, cfg.apiSecret);
+  const form = new URLSearchParams({
+    file: parsedImage.normalizedDataUrl,
+    api_key: cfg.apiKey,
+    timestamp: String(timestamp),
+    public_id: publicId,
+    overwrite: 'true',
+    signature,
+  });
+
+  let response;
+  try {
+    response = await fetchImpl(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(20000),
+      },
+    );
+  } catch {
+    return {
+      status: 502,
+      json: { error: 'Photo upload timed out. Please check your connection and try again.' },
+    };
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const providerMessage =
+      typeof payload?.error?.message === 'string'
+        ? payload.error.message.slice(0, 180)
+        : '';
+    if (response.status === 401 || response.status === 403) {
+      return {
+        status: 502,
+        json: {
+          error:
+            'Photo hosting credentials were rejected. Please double-check your Cloudinary Cloud name, API Key, and API Secret.',
+        },
+      };
+    }
+    return {
+      status: 502,
+      json: {
+        error: providerMessage
+          ? `Photo upload failed: ${providerMessage}`
+          : 'Photo hosting could not save your image right now. Please try again.',
+      },
+    };
+  }
+
+  const secureUrl = typeof payload?.secure_url === 'string' ? payload.secure_url.trim() : '';
+  if (!secureUrl.startsWith(ALLOWED_CLOUDINARY_ORIGIN) || secureUrl.length > MAX_DOWNLOAD_URL_LENGTH) {
+    return {
+      status: 502,
+      json: { error: 'Photo hosting returned an unexpected image URL.' },
+    };
+  }
+
+  return {
+    status: 200,
+    json: {
+      ok: true,
+      downloadUrl: secureUrl,
+      storagePath,
+    },
+  };
+}

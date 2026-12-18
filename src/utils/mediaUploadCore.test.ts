@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {
+  buildCloudinaryPublicId,
+  detectImageMimeFromBytes,
+  extractCloudinaryPublicId,
+  getCloudinaryConfig,
+  handleUploadRequest,
+  isOwnedCloudinaryPublicId,
+  MAX_UPLOAD_BYTES,
+  parseImageDataInput,
+  sanitizeDocId,
+  signCloudinaryParams,
+  verifyFirebaseIdToken,
+} from '../server/mediaUploadCore.mjs';
+
+const VALID_JPEG = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
+]);
+const VALID_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+const VALID_WEBP = Buffer.concat([
+  Buffer.from('RIFF', 'ascii'),
+  Buffer.from([0x24, 0x00, 0x00, 0x00]),
+  Buffer.from('WEBP', 'ascii'),
+  Buffer.from('VP8 ', 'ascii'),
+]);
+
+const TEST_ENV = {
+  CLOUDINARY_CLOUD_NAME: 'demo-cloud',
+  CLOUDINARY_API_KEY: '1234567890',
+  CLOUDINARY_API_SECRET: 'test-secret-value',
+};
+
+function makeAuthFetch(user: Record<string, unknown> | null, ok = true): typeof fetch {
+  return (async () =>
+    new Response(
+      JSON.stringify(user ? { users: [user] } : { error: { message: 'INVALID_ID_TOKEN' } }),
+      {
+        status: ok ? 200 : 400,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    )) as typeof fetch;
+}
+
+test('getCloudinaryConfig reports configured only when all 3 server env vars exist', () => {
+  assert.equal(getCloudinaryConfig({}).configured, false);
+  assert.equal(
+    getCloudinaryConfig({ CLOUDINARY_CLOUD_NAME: 'a', CLOUDINARY_API_KEY: 'b' }).configured,
+    false,
+  );
+  assert.equal(getCloudinaryConfig(TEST_ENV).configured, true);
+});
+
+test('sanitizeDocId, buildCloudinaryPublicId, extractCloudinaryPublicId, and ownership checks', () => {
+  assert.equal(sanitizeDocId('../bad/id!! 123'), 'badid123');
+  assert.equal(
+    buildCloudinaryPublicId('posts', 'user_123', 'post-abc'),
+    'mastiloop/posts/user_123/post-abc',
+  );
+  assert.throws(() => buildCloudinaryPublicId('other', 'user_123', 'post-abc'));
+  assert.throws(() => buildCloudinaryPublicId('posts', '../evil', 'post-abc'));
+
+  assert.equal(
+    extractCloudinaryPublicId('cloudinary:mastiloop/posts/user_123/post-abc'),
+    'mastiloop/posts/user_123/post-abc',
+  );
+  assert.equal(
+    extractCloudinaryPublicId(
+      'https://res.cloudinary.com/demo-cloud/image/upload/v1734567890/mastiloop/avatars/user_123/avatar-1.jpg',
+    ),
+    'mastiloop/avatars/user_123/avatar-1',
+  );
+  assert.equal(
+    extractCloudinaryPublicId(
+      'https://evil.example.com/demo-cloud/image/upload/v1/mastiloop/posts/user_123/post-abc.jpg',
+    ),
+    null,
+  );
+  assert.equal(
+    extractCloudinaryPublicId('cloudinary:mastiloop/posts/user_123/../other'),
+    null,
+  );
+
+  assert.equal(isOwnedCloudinaryPublicId('mastiloop/posts/user_123/p1', 'user_123'), true);
+  assert.equal(isOwnedCloudinaryPublicId('mastiloop/posts/user_123/p1', 'user_999'), false);
+});
+
+test('detectImageMimeFromBytes and parseImageDataInput enforce real image magic headers and size caps', () => {
+  assert.equal(detectImageMimeFromBytes(VALID_JPEG), 'image/jpeg');
+  assert.equal(detectImageMimeFromBytes(VALID_PNG), 'image/png');
+  assert.equal(detectImageMimeFromBytes(VALID_WEBP), 'image/webp');
+  assert.equal(detectImageMimeFromBytes(Buffer.from('<script>alert(1)</script>')), null);
+
+  const validDataUrl = `data:image/jpeg;base64,${VALID_JPEG.toString('base64')}`;
+  const parsed = parseImageDataInput(validDataUrl);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.mimeType, 'image/jpeg');
+  }
+
+  // Spoofed PNG payload declared as JPEG must fail
+  const spoofed = `data:image/jpeg;base64,${VALID_PNG.toString('base64')}`;
+  assert.equal(parseImageDataInput(spoofed).ok, false);
+
+  // Script disguised as JPEG must fail
+  const fakeImg = `data:image/jpeg;base64,${Buffer.from('not an image at all').toString('base64')}`;
+  assert.equal(parseImageDataInput(fakeImg).ok, false);
+
+  // Oversized payload must return 413
+  const oversized = Buffer.concat([VALID_JPEG, Buffer.alloc(MAX_UPLOAD_BYTES + 128)]);
+  const oversizedRes = parseImageDataInput(`data:image/jpeg;base64,${oversized.toString('base64')}`);
+  assert.equal(oversizedRes.ok, false);
+  if (!oversizedRes.ok) {
+    assert.equal(oversizedRes.status, 413);
+  }
+});
+
+test('signCloudinaryParams matches deterministic SHA-1 Cloudinary signing spec', () => {
+  const signature = signCloudinaryParams(
+    {
+      timestamp: 1700000000,
+      public_id: 'mastiloop/posts/u1/p1',
+      overwrite: 'true',
+      api_key: 'ignored',
+      file: 'ignored',
+      empty: '',
+    },
+    'mysecret',
+  );
+  const expected = crypto
+    .createHash('sha1')
+    .update('overwrite=true&public_id=mastiloop/posts/u1/p1&timestamp=1700000000mysecret')
+    .digest('hex');
+  assert.equal(signature, expected);
+});
+
+test('verifyFirebaseIdToken enforces bearer format and emailVerified === true', async () => {
+  const missing = await verifyFirebaseIdToken('', 'fake-key', makeAuthFetch(null));
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 401);
+
+  const unverified = await verifyFirebaseIdToken(
+    'Bearer tok',
+    'fake-key',
+    makeAuthFetch({ localId: 'u1', email: 'a@b.com', emailVerified: false }),
+  );
+  assert.equal(unverified.ok, false);
+  assert.equal(unverified.status, 403);
+
+  const valid = await verifyFirebaseIdToken(
+    'Bearer tok',
+    'fake-key',
+    makeAuthFetch({ localId: 'user_abc', email: 'a@b.com', emailVerified: true }),
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.uid, 'user_abc');
+  }
+});
+
+test('handleUploadRequest rejects unauthenticated, returns 503 when unconfigured, signs upload, and blocks cross-user delete', async () => {
+  // 1. Wrong method -> 405
+  const methodRes = await handleUploadRequest({ method: 'GET', firebaseApiKey: 'key' });
+  assert.equal(methodRes.status, 405);
+
+  // 2. Unauthenticated -> 401
+  const unauthRes = await handleUploadRequest({
+    method: 'POST',
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    body: {},
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // 3. Missing Cloudinary env vars -> 503 with clear setup hint
+  const unconfiguredRes = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: {},
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+  assert.equal(unconfiguredRes.status, 503);
+  assert.match(String(unconfiguredRes.json?.error || ''), /CLOUDINARY_CLOUD_NAME/);
+
+  // 4. Signed upload binds owner strictly to token UID, ignoring spoofed body.uid
+  const capturedCalls: Array<{ url: string; body: string }> = [];
+  const uploadFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const bodyText = String(init?.body || '');
+    capturedCalls.push({ url, body: bodyText });
+    if (url.includes('identitytoolkit.googleapis.com')) {
+      return new Response(
+        JSON.stringify({ users: [{ localId: 'owner_1', email: 'a@b.com', emailVerified: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        secure_url:
+          'https://res.cloudinary.com/demo-cloud/image/upload/v1700000000/mastiloop/posts/owner_1/post_99.jpg',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const uploadRes = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    nowMs: 1700000000000,
+    body: {
+      folder: 'posts',
+      uid: 'spoofed_uid',
+      docId: 'post_99',
+      imageDataUrl: `data:image/jpeg;base64,${VALID_JPEG.toString('base64')}`,
+    },
+    fetchImpl: uploadFetch,
+  });
+  assert.equal(uploadRes.status, 200);
+  assert.equal(uploadRes.json?.storagePath, 'cloudinary:mastiloop/posts/owner_1/post_99');
+  assert.match(String(uploadRes.json?.downloadUrl || ''), /^https:\/\/res\.cloudinary\.com\//);
+  const cloudinaryBody = new URLSearchParams(capturedCalls[1].body);
+  assert.equal(cloudinaryBody.get('public_id'), 'mastiloop/posts/owner_1/post_99');
+  assert.equal(
+    cloudinaryBody.get('signature'),
+    signCloudinaryParams(
+      { overwrite: 'true', public_id: 'mastiloop/posts/owner_1/post_99', timestamp: 1700000000 },
+      TEST_ENV.CLOUDINARY_API_SECRET,
+    ),
+  );
+
+  // 5. Cross-user delete -> 403
+  const deleteOtherRes = await handleUploadRequest({
+    method: 'DELETE',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    body: { storagePath: 'cloudinary:mastiloop/posts/someone_else/post_1' },
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+  assert.equal(deleteOtherRes.status, 403);
+});

@@ -1,10 +1,4 @@
-import {
-  deleteObject,
-  getDownloadURL,
-  ref,
-  uploadBytes,
-} from 'firebase/storage';
-import { auth, storage } from '../firebase';
+import { auth } from '../firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   computeCropSourceRect,
@@ -15,6 +9,8 @@ import {
 } from '../utils/mediaUploadLogic';
 
 export type StorageFolder = 'avatars' | 'covers' | 'posts' | 'statuses';
+
+const CLOUDINARY_SAFE_BLOB_BYTES = 2.8 * 1024 * 1024; // Keeps base64 JSON under Vercel 4.5 MB limit
 
 export interface ProcessedImageResult {
   blob: Blob;
@@ -63,7 +59,7 @@ export function blobToPreviewDataUrl(blob: Blob): Promise<string> {
 async function encodeCanvasUnderByteLimit(
   canvas: HTMLCanvasElement,
   initialQuality = 0.86,
-  maxBytes = MEDIA_LIMITS.MAX_UPLOAD_BYTES,
+  maxBytes = CLOUDINARY_SAFE_BLOB_BYTES,
 ): Promise<Blob> {
   const qualities = [initialQuality, 0.78, 0.68, 0.56];
   for (const quality of qualities) {
@@ -78,7 +74,7 @@ async function encodeCanvasUnderByteLimit(
     canvas.toBlob((result) => resolve(result), 'image/jpeg', 0.48),
   );
   if (!fallback || fallback.size === 0 || fallback.size > maxBytes) {
-    throw new Error('Processed image is still larger than 5 MB. Please pick a smaller image.');
+    throw new Error('Processed image is still too large to upload. Please pick a smaller image.');
   }
   return fallback;
 }
@@ -184,22 +180,74 @@ export async function uploadCompressedImageToStorage(params: {
   uid: string;
   docId: string;
 }): Promise<{ downloadUrl: string; storagePath: string }> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
     throw new Error('Please sign in with a verified account before uploading photos.');
   }
-  const safeId = params.docId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96) || `img_${Date.now()}`;
-  const storagePath = `${params.folder}/${params.uid}/${safeId}.jpg`;
-  const storageRef = ref(storage, storagePath);
-  try {
-    const snapshot = await uploadBytes(storageRef, params.blob, {
-      contentType: 'image/jpeg',
-      cacheControl: 'public, max-age=86400',
-    });
-    const downloadUrl = await getDownloadURL(snapshot.ref);
-    return { downloadUrl, storagePath };
-  } catch (error) {
-    throw new Error(formatStorageUploadError(error));
+  if (params.blob.size > 3 * 1024 * 1024) {
+    throw new Error('Processed image is too large to upload (max 3 MB). Please choose a smaller photo.');
   }
+
+  const safeId = params.docId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96) || `img_${Date.now()}`;
+  const [idToken, imageDataUrl] = await Promise.all([
+    currentUser.getIdToken(),
+    blobToPreviewDataUrl(params.blob),
+  ]);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        imageDataUrl,
+        folder: params.folder,
+        docId: safeId,
+      }),
+    });
+  } catch {
+    throw new Error('Could not reach the photo upload server. Please check your connection and try again.');
+  }
+
+  let payload: { downloadUrl?: unknown; storagePath?: unknown; error?: unknown } | null = null;
+  try {
+    payload = (await response.json()) as {
+      downloadUrl?: unknown;
+      storagePath?: unknown;
+      error?: unknown;
+    };
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const serverError =
+      payload && typeof payload.error === 'string' ? payload.error.trim() : '';
+    if (serverError) {
+      throw new Error(serverError);
+    }
+    if (response.status === 413) {
+      throw new Error('Photo is too large to upload. Please pick a smaller image.');
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Please sign in again with your verified account before uploading photos.');
+    }
+    throw new Error('Could not upload your photo right now. Please try again.');
+  }
+
+  const downloadUrl =
+    payload && typeof payload.downloadUrl === 'string' ? payload.downloadUrl.trim() : '';
+  const storagePath =
+    payload && typeof payload.storagePath === 'string' ? payload.storagePath.trim() : '';
+
+  if (!downloadUrl || !storagePath) {
+    throw new Error('Photo upload returned an incomplete response. Please try again.');
+  }
+
+  return { downloadUrl, storagePath };
 }
 
 export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null): Promise<void> {
@@ -207,17 +255,25 @@ export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null):
   const trimmed = pathOrUrl.trim();
   if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return;
 
-  const isStoragePath = /^(avatars|covers|posts|statuses)\//.test(trimmed);
-  const isFirebaseUrl = trimmed.includes('firebasestorage.googleapis.com') || trimmed.startsWith('gs://');
-  if (!isStoragePath && !isFirebaseUrl) return;
+  const isCloudinaryManaged =
+    trimmed.startsWith('cloudinary:mastiloop/') ||
+    (trimmed.startsWith('https://res.cloudinary.com/') && trimmed.includes('/mastiloop/'));
+  if (!isCloudinaryManaged) return;
+
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return;
 
   try {
-    const targetRef = ref(storage, trimmed);
-    await deleteObject(targetRef);
-  } catch (error) {
-    const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    if (!message.includes('object-not-found')) {
-      console.warn('Could not clean up Firebase Storage object:', trimmed, error);
-    }
+    const idToken = await currentUser.getIdToken();
+    await fetch('/api/upload', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ storagePath: trimmed }),
+    });
+  } catch {
+    // Non-blocking cleanup failure
   }
 }

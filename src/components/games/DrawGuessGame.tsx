@@ -7,7 +7,6 @@ import {
   Paintbrush,
   RefreshCw,
   Send,
-  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-react';
@@ -468,8 +467,7 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
                 className="game-pop-in pointer-events-none absolute inset-0 flex items-center justify-center bg-[#140F26]/55 backdrop-blur-[2px]"
               >
                 <div className="rounded-3xl border-2 border-[#FFC857] bg-gradient-to-br from-[#2BAE7B] to-[#1A8D61] px-7 py-5 text-center shadow-2xl">
-                  <p className="inline-flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider text-[#FFD982]">
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <p className="text-sm font-bold uppercase tracking-wider text-[#FFD982]">
                     Awesome sketch!
                   </p>
                   <p className="mt-1 font-display text-3xl font-extrabold text-white">

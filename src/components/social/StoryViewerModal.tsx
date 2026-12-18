@@ -170,7 +170,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         </div>
 
         {/* Image viewport */}
-        <div className="relative flex min-h-[300px] flex-1 items-center justify-center bg-black/40">
+        <div className="relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden bg-black/55">
           {!imgLoaded && (
             <div className="absolute inset-0 animate-pulse bg-white/10" />
           )}
@@ -180,7 +180,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             alt={current.caption || `${group.authorName} status`}
             referrerPolicy="no-referrer"
             onLoad={() => setLoadedStatusId(current.id)}
-            className={`max-h-[60vh] w-full object-contain transition-opacity duration-200 ${
+            className={`max-h-[68dvh] h-auto w-auto max-w-full object-contain transition-opacity duration-200 ${
               imgLoaded ? 'opacity-100' : 'opacity-0'
             }`}
           />

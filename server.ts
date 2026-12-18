@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import { createTurnService } from './src/server/turnServer.ts';
+import { handleUploadRequest } from './src/server/mediaUploadCore.mjs';
 
 dotenv.config();
 
@@ -61,6 +62,42 @@ function isValidChannelId(value: unknown): value is string {
 
 async function startServer() {
   const app = express();
+
+  let firebaseApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+  if (!firebaseApiKey) {
+    try {
+      const cfgRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+      const cfgJson = JSON.parse(cfgRaw) as { apiKey?: unknown };
+      if (typeof cfgJson.apiKey === 'string') {
+        firebaseApiKey = cfgJson.apiKey.trim();
+      }
+    } catch {
+      firebaseApiKey = '';
+    }
+  }
+
+  // Scoped higher body limit solely for authenticated image uploads (keeps global JSON limit at 64kb).
+  app.use('/api/upload', express.json({ limit: '6mb' }));
+  app.all('/api/upload', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await handleUploadRequest({
+        method: req.method,
+        headers: req.headers,
+        body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
+        env: process.env,
+        firebaseApiKey,
+      });
+      if (result.json === null) {
+        res.status(result.status).end();
+        return;
+      }
+      res.status(result.status).json(result.json);
+    } catch {
+      res.status(500).json({ error: 'Could not process photo upload right now.' });
+    }
+  });
+
   app.use(express.json({ limit: '64kb' }));
 
   const server = http.createServer(app);

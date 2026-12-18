@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Gamepad2, Lock, Sparkles, UserCheck, Users, X } from 'lucide-react';
+import { Gamepad2, Lock, UserCheck, Users, X } from 'lucide-react';
 import { GAME_CATALOG } from '../data/seedData';
 import type { GameId, Person, TwoTruthsItem, UserProfile } from '../types';
 import { getGameDisplayTitle, type GameSessionRecord } from '../utils/gameSessionLogic';
@@ -149,8 +149,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           aria-label="Pending game invites"
           className="rounded-[20px] border border-[#6C4CF1]/30 bg-gradient-to-r from-[#F3F0FF] to-[#EAFBF9] p-4 space-y-3"
         >
-          <p className="flex items-center gap-1.5 text-sm font-semibold text-[#201C2B]">
-            <Sparkles className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+          <p className="text-sm font-semibold text-[#201C2B]">
             Friend game invites waiting
           </p>
           <div className="space-y-2">

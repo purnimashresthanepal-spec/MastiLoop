@@ -98,32 +98,34 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         <span className="text-xs font-medium text-[#716D7D]">Disappears after 24h</span>
       </div>
 
-      <div className="flex items-start gap-4 overflow-x-auto pb-1">
+      <div className="flex items-start gap-3.5 overflow-x-auto px-0.5 py-1.5">
         <button
           type="button"
           onClick={() => setComposerOpen(true)}
           data-testid="add-status-button"
           aria-label="Add a 24-hour photo status"
-          className="flex w-16 shrink-0 flex-col items-center gap-1.5 text-center group"
+          className="flex w-[74px] shrink-0 flex-col items-center gap-1.5 text-center group"
         >
-          <span className="relative inline-flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-[#6C4CF1]/60 bg-[#F3F0FF] text-[#6C4CF1] transition-colors group-hover:bg-[#E8E2FF]">
-            {profile.photoURL ? (
-              <Avatar
-                initials={profile.avatarInitials}
-                color={profile.avatarColor}
-                photoUrl={profile.photoURL}
-                size="xl"
-                shape="circle"
-                alt={profile.displayName}
-              />
-            ) : (
-              <Plus className="h-6 w-6" aria-hidden="true" />
-            )}
-            <span className="absolute -bottom-0.5 -right-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[#6C4CF1] text-white shadow-xs">
+          <span className="relative inline-flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-full border-2 border-dashed border-[#6C4CF1]/60 bg-[#F3F0FF] p-[3px] text-[#6C4CF1] transition-colors group-hover:bg-[#E8E2FF]">
+            <span className="inline-flex h-16 w-16 items-center justify-center overflow-hidden rounded-full">
+              {profile.photoURL ? (
+                <Avatar
+                  initials={profile.avatarInitials}
+                  color={profile.avatarColor}
+                  photoUrl={profile.photoURL}
+                  size="xl"
+                  shape="circle"
+                  alt={profile.displayName}
+                />
+              ) : (
+                <Plus className="h-6 w-6" aria-hidden="true" />
+              )}
+            </span>
+            <span className="absolute bottom-0 right-0 inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[#6C4CF1] text-white shadow-xs">
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </span>
-          <span className="w-full truncate text-xs font-semibold text-[#201C2B]">
+          <span className="w-full truncate text-xs font-semibold leading-tight text-[#201C2B]">
             Your status
           </span>
         </button>
@@ -137,16 +139,16 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               onClick={() => onSelectGroup(group)}
               data-testid={`story-ring-${group.authorUid}`}
               aria-label={`View ${isSelf ? 'your' : `${group.authorName}'s`} status (${group.statuses.length})`}
-              className="flex w-16 shrink-0 flex-col items-center gap-1.5 text-center"
+              className="flex w-[74px] shrink-0 flex-col items-center gap-1.5 text-center"
             >
               <span
-                className={`inline-flex rounded-full p-[3px] transition-transform hover:scale-105 ${
+                className={`inline-flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-full p-[3px] transition-transform hover:scale-105 ${
                   group.hasUnviewed || isSelf
                     ? 'bg-gradient-to-tr from-[#6C4CF1] via-[#8368F7] to-[#FF6B70]'
                     : 'bg-[#DDD7EE]'
                 }`}
               >
-                <span className="rounded-full bg-white p-[2px]">
+                <span className="inline-flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white p-[2px]">
                   <Avatar
                     initials={group.authorInitials}
                     color={group.avatarColor}
@@ -157,7 +159,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                   />
                 </span>
               </span>
-              <span className="w-full truncate text-xs font-medium text-[#201C2B]">
+              <span className="w-full truncate text-xs font-medium leading-tight text-[#201C2B]">
                 {isSelf ? 'Your story' : group.authorName}
               </span>
             </button>
@@ -194,11 +196,11 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
 
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
               {processedImage ? (
-                <div className="relative overflow-hidden rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]">
+                <div className="relative flex items-center justify-center overflow-hidden rounded-2xl border border-[#E7E3F3] bg-[#140F26]/90">
                   <img
                     src={processedImage.previewDataUrl}
                     alt="Status preview"
-                    className="max-h-72 w-full object-contain bg-[#201C2B]/5"
+                    className="max-h-[55dvh] w-auto max-w-full object-contain"
                   />
                   <button
                     type="button"

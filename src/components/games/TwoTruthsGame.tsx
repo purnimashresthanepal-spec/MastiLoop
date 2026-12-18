@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   ChevronRight,
   PlusCircle,
-  Sparkles,
   XCircle,
 } from 'lucide-react';
 import type { Person, TwoTruthsItem, UserProfile } from '../../types';
@@ -294,8 +293,7 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
             {evaluation && (
               <div className="game-pop-in rounded-2xl border border-white/15 bg-[#140F26]/75 p-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
-                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#FFD982]">
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <p className="text-sm font-bold text-[#FFD982]">
                     {evaluation.isCorrect
                       ? 'You spotted it!'
                       : 'Good guess — that one caught a few people!'}

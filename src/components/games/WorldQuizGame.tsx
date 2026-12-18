@@ -6,7 +6,6 @@ import {
   Clock,
   Flame,
   RotateCcw,
-  Sparkles,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -269,8 +268,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
             <span className="inline-flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-[#FFC857] to-[#FF9D42] text-[#201C2B] shadow-xl">
               <Trophy className="h-10 w-10" aria-hidden="true" />
             </span>
-            <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#5CE6D9]">
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            <p className="text-sm font-semibold text-[#5CE6D9]">
               {matchWinner ? matchWinner.headline : 'Round complete'}
             </p>
             <h2 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
@@ -520,10 +518,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
                       Time ran out — here’s the cultural scoop
                     </>
                   ) : isCorrect ? (
-                    <>
-                      <Sparkles className="h-4 w-4 text-[#5BE3AB]" aria-hidden="true" />
-                      Spot on!
-                    </>
+                    'Spot on!'
                   ) : (
                     'Good try — now you know!'
                   )}

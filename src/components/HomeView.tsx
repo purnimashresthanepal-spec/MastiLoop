@@ -7,8 +7,8 @@ import {
   MessageCircleHeart,
   Phone,
   RefreshCw,
+  Gamepad2,
   Send,
-  Sparkles,
   UserPlus,
   Users,
   Video,
@@ -572,7 +572,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#E7E3F3] bg-white p-5">
             <div className="flex items-center gap-3">
               <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#FFF6DC] text-[#9A6B00]">
-                <Sparkles className="h-5 w-5" aria-hidden="true" />
+                <Gamepad2 className="h-5 w-5" aria-hidden="true" />
               </span>
               <div>
                 <h3 className="font-display text-base font-semibold text-[#201C2B]">
