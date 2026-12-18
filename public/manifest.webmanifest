@@ -4,6 +4,6 @@
   "description": "A world of good conversations, communities, and new friends — all in one playful place.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F8F7FC",
+  "background_color": "#0F0D18",
   "theme_color": "#6C4CF1"
 }

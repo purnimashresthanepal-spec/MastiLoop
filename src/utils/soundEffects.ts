@@ -1,4 +1,15 @@
-export type SoundEffectKind = 'tap' | 'quiz-correct' | 'confetti' | 'ring-outgoing' | 'ring-incoming';
+export type SoundEffectKind =
+  | 'tap'
+  | 'quiz-correct'
+  | 'quiz-wrong'
+  | 'card-flip'
+  | 'game-win'
+  | 'game-invite'
+  | 'timer-tick'
+  | 'match-found'
+  | 'confetti'
+  | 'ring-outgoing'
+  | 'ring-incoming';
 
 export interface ToneNote {
   frequency: number;
@@ -66,6 +77,129 @@ export function getSoundToneSpec(kind: SoundEffectKind): ToneNote[] {
         delaySeconds: 0.075,
         durationSeconds: 0.17,
         gain: 0.06,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'quiz-wrong') {
+    return [
+      {
+        frequency: 311.13, // Eb4
+        endFrequency: 246.94, // B3
+        delaySeconds: 0,
+        durationSeconds: 0.16,
+        gain: 0.05,
+        type: 'triangle',
+      },
+    ];
+  }
+
+  if (kind === 'card-flip') {
+    return [
+      {
+        frequency: 392,
+        endFrequency: 587.33,
+        delaySeconds: 0,
+        durationSeconds: 0.065,
+        gain: 0.035,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'timer-tick') {
+    return [
+      {
+        frequency: 880,
+        delaySeconds: 0,
+        durationSeconds: 0.04,
+        gain: 0.028,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'match-found') {
+    return [
+      {
+        frequency: 587.33, // D5
+        delaySeconds: 0,
+        durationSeconds: 0.1,
+        gain: 0.065,
+        type: 'triangle',
+      },
+      {
+        frequency: 783.99, // G5
+        delaySeconds: 0.07,
+        durationSeconds: 0.12,
+        gain: 0.07,
+        type: 'triangle',
+      },
+      {
+        frequency: 1174.66, // D6
+        delaySeconds: 0.14,
+        durationSeconds: 0.24,
+        gain: 0.075,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'game-invite') {
+    return [
+      {
+        frequency: 523.25, // C5
+        delaySeconds: 0,
+        durationSeconds: 0.12,
+        gain: 0.1,
+        type: 'triangle',
+      },
+      {
+        frequency: 659.25, // E5
+        delaySeconds: 0.11,
+        durationSeconds: 0.12,
+        gain: 0.11,
+        type: 'triangle',
+      },
+      {
+        frequency: 783.99, // G5
+        delaySeconds: 0.22,
+        durationSeconds: 0.22,
+        gain: 0.12,
+        type: 'sine',
+      },
+    ];
+  }
+
+  if (kind === 'game-win') {
+    return [
+      {
+        frequency: 523.25, // C5
+        delaySeconds: 0,
+        durationSeconds: 0.11,
+        gain: 0.07,
+        type: 'triangle',
+      },
+      {
+        frequency: 659.25, // E5
+        delaySeconds: 0.08,
+        durationSeconds: 0.11,
+        gain: 0.075,
+        type: 'triangle',
+      },
+      {
+        frequency: 783.99, // G5
+        delaySeconds: 0.16,
+        durationSeconds: 0.12,
+        gain: 0.08,
+        type: 'triangle',
+      },
+      {
+        frequency: 1046.5, // C6
+        delaySeconds: 0.25,
+        durationSeconds: 0.34,
+        gain: 0.085,
         type: 'sine',
       },
     ];
@@ -443,4 +577,28 @@ export function playQuizCorrectSound(): boolean {
 
 export function playConfettiSound(): boolean {
   return playSoundEffect('confetti');
+}
+
+export function playQuizWrongSound(): boolean {
+  return playSoundEffect('quiz-wrong');
+}
+
+export function playCardFlipSound(): boolean {
+  return playSoundEffect('card-flip');
+}
+
+export function playGameWinSound(): boolean {
+  return playSoundEffect('game-win');
+}
+
+export function playGameInviteSound(): boolean {
+  return playSoundEffect('game-invite');
+}
+
+export function playTimerTickSound(): boolean {
+  return playSoundEffect('timer-tick');
+}
+
+export function playMatchFoundSound(): boolean {
+  return playSoundEffect('match-found');
 }

@@ -324,8 +324,8 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
       aria-modal="true"
       aria-labelledby="profile-drawer-title"
     >
-      <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-[#EFEBF9] px-6 py-4">
+      <div className="flex h-dvh w-full max-w-lg flex-col bg-white shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div className="flex items-center justify-between gap-3 border-b border-[#EFEBF9] px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
             <Avatar
               initials={profile.avatarInitials}

@@ -416,7 +416,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       }}
     >
       {/* Top Call Bar */}
-      <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
+      <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 pt-[max(1rem,env(safe-area-inset-top))] pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
         <div className="flex items-center gap-3 min-w-0">
           <Avatar
             initials={peerInitials}

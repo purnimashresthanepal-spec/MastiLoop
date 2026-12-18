@@ -80,6 +80,10 @@ export const DRAW_PROMPTS = [
   { word: 'Sunny Island', hint: 'Palm tree, waves, and warm sun' },
   { word: 'Headphones', hint: 'For music and voice rooms' },
   { word: 'Lantern', hint: 'Glowing light at a festival' },
+  { word: 'Guitar', hint: 'Six strings for campfire songs' },
+  { word: 'Hot Air Balloon', hint: 'Floats gently above the clouds' },
+  { word: 'Momo Plate', hint: 'Steamed dumplings with dipping sauce' },
+  { word: 'Origami Crane', hint: 'Folded paper bird of peace' },
 ] as const;
 
 export const WORLD_QUIZ_QUESTIONS: QuizQuestion[] = [
@@ -127,6 +131,30 @@ export const WORLD_QUIZ_QUESTIONS: QuizQuestion[] = [
     options: ['Flamenco', 'Samba', 'Polka', 'Bhangra'],
     correctIndex: 1,
     fact: 'Samba blends West African rhythms with Brazilian percussion and is at the heart of community gatherings across the country.',
+  },
+  {
+    id: 'q6',
+    region: 'India',
+    prompt: 'Which joyful Indian festival is famous for tossing bright colored powders with friends?',
+    options: ['Pongal', 'Holi', 'Onam', 'Lohri'],
+    correctIndex: 1,
+    fact: 'Holi celebrates the arrival of spring, friendship, and fresh beginnings with music, sweets, and gulal colors.',
+  },
+  {
+    id: 'q7',
+    region: 'South Korea',
+    prompt: 'What is the traditional name of the Korean alphabet created in the 15th century?',
+    options: ['Kanji', 'Hangul', 'Devanagari', 'Cyrillic'],
+    correctIndex: 1,
+    fact: 'Hangul was designed so that anyone could learn to read and write in a single afternoon — its letter shapes mimic how sounds are formed.',
+  },
+  {
+    id: 'q8',
+    region: 'Morocco',
+    prompt: 'Which welcoming drink is traditionally poured from high above to create a light foam in Morocco?',
+    options: ['Iced matcha', 'Spiced mint tea', 'Rose lemonade', 'Salted lassi'],
+    correctIndex: 1,
+    fact: 'Pouring Moroccan mint tea from high up cools the drink slightly and forms a delicate crown of foam called “the crown.”',
   },
 ];
 

@@ -1787,6 +1787,235 @@
         "viewerColor",
         "viewedAt"
       ]
+    },
+    "GameSession": {
+      "title": "GameSession",
+      "description": "Friend-gated multiplayer game session stored at /gameSessions/{sessionId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Game session document ID."
+        },
+        "gameId": {
+          "type": "string",
+          "enum": ["world-quiz", "draw-guess", "two-truths"],
+          "description": "Game type identifier."
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Host player Firebase UID."
+        },
+        "guestUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Invited friend Firebase UID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Two-element list [hostUid, guestUid] for array-contains queries."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["invited", "active", "ended", "declined"],
+          "description": "Lifecycle state of the friend match."
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Host display name."
+        },
+        "hostInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Host initials."
+        },
+        "hostColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Host avatar hex color."
+        },
+        "hostPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional host photo URL."
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Guest display name."
+        },
+        "guestInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Guest initials."
+        },
+        "guestColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Guest avatar hex color."
+        },
+        "guestPhotoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional guest photo URL."
+        },
+        "roundIndex": {
+          "type": "integer",
+          "description": "Current shared round index."
+        },
+        "hostScore": {
+          "type": "integer",
+          "description": "Host cumulative score."
+        },
+        "guestScore": {
+          "type": "integer",
+          "description": "Guest cumulative score."
+        },
+        "hostProgress": {
+          "type": "integer",
+          "description": "Host question/step progress count."
+        },
+        "guestProgress": {
+          "type": "integer",
+          "description": "Guest question/step progress count."
+        },
+        "drawPromptIndex": {
+          "type": "integer",
+          "description": "Active Draw & Guess prompt index."
+        },
+        "drawerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Current Draw & Guess artist UID."
+        },
+        "drawStrokes": {
+          "type": "array",
+          "description": "Bounded list of compact encoded draw strokes (max 40 strings, max 280 chars each)."
+        },
+        "truthCardIndex": {
+          "type": "integer",
+          "description": "Active Two Truths card index."
+        },
+        "turnUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player whose turn it is."
+        },
+        "endedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of participant who declined or ended the session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of invite creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "id",
+        "gameId",
+        "hostUid",
+        "guestUid",
+        "participants",
+        "status",
+        "hostName",
+        "hostInitials",
+        "hostColor",
+        "guestName",
+        "guestInitials",
+        "guestColor",
+        "roundIndex",
+        "hostScore",
+        "guestScore",
+        "hostProgress",
+        "guestProgress",
+        "drawPromptIndex",
+        "drawerUid",
+        "drawStrokes",
+        "truthCardIndex",
+        "turnUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameGuess": {
+      "title": "GameGuess",
+      "description": "Live Draw & Guess guess message stored at /gameSessions/{sessionId}/guesses/{guessId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Guess document ID."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent game session ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender Firebase UID."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Sender display name."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Guess or hint text."
+        },
+        "matched": {
+          "type": "boolean",
+          "description": "Whether the guess matched the secret prompt."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of guess submission."
+        }
+      },
+      "required": ["id", "sessionId", "senderUid", "senderName", "text", "matched", "createdAt"]
     }
   },
   "firestore": {
@@ -1885,6 +2114,14 @@
     "/statuses/{statusId}/views/{viewerUid}": {
       "schema": "StatusView",
       "description": "Viewer receipts recorded when a member opens an active status."
+    },
+    "/gameSessions/{sessionId}": {
+      "schema": "GameSession",
+      "description": "Friend-gated multiplayer game sessions synchronized across connected friends."
+    },
+    "/gameSessions/{sessionId}/guesses/{guessId}": {
+      "schema": "GameGuess",
+      "description": "Live Draw & Guess guesses and hints inside a friend game session."
     }
   }
 }

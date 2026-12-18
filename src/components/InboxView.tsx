@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  Gamepad2,
   Languages,
   Lightbulb,
   MessageSquare,
@@ -23,6 +24,7 @@ import type { CallMode } from '../hooks/useCallSession';
 import type {
   Conversation,
   FriendRequestItem,
+  GameId,
   Person,
   PrivacyLevel,
   UserProfile,
@@ -66,6 +68,7 @@ interface InboxViewProps {
   onAcceptRequest: (conversationId: string) => void;
   onIgnoreRequest: (conversationId: string) => void;
   onRequestDirectCall: (conversation: Conversation, mode: CallMode) => void;
+  onInvitePersonToGame?: (personId: string, personName: string, gameId: GameId) => void;
   onBlockPersonById: (personId: string, personName: string) => void;
   onReportPersonById: (personId: string, personName: string) => void;
 }
@@ -95,6 +98,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   onAcceptRequest,
   onIgnoreRequest,
   onRequestDirectCall,
+  onInvitePersonToGame,
   onBlockPersonById,
   onReportPersonById,
 }) => {
@@ -105,6 +109,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [newChatQuery, setNewChatQuery] = useState('');
   const [icebreakerOffset, setIcebreakerOffset] = useState(0);
   const [showIcebreakersDrawer, setShowIcebreakersDrawer] = useState(false);
+  const [showGameMenu, setShowGameMenu] = useState(false);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -416,7 +421,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
         <section
           className={`lg:col-span-7 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden flex flex-col min-w-0 ${
             activeConversation
-              ? 'h-[calc(100dvh-9.5rem)] min-h-[380px] max-h-[660px] lg:h-[620px] flex'
+              ? 'h-[calc(100dvh-10.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[360px] max-h-[680px] lg:h-[620px] flex'
               : 'min-h-[460px] lg:h-[620px] hidden lg:flex'
           }`}
         >
@@ -465,8 +470,60 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       callsAllowedFrom,
                       blockedSet.has(activeConversation.personId),
                     );
+                    const isFriendForGame =
+                      !blockedSet.has(activeConversation.personId) &&
+                      friendUids.includes(activeConversation.personId);
                     return (
                       <>
+                        {onInvitePersonToGame && isFriendForGame && (
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setShowGameMenu((prev) => !prev)}
+                              aria-expanded={showGameMenu}
+                              aria-label={`Play a game with ${activeConversation.personName}`}
+                              data-testid="inbox-play-game-button"
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F3F0FF] text-[#6C4CF1] hover:bg-[#E7E0FF]"
+                            >
+                              <Gamepad2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            {showGameMenu && (
+                              <div
+                                role="menu"
+                                className="game-pop-in absolute right-0 top-12 z-30 w-48 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
+                              >
+                                <p className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#716D7D]">
+                                  Play with {activeConversation.personName}
+                                </p>
+                                {(
+                                  [
+                                    { id: 'world-quiz', label: 'World Quiz' },
+                                    { id: 'draw-guess', label: 'Draw & Guess' },
+                                    { id: 'two-truths', label: 'Two Truths & a Lie' },
+                                  ] as { id: GameId; label: string }[]
+                                ).map((game) => (
+                                  <button
+                                    key={game.id}
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setShowGameMenu(false);
+                                      onInvitePersonToGame(
+                                        activeConversation.personId,
+                                        activeConversation.personName,
+                                        game.id,
+                                      );
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                                  >
+                                    <Gamepad2 className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                                    {game.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <button
                           type="button"
                           disabled={!eligibility.allowed}
@@ -762,7 +819,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         ? `Say hi to ${activeConversation.personName}…`
                         : 'Write a message…'
                     }
-                    className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                    className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
                   />
                   <button
                     type="submit"

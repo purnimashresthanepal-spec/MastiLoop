@@ -142,7 +142,7 @@ export const ConfettiOverlay: React.FC<ConfettiOverlayProps> = ({ burst, onCompl
       data-reason={burst.reason}
       data-label={burst.label}
       data-burst-id={burst.id}
-      className="pointer-events-none fixed inset-0 z-50 overflow-hidden"
+      className="pointer-events-none fixed inset-0 z-[110] overflow-hidden"
     >
       <canvas ref={canvasRef} className="block h-full w-full" />
     </div>

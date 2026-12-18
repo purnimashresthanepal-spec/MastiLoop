@@ -776,17 +776,30 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   {selectedStatus === 'friend' ? 'Continue in chat' : 'Send message request'}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onInviteToGame(selectedPerson, selectedPerson.favoriteGame);
-                    setSelectedPersonId(null);
-                  }}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2.5 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
-                >
-                  <Gamepad2 className="h-4 w-4" aria-hidden="true" />
-                  Invite to an icebreaker
-                </button>
+                {selectedStatus === 'friend' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInviteToGame(selectedPerson, selectedPerson.favoriteGame);
+                      setSelectedPersonId(null);
+                    }}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2.5 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                  >
+                    <Gamepad2 className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                    Play a game together
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    data-testid="explore-game-locked"
+                    title={`Add ${selectedPerson.name} as a friend first to play games together`}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[#E7E3F3] bg-[#F8F7FC] px-4 py-2.5 text-sm font-semibold text-[#716D7D] cursor-not-allowed"
+                  >
+                    <Gamepad2 className="h-4 w-4" aria-hidden="true" />
+                    Add friend to play together
+                  </button>
+                )}
 
                 {selectedStatus === 'friend' && onRemoveFriend && (
                   <button

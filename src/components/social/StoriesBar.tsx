@@ -167,12 +167,12 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
 
       {composerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/55 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="story-upload-title"
         >
-          <div className="w-full max-w-md rounded-[22px] border border-[#E7E3F3] bg-white p-5 shadow-2xl sm:p-6 space-y-4">
+          <div className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[22px] border border-[#E7E3F3] bg-white p-5 shadow-2xl sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 id="story-upload-title" className="font-display text-lg font-semibold text-[#201C2B]">

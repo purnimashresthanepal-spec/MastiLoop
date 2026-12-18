@@ -958,3 +958,138 @@ test('Social posts, 24h statuses, and storage.rules enforce ownership, bounds, a
   assert.ok(!storageRulesText.includes('allow read, write: if true'));
 });
 
+function evaluateDirtyDozenGameSession(params: {
+  auth: MockAuth | null;
+  sessionId: string;
+  payload: Record<string, unknown>;
+  areFriends?: boolean;
+  isBlocked?: boolean;
+  existingStatus?: 'invited' | 'active' | 'ended' | 'declined';
+}): 'ALLOW' | 'PERMISSION_DENIED' {
+  const {
+    auth,
+    sessionId,
+    payload,
+    areFriends = true,
+    isBlocked = false,
+    existingStatus,
+  } = params;
+
+  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
+  if (!VALID_ID_RE.test(sessionId) || sessionId.length < 3 || sessionId.length > 128) {
+    return 'PERMISSION_DENIED';
+  }
+  const required = blueprint.entities.GameSession.required ?? [];
+  for (const key of required) {
+    if (!(key in payload)) return 'PERMISSION_DENIED';
+  }
+  if (payload.id !== sessionId) return 'PERMISSION_DENIED';
+  if (payload.hostUid === payload.guestUid) return 'PERMISSION_DENIED';
+  if (!['world-quiz', 'draw-guess', 'two-truths'].includes(String(payload.gameId))) {
+    return 'PERMISSION_DENIED';
+  }
+  if (Array.isArray(payload.drawStrokes) && payload.drawStrokes.length > 40) {
+    return 'PERMISSION_DENIED';
+  }
+  if (!existingStatus) {
+    if (payload.hostUid !== auth.uid || payload.status !== 'invited') return 'PERMISSION_DENIED';
+    if (!areFriends || isBlocked) return 'PERMISSION_DENIED';
+    if (payload.hostScore !== 0 || payload.guestScore !== 0) return 'PERMISSION_DENIED';
+    if (payload.createdAt !== 'SERVER_TIME' || payload.updatedAt !== 'SERVER_TIME') {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+  if (existingStatus === 'declined' || existingStatus === 'ended') return 'PERMISSION_DENIED';
+  if (auth.uid !== payload.hostUid && auth.uid !== payload.guestUid) return 'PERMISSION_DENIED';
+  return 'ALLOW';
+}
+
+test('gameSessions rules enforce confirmed friendship, non-block, terminal locking, and bounds', () => {
+  assert.match(rulesText, /match \/gameSessions\/\{sessionId\}/);
+  assert.match(rulesText, /match \/guesses\/\{guessId\}/);
+  assert.match(rulesText, /orderedFriendshipId\(incoming\(\)\.hostUid, incoming\(\)\.guestUid\)/);
+
+  const host: MockAuth = { uid: 'user-1', token: { email_verified: true } };
+  const outsider: MockAuth = { uid: 'user-3', token: { email_verified: true } };
+  const baseSession: Record<string, unknown> = {
+    id: 'gs_world-quiz_user-1_abc',
+    gameId: 'world-quiz',
+    hostUid: 'user-1',
+    guestUid: 'user-2',
+    participants: ['user-1', 'user-2'],
+    status: 'invited',
+    hostName: 'Alex',
+    hostInitials: 'AL',
+    hostColor: '#6C4CF1',
+    guestName: 'Maya',
+    guestInitials: 'MS',
+    guestColor: '#22C7B8',
+    roundIndex: 0,
+    hostScore: 0,
+    guestScore: 0,
+    hostProgress: 0,
+    guestProgress: 0,
+    drawPromptIndex: 0,
+    drawerUid: 'user-1',
+    drawStrokes: [],
+    truthCardIndex: 0,
+    turnUid: 'user-1',
+    createdAt: 'SERVER_TIME',
+    updatedAt: 'SERVER_TIME',
+  };
+
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: host,
+      sessionId: String(baseSession.id),
+      payload: baseSession,
+      areFriends: false,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: host,
+      sessionId: String(baseSession.id),
+      payload: baseSession,
+      isBlocked: true,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: host,
+      sessionId: String(baseSession.id),
+      payload: { ...baseSession, hostScore: 999 },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: outsider,
+      sessionId: String(baseSession.id),
+      payload: baseSession,
+      existingStatus: 'active',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: host,
+      sessionId: String(baseSession.id),
+      payload: baseSession,
+      existingStatus: 'ended',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateDirtyDozenGameSession({
+      auth: host,
+      sessionId: String(baseSession.id),
+      payload: baseSession,
+      areFriends: true,
+    }),
+    'ALLOW',
+  );
+});

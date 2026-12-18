@@ -92,13 +92,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/85 p-3 sm:p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/85 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={`${group.authorName} status viewer`}
       data-testid="story-viewer-modal"
     >
-      <div className="relative flex w-full max-w-md flex-col overflow-hidden rounded-[24px] border border-white/15 bg-[#1B1726] text-white shadow-2xl max-h-[90vh]">
+      <div className="relative flex w-full max-w-md flex-col overflow-hidden rounded-[24px] border border-white/15 bg-[#1B1726] text-white shadow-2xl max-h-[calc(100dvh-2rem)]">
         {/* Progress segments */}
         <div className="flex gap-1.5 px-4 pt-3">
           {group.statuses.map((st, i) => (

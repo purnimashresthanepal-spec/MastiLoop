@@ -229,9 +229,9 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
               setCaptionDraft(e.target.value);
               if (composerError) setComposerError(null);
             }}
-            placeholder="What's happening today?"
+            placeholder="Share a moment…"
             data-testid="post-caption-input"
-            className="min-h-[46px] flex-1 rounded-full border border-[#E7E3F3] bg-[#F8F7FC] px-4 text-sm text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+            className="min-h-[46px] min-w-0 flex-1 rounded-full border border-[#E7E3F3] bg-[#F8F7FC] px-3.5 sm:px-4 text-base sm:text-sm text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
           />
           <button
             type="button"
@@ -306,7 +306,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                 type="submit"
                 disabled={composerBusy}
                 data-testid="publish-post-button"
-                className="min-h-[40px] rounded-xl bg-[#6C4CF1] px-5 text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
+                className="min-h-[42px] w-full sm:w-auto rounded-xl bg-[#6C4CF1] px-5 text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
               >
                 {composerBusy ? 'Publishing…' : 'Post photo'}
               </button>
@@ -531,26 +531,26 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     )
                   )}
 
-                  {/* Like / Comment / Share action bar matching image_ef549ed1.png */}
-                  <div className="flex items-center gap-2 border-t border-[#F1EEF8] pt-2">
+                  {/* Like / Comment / Share action bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[#F1EEF8] pt-2 sm:justify-start sm:gap-2">
                     <button
                       type="button"
                       onClick={() => void onToggleLike(post)}
                       aria-pressed={isLiked}
                       data-testid={`like-post-${post.id}`}
-                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors ${
+                      className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm ${
                         isLiked
                           ? 'bg-[#FFF0F0] text-[#D93D43]'
                           : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
                       }`}
                     >
                       <Heart
-                        className={`h-4 w-4 ${isLiked ? 'fill-[#D93D43] text-[#D93D43]' : ''}`}
+                        className={`h-4 w-4 shrink-0 ${isLiked ? 'fill-[#D93D43] text-[#D93D43]' : ''}`}
                         aria-hidden="true"
                       />
                       <span>Like</span>
                       {post.likesCount > 0 && (
-                        <span className="tabular-nums text-xs">({post.likesCount})</span>
+                        <span className="tabular-nums text-[11px] sm:text-xs">({post.likesCount})</span>
                       )}
                     </button>
 
@@ -561,16 +561,16 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       }
                       aria-expanded={commentsOpen}
                       data-testid={`comment-toggle-${post.id}`}
-                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors ${
+                      className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm ${
                         commentsOpen
                           ? 'bg-[#F3F0FF] text-[#6C4CF1]'
                           : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
                       }`}
                     >
-                      <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                      <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Comment</span>
                       {post.commentsCount > 0 && (
-                        <span className="tabular-nums text-xs">({post.commentsCount})</span>
+                        <span className="tabular-nums text-[11px] sm:text-xs">({post.commentsCount})</span>
                       )}
                     </button>
 
@@ -578,9 +578,9 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       type="button"
                       onClick={() => setSharePost(post)}
                       data-testid={`share-post-${post.id}`}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-sm font-semibold text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]"
+                      className="inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B] whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
                     >
-                      <Share2 className="h-4 w-4" aria-hidden="true" />
+                      <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Share</span>
                     </button>
                   </div>
@@ -660,7 +660,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                         }
                         placeholder="Write a kind comment…"
                         data-testid={`comment-input-${post.id}`}
-                        className="min-h-[42px] flex-1 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-sm text-[#201C2B] focus:border-[#6C4CF1] focus:outline-none"
+                        className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-base sm:text-sm text-[#201C2B] focus:border-[#6C4CF1] focus:outline-none"
                       />
                       <button
                         type="submit"

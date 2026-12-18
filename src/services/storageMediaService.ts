@@ -4,10 +4,12 @@ import {
   ref,
   uploadBytes,
 } from 'firebase/storage';
-import { storage } from '../firebase';
+import { auth, storage } from '../firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   computeCropSourceRect,
   computeResizedDimensions,
+  formatStorageUploadError as formatStorageUploadErrorBase,
   MEDIA_LIMITS,
   validateImageFileCandidate,
 } from '../utils/mediaUploadLogic';
@@ -19,6 +21,10 @@ export interface ProcessedImageResult {
   previewDataUrl: string;
   width: number;
   height: number;
+}
+
+export function formatStorageUploadError(error: unknown): string {
+  return formatStorageUploadErrorBase(error, firebaseConfig.projectId);
 }
 
 export async function loadImageElementFromFile(file: File): Promise<{
@@ -178,15 +184,22 @@ export async function uploadCompressedImageToStorage(params: {
   uid: string;
   docId: string;
 }): Promise<{ downloadUrl: string; storagePath: string }> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    throw new Error('Please sign in with a verified account before uploading photos.');
+  }
   const safeId = params.docId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96) || `img_${Date.now()}`;
   const storagePath = `${params.folder}/${params.uid}/${safeId}.jpg`;
   const storageRef = ref(storage, storagePath);
-  const snapshot = await uploadBytes(storageRef, params.blob, {
-    contentType: 'image/jpeg',
-    cacheControl: 'public, max-age=86400',
-  });
-  const downloadUrl = await getDownloadURL(snapshot.ref);
-  return { downloadUrl, storagePath };
+  try {
+    const snapshot = await uploadBytes(storageRef, params.blob, {
+      contentType: 'image/jpeg',
+      cacheControl: 'public, max-age=86400',
+    });
+    const downloadUrl = await getDownloadURL(snapshot.ref);
+    return { downloadUrl, storagePath };
+  } catch (error) {
+    throw new Error(formatStorageUploadError(error));
+  }
 }
 
 export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null): Promise<void> {

@@ -1100,6 +1100,161 @@ service cloud.firestore {
       && data.viewedAt is timestamp;
     }
 
+    function isValidGameSession(data, sessionId) {
+      return data.keys().hasAll([
+        'id',
+        'gameId',
+        'hostUid',
+        'guestUid',
+        'participants',
+        'status',
+        'hostName',
+        'hostInitials',
+        'hostColor',
+        'guestName',
+        'guestInitials',
+        'guestColor',
+        'roundIndex',
+        'hostScore',
+        'guestScore',
+        'hostProgress',
+        'guestProgress',
+        'drawPromptIndex',
+        'drawerUid',
+        'drawStrokes',
+        'truthCardIndex',
+        'turnUid',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'gameId',
+        'hostUid',
+        'guestUid',
+        'participants',
+        'status',
+        'hostName',
+        'hostInitials',
+        'hostColor',
+        'hostPhotoURL',
+        'guestName',
+        'guestInitials',
+        'guestColor',
+        'guestPhotoURL',
+        'roundIndex',
+        'hostScore',
+        'guestScore',
+        'hostProgress',
+        'guestProgress',
+        'drawPromptIndex',
+        'drawerUid',
+        'drawStrokes',
+        'truthCardIndex',
+        'turnUid',
+        'endedByUid',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == sessionId
+      && data.id.size() >= 3
+      && data.id.size() <= 128
+      && data.gameId in ['world-quiz', 'draw-guess', 'two-truths']
+      && isValidId(data.hostUid)
+      && isValidId(data.guestUid)
+      && data.hostUid != data.guestUid
+      && data.participants is list
+      && data.participants.size() == 2
+      && data.participants[0] == data.hostUid
+      && data.participants[1] == data.guestUid
+      && data.status in ['invited', 'active', 'ended', 'declined']
+      && data.hostName is string
+      && data.hostName.size() >= 1
+      && data.hostName.size() <= 28
+      && data.hostInitials is string
+      && data.hostInitials.size() >= 1
+      && data.hostInitials.size() <= 4
+      && isValidHexColor(data.hostColor)
+      && (!('hostPhotoURL' in data) || (data.hostPhotoURL is string && data.hostPhotoURL.size() <= 512))
+      && data.guestName is string
+      && data.guestName.size() >= 1
+      && data.guestName.size() <= 28
+      && data.guestInitials is string
+      && data.guestInitials.size() >= 1
+      && data.guestInitials.size() <= 4
+      && isValidHexColor(data.guestColor)
+      && (!('guestPhotoURL' in data) || (data.guestPhotoURL is string && data.guestPhotoURL.size() <= 512))
+      && data.roundIndex is int
+      && data.roundIndex >= 0
+      && data.roundIndex <= 100
+      && data.hostScore is int
+      && data.hostScore >= 0
+      && data.hostScore <= 100000
+      && data.guestScore is int
+      && data.guestScore >= 0
+      && data.guestScore <= 100000
+      && data.hostProgress is int
+      && data.hostProgress >= 0
+      && data.hostProgress <= 100
+      && data.guestProgress is int
+      && data.guestProgress >= 0
+      && data.guestProgress <= 100
+      && data.drawPromptIndex is int
+      && data.drawPromptIndex >= 0
+      && data.drawPromptIndex <= 100
+      && isValidId(data.drawerUid)
+      && (data.drawerUid == data.hostUid || data.drawerUid == data.guestUid)
+      && data.drawStrokes is list
+      && data.drawStrokes.size() <= 40
+      && (data.drawStrokes.size() == 0 || (data.drawStrokes[0] is string && data.drawStrokes[0].size() <= 280))
+      && data.truthCardIndex is int
+      && data.truthCardIndex >= 0
+      && data.truthCardIndex <= 100
+      && isValidId(data.turnUid)
+      && (data.turnUid == data.hostUid || data.turnUid == data.guestUid)
+      && (!('endedByUid' in data) || isValidId(data.endedByUid))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidGameGuess(data, sessionId, guessId) {
+      return data.keys().hasAll([
+        'id',
+        'sessionId',
+        'senderUid',
+        'senderName',
+        'text',
+        'matched',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'sessionId',
+        'senderUid',
+        'senderName',
+        'text',
+        'matched',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == guessId
+      && isValidId(data.id)
+      && data.id.size() <= 128
+      && data.sessionId is string
+      && data.sessionId == sessionId
+      && isValidId(data.sessionId)
+      && isValidId(data.senderUid)
+      && data.senderName is string
+      && data.senderName.size() >= 1
+      && data.senderName.size() <= 28
+      && data.text is string
+      && data.text.size() >= 1
+      && data.text.size() <= 120
+      && data.matched is bool
+      && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedUser() && (
         request.auth.uid == userId
@@ -2054,6 +2209,138 @@ service cloud.firestore {
             request.auth.uid == viewerUid
             || get(/databases/$(database)/documents/statuses/$(statusId)).data.authorUid == request.auth.uid
           );
+      }
+    }
+
+    match /gameSessions/{sessionId} {
+      allow get: if isValidId(sessionId)
+        && isVerifiedUser()
+        && resource != null
+        && (request.auth.uid in existing().participants);
+      allow list: if isVerifiedUser() && (request.auth.uid in existing().participants);
+      allow create: if isValidId(sessionId)
+        && isVerifiedUser()
+        && isValidGameSession(incoming(), sessionId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'invited'
+        && incoming().hostScore == 0
+        && incoming().guestScore == 0
+        && incoming().hostProgress == 0
+        && incoming().guestProgress == 0
+        && incoming().drawStrokes.size() == 0
+        && !('endedByUid' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().hostUid))
+        && exists(/databases/$(database)/documents/users/$(incoming().guestUid))
+        && exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(incoming().hostUid, incoming().guestUid)))
+        && !exists(/databases/$(database)/documents/users/$(incoming().guestUid)/blocks/$(request.auth.uid))
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(incoming().guestUid));
+      allow update: if isValidId(sessionId)
+        && isVerifiedUser()
+        && isValidGameSession(incoming(), sessionId)
+        && (request.auth.uid in existing().participants)
+        && !(existing().status in ['declined', 'ended'])
+        && incoming().id == existing().id
+        && incoming().gameId == existing().gameId
+        && incoming().hostUid == existing().hostUid
+        && incoming().guestUid == existing().guestUid
+        && incoming().participants == existing().participants
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == existing().guestUid
+            && existing().status == 'invited'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            request.auth.uid == existing().guestUid
+            && existing().status == 'invited'
+            && incoming().status == 'declined'
+            && ('endedByUid' in incoming())
+            && incoming().endedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedByUid', 'updatedAt'])
+          )
+          || (
+            incoming().status == 'ended'
+            && ('endedByUid' in incoming())
+            && incoming().endedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedByUid', 'updatedAt'])
+          )
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && request.auth.uid == existing().hostUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostScore',
+              'hostProgress',
+              'roundIndex',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && request.auth.uid == existing().guestUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'guestScore',
+              'guestProgress',
+              'roundIndex',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'drawStrokes',
+              'drawPromptIndex',
+              'drawerUid',
+              'hostScore',
+              'guestScore',
+              'roundIndex',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'truthCardIndex',
+              'turnUid',
+              'hostScore',
+              'guestScore',
+              'roundIndex',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(sessionId)
+        && isVerifiedUser()
+        && (request.auth.uid in existing().participants);
+
+      match /guesses/{guessId} {
+        allow get: if isValidId(sessionId)
+          && isValidId(guessId)
+          && isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.participants);
+        allow list: if isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.participants);
+        allow create: if isValidId(sessionId)
+          && isValidId(guessId)
+          && isVerifiedUser()
+          && isValidGameGuess(incoming(), sessionId, guessId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (request.auth.uid in get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.participants)
+          && get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.status == 'active';
+        allow update: if false;
+        allow delete: if isValidId(sessionId)
+          && isValidId(guessId)
+          && isVerifiedUser()
+          && (request.auth.uid in get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.participants);
       }
     }
   }

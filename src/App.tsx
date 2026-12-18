@@ -179,6 +179,20 @@ import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
 import { IncomingCallBanner } from './components/calls/IncomingCallBanner';
+import { IncomingGameBanner } from './components/games/IncomingGameBanner';
+import {
+  canInviteFriendToGame,
+  getGameDisplayTitle,
+  isGameSessionStale,
+  type GameSessionRecord,
+} from './utils/gameSessionLogic';
+import {
+  acceptGameSessionInFirestore,
+  createGameSessionInFirestore,
+  declineGameSessionInFirestore,
+  endGameSessionInFirestore,
+  subscribeToUserGameSessions,
+} from './services/gameSessionService';
 
 const STORAGE_KEY = 'mastiloop_state_v1';
 
@@ -240,6 +254,9 @@ export default function App() {
   const [authInitialMode, setAuthInitialMode] = useState<AuthViewMode>('login');
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
+  const [liveGameSessions, setLiveGameSessions] = useState<GameSessionRecord[]>([]);
+  const [activeGameSessionId, setActiveGameSessionId] = useState<string | null>(null);
+  const [activeFriendOpponent, setActiveFriendOpponent] = useState<Person | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [previewRoom, setPreviewRoom] = useState<Room | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -557,6 +574,10 @@ export default function App() {
       verifiedAuthUser.uid,
       setLiveSafetyReports,
     );
+    const unsubGameSessions = subscribeToUserGameSessions(
+      verifiedAuthUser.uid,
+      setLiveGameSessions,
+    );
 
     return () => {
       unsubUsers();
@@ -569,6 +590,7 @@ export default function App() {
       unsubMemberships();
       unsubTwoTruths();
       unsubSafetyReports();
+      unsubGameSessions();
     };
   }, [authReady, verifiedAuthUser]);
 
@@ -1358,9 +1380,132 @@ export default function App() {
     showToast(`Removed ${person.name} from your friends.`, 'info');
   };
 
+  const activeGameSession =
+    verifiedAuthUser && activeGameSessionId
+      ? liveGameSessions.find(
+          (s) => s.id === activeGameSessionId && s.status !== 'ended' && s.status !== 'declined',
+        ) ?? null
+      : null;
+
+  const pendingGameInvites = verifiedAuthUser
+    ? liveGameSessions.filter(
+        (s) =>
+          s.status === 'invited' &&
+          s.guestUid === verifiedAuthUser.uid &&
+          !isGameSessionStale(s),
+      )
+    : [];
+
+  const incomingGameInvite = pendingGameInvites[0] ?? null;
+
+  const handleExitGameArena = () => {
+    if (verifiedAuthUser && activeGameSessionId) {
+      void endGameSessionInFirestore(activeGameSessionId, verifiedAuthUser.uid).catch(() => {});
+    }
+    setActiveGameSessionId(null);
+    setActiveFriendOpponent(null);
+    setActiveGame(null);
+  };
+
+  const handleAcceptGameInvite = (session: GameSessionRecord) => {
+    if (!verifiedAuthUser) return;
+    void acceptGameSessionInFirestore(session.id)
+      .then(() => {
+        setActiveGameSessionId(session.id);
+        setActiveGame(session.gameId);
+        setActiveTab('play');
+        showToast(`Joined ${session.hostName} in ${getGameDisplayTitle(session.gameId)}!`);
+      })
+      .catch((error) => {
+        const msg = formatFirebaseErrorMessage(error, 'Could not join game invite.');
+        showToast(msg, 'warning');
+      });
+  };
+
+  const handleDeclineGameInvite = (session: GameSessionRecord) => {
+    if (!verifiedAuthUser) return;
+    void declineGameSessionInFirestore(session.id, verifiedAuthUser.uid)
+      .then(() => {
+        showToast(`Declined invite from ${session.hostName}.`, 'info');
+      })
+      .catch(() => {
+        showToast('Unable to decline game invite right now.', 'warning');
+      });
+  };
+
   const handleInviteToGame = (person: Person, gameId: GameId) => {
+    const targetUid = person.uid || person.id;
+    const isFriend = Boolean(person.isFriend) || liveFriendUids.includes(targetUid);
+    const isBlocked = effectiveBlockedIds.includes(targetUid);
+    const eligibility = canInviteFriendToGame({
+      personName: person.name,
+      isFriend,
+      isBlocked,
+    });
+    if (!eligibility.allowed) {
+      showToast(
+        eligibility.reason || 'Add this person as a friend first to play together.',
+        'warning',
+      );
+      return;
+    }
+
+    if (verifiedAuthUser) {
+      void createGameSessionInFirestore({
+        gameId,
+        hostUid: verifiedAuthUser.uid,
+        hostName: state.profile.displayName,
+        hostInitials: state.profile.avatarInitials,
+        hostColor: state.profile.avatarColor,
+        hostPhotoURL: state.profile.photoURL,
+        guestUid: targetUid,
+        guestName: person.name,
+        guestInitials: person.initials,
+        guestColor: person.avatarColor,
+        guestPhotoURL: person.photoURL,
+      })
+        .then((created) => {
+          setActiveGameSessionId(created.id);
+          setActiveFriendOpponent(person);
+          setActiveGame(gameId);
+          setActiveTab('play');
+          showToast(
+            `Invited ${person.name} to ${getGameDisplayTitle(gameId)} — waiting for them to join!`,
+          );
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(
+            error,
+            `Could not invite ${person.name}. Make sure you are connected friends.`,
+          );
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+
+    setActiveFriendOpponent(person);
     handleStartGame(gameId);
-    showToast(`Invited ${person.name} to play together!`, 'info');
+    showToast(`Started ${getGameDisplayTitle(gameId)} with ${person.name}!`);
+  };
+
+  const handleInvitePersonToGameById = (personId: string, personName: string, gameId: GameId) => {
+    const matched = effectivePeople.find((p) => (p.uid || p.id) === personId);
+    if (matched) {
+      handleInviteToGame(matched, gameId);
+      return;
+    }
+    const isFriend = liveFriendUids.includes(personId);
+    const isBlocked = effectiveBlockedIds.includes(personId);
+    const eligibility = canInviteFriendToGame({ personName, isFriend, isBlocked });
+    if (!eligibility.allowed) {
+      showToast(
+        eligibility.reason || 'Add this person as a friend first to play together.',
+        'warning',
+      );
+      return;
+    }
+    handleStartGame(gameId);
+    showToast(`Started ${getGameDisplayTitle(gameId)} with ${personName}!`);
   };
 
   const handleMessagePerson = (person: Person) => {
@@ -2548,7 +2693,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F8F7FC] text-[#201C2B] flex">
+    <div className="min-h-dvh w-full bg-[#F8F7FC] text-[#201C2B] flex">
       {/* Desktop sidebar rail */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:border-r lg:border-[#E7E3F3] lg:bg-white lg:px-4 lg:py-5">
         <div className="px-2 pb-6">
@@ -2642,9 +2787,10 @@ export default function App() {
       </aside>
 
       {/* Main content area */}
-      <div className="flex min-h-screen flex-1 flex-col lg:pl-64">
-        {/* Compact mobile top bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#E7E3F3] bg-white/95 px-4 backdrop-blur-sm lg:hidden">
+      <div className="flex min-h-dvh min-w-0 flex-1 flex-col pt-[calc(3.5rem+env(safe-area-inset-top))] lg:pt-0 lg:pl-64">
+        {/* Fixed safe-area mobile top bar */}
+        <header className="fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden">
+          <div className="flex h-14 items-center justify-between px-4">
           <OrbitLogo />
           <div className="flex items-center gap-1.5">
             {unreadTotal > 0 && (
@@ -2694,9 +2840,10 @@ export default function App() {
               />
             </button>
           </div>
+          </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-4 pb-20 sm:px-6 sm:py-6 sm:pb-24 lg:px-10 lg:py-8 lg:pb-10">
+        <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10">
           {activeTab === 'home' && (
             <HomeView
               profile={state.profile}
@@ -2788,8 +2935,23 @@ export default function App() {
             <PlayView
               activeGame={activeGame}
               profile={state.profile}
+              people={effectivePeople}
+              friendUids={liveFriendUids}
+              blockedIds={effectiveBlockedIds}
               twoTruthsItems={effectiveTwoTruthsItems}
-              onSelectGame={setActiveGame}
+              activeGameSession={activeGameSession}
+              pendingGameInvites={pendingGameInvites}
+              activeFriendOpponent={activeFriendOpponent}
+              selfUid={verifiedAuthUser?.uid}
+              onSelectGame={(gameId) => {
+                setActiveGameSessionId(null);
+                setActiveFriendOpponent(null);
+                setActiveGame(gameId);
+              }}
+              onInviteFriendToGame={handleInviteToGame}
+              onAcceptGameInvite={handleAcceptGameInvite}
+              onDeclineGameInvite={handleDeclineGameInvite}
+              onExitGameArena={handleExitGameArena}
               onQuizComplete={handleQuizComplete}
               onDrawShared={handleDrawShared}
               onDrawGuessMatch={(word) =>
@@ -2871,6 +3033,7 @@ export default function App() {
               onAcceptRequest={handleAcceptRequest}
               onIgnoreRequest={handleIgnoreRequest}
               onRequestDirectCall={handleRequestDirectCall}
+              onInvitePersonToGame={handleInvitePersonToGameById}
               onBlockPersonById={handleBlockPerson}
               onReportPersonById={(id, name) =>
                 setReportTarget({ type: 'person', id, name })
@@ -2883,7 +3046,7 @@ export default function App() {
       {/* Fixed 5-tab mobile bottom navigation */}
       <nav
         aria-label="Bottom navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden"
       >
         <div className="grid h-16 grid-cols-5 items-center px-1">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
@@ -3078,6 +3241,18 @@ export default function App() {
           onDecline={callSession.declineIncomingCall}
         />
       )}
+
+      {incomingGameInvite &&
+        !pendingPermission &&
+        !callSession.activeCall &&
+        !callSession.incomingCall &&
+        !activeGame && (
+          <IncomingGameBanner
+            session={incomingGameInvite}
+            onAccept={handleAcceptGameInvite}
+            onDecline={handleDeclineGameInvite}
+          />
+        )}
 
       <ToastStack toasts={toasts} inCall={Boolean(callSession.activeCall)} />
       <ConfettiOverlay burst={confettiBurst} onComplete={handleConfettiComplete} />

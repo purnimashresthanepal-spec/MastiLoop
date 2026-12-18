@@ -4,6 +4,7 @@ import {
   clampCoverPositionY,
   computeCropSourceRect,
   computeResizedDimensions,
+  formatStorageUploadError,
   MEDIA_LIMITS,
   validateImageFileCandidate,
 } from './mediaUploadLogic';
@@ -11,6 +12,14 @@ import {
 test('validateImageFileCandidate accepts valid JPG/PNG/WebP and rejects oversized or invalid files', () => {
   assert.equal(
     validateImageFileCandidate({ type: 'image/jpeg', size: 120_000, name: 'photo.jpg' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/jpg', size: 120_000, name: 'android.jpg' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/x-png', size: 120_000, name: 'android.png' }).valid,
     true,
   );
   assert.equal(
@@ -100,4 +109,19 @@ test('computeResizedDimensions scales down oversized images proportionally and c
   assert.equal(clampCoverPositionY(150), 100);
   assert.equal(clampCoverPositionY(38.6), 39);
   assert.equal(clampCoverPositionY(undefined), 50);
+});
+
+test('formatStorageUploadError explains missing bucket/storage-unknown and permission failures clearly', () => {
+  const missing = formatStorageUploadError(
+    { code: 'storage/unknown', message: 'Firebase Storage: An unknown error occurred' },
+    'optimum-minutia-fc43l',
+  );
+  assert.match(missing, /optimum-minutia-fc43l/);
+  assert.match(missing, /Storage/);
+
+  const denied = formatStorageUploadError({ code: 'storage/unauthorized' });
+  assert.match(denied, /storage\.rules/);
+
+  const unauth = formatStorageUploadError({ code: 'storage/unauthenticated' });
+  assert.match(unauth, /sign in/i);
 });

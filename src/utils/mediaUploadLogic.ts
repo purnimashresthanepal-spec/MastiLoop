@@ -37,7 +37,10 @@ export function validateImageFileCandidate(file: {
 }): { valid: boolean; error?: string } {
   const mime = (file.type || '').toLowerCase();
   const hasAllowedExt = /\.(jpe?g|png|webp)$/i.test(file.name || '');
-  const mimeAllowed = (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime);
+  const mimeAllowed =
+    (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime) ||
+    mime === 'image/jpg' ||
+    mime === 'image/x-png';
 
   if (!mimeAllowed && !(mime === '' && hasAllowedExt)) {
     return {
@@ -127,4 +130,49 @@ export function computeResizedDimensions(
     width: Math.max(1, Math.round(safeW * scale)),
     height: Math.max(1, Math.round(safeH * scale)),
   };
+}
+
+export function formatStorageUploadError(error: unknown, projectId = 'your-firebase-project'): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const serverResponse =
+    typeof error === 'object' &&
+    error !== null &&
+    'customData' in error &&
+    typeof (error as { customData?: { serverResponse?: unknown } }).customData?.serverResponse ===
+      'string'
+      ? String((error as { customData?: { serverResponse?: string } }).customData?.serverResponse)
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const combined = `${code} ${serverResponse} ${rawMessage}`.toLowerCase();
+
+  if (
+    code === 'storage/bucket-not-found' ||
+    combined.includes('no default bucket') ||
+    combined.includes('bucket does not exist') ||
+    combined.includes('"code": 404') ||
+    combined.includes('"code":404') ||
+    (code === 'storage/unknown' && !combined.includes('network'))
+  ) {
+    return `Photo storage isn't enabled yet in Firebase project "${projectId}". Open Firebase Console → Build → Storage → Get started, then publish storage.rules.`;
+  }
+  if (code === 'storage/unauthenticated') {
+    return 'Please sign in again with your verified account before uploading photos.';
+  }
+  if (code === 'storage/unauthorized') {
+    return 'Upload permission was denied. Make sure storage.rules is published in Firebase Console and your email is verified.';
+  }
+  if (code === 'storage/quota-exceeded') {
+    return 'Firebase Storage quota has been reached. Please check your Firebase plan limits.';
+  }
+  if (code === 'storage/retry-limit-exceeded') {
+    return 'Upload timed out on this connection. Please try again with a stronger network.';
+  }
+  if (code === 'storage/canceled') {
+    return 'Photo upload was canceled.';
+  }
+  if (rawMessage) return rawMessage;
+  return 'Could not upload your photo right now. Please try again.';
 }

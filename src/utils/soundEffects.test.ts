@@ -37,6 +37,13 @@ test('getSoundToneSpec returns ascending subtle notes for tap, quiz-correct, con
   assert.ok(ringIn[2].frequency > ringIn[0].frequency);
   assert.ok(ringIn[0].gain >= 0.6);
   assert.ok(ringIn[2].gain >= 0.7);
+
+  assert.equal(getSoundToneSpec('quiz-wrong').length, 1);
+  assert.equal(getSoundToneSpec('card-flip').length, 1);
+  assert.equal(getSoundToneSpec('timer-tick').length, 1);
+  assert.equal(getSoundToneSpec('match-found').length, 3);
+  assert.equal(getSoundToneSpec('game-invite').length, 3);
+  assert.equal(getSoundToneSpec('game-win').length, 4);
 });
 
 test('buildRingtoneWavDataUrl generates valid non-silent 16-bit PCM WAV data URLs', () => {
