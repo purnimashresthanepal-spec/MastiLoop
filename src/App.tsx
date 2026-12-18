@@ -74,6 +74,9 @@ import {
 import { declineDirectCall } from './services/callSignalingService';
 import {
   acceptDirectThreadRequestInFirestore,
+  deleteMessageForEveryoneInFirestore,
+  deleteMessageForMeInFirestore,
+  editDirectMessageInFirestore,
   ignoreDirectThreadRequestInFirestore,
   markDirectThreadReadInFirestore,
   reactToDirectMessageInFirestore,
@@ -1979,12 +1982,92 @@ export default function App() {
           ? {
               ...c,
               messages: c.messages.map((m) =>
-                m.id === messageId ? { ...m, reaction: emoji } : m,
+                m.id === messageId ? { ...m, reaction: emoji || undefined } : m,
               ),
             }
           : c,
       ),
     }));
+  };
+
+  const handleEditMessage = (conversationId: string, messageId: string, nextText: string) => {
+    const clean = nextText.trim();
+    if (!clean) return;
+    if (verifiedAuthUser) {
+      void editDirectMessageInFirestore(conversationId, messageId, clean)
+        .then(() => {
+          showToast('Message updated.');
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not edit message.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId ? { ...m, text: clean, isEdited: true } : m,
+              ),
+            }
+          : c,
+      ),
+    }));
+    showToast('Message updated.');
+  };
+
+  const handleDeleteMessageForEveryone = (
+    conversationId: string,
+    messageId: string,
+    voiceNoteUrl?: string,
+  ) => {
+    if (verifiedAuthUser) {
+      void deleteMessageForEveryoneInFirestore(conversationId, messageId, voiceNoteUrl)
+        .then(() => {
+          showToast(voiceNoteUrl ? 'Voice message deleted for everyone.' : 'Message deleted for everyone.');
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not delete message for everyone.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          : c,
+      ),
+    }));
+    showToast(voiceNoteUrl ? 'Voice message deleted for everyone.' : 'Message deleted for everyone.');
+  };
+
+  const handleDeleteMessageForMe = (conversationId: string, messageId: string) => {
+    if (verifiedAuthUser) {
+      void deleteMessageForMeInFirestore(conversationId, messageId, verifiedAuthUser.uid)
+        .then(() => {
+          showToast('Message removed for you.');
+        })
+        .catch((error) => {
+          const msg = formatFirebaseErrorMessage(error, 'Could not remove message.');
+          showToast(msg, 'warning');
+        });
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          : c,
+      ),
+    }));
+    showToast('Message removed for you.');
   };
 
   const handleAcceptRequest = (conversationId: string) => {
@@ -3040,6 +3123,9 @@ export default function App() {
               onStartConversationWithPerson={handleMessagePerson}
               onSendMessage={handleSendChatMessage}
               onReactMessage={handleReactMessage}
+              onEditMessage={handleEditMessage}
+              onDeleteMessageForEveryone={handleDeleteMessageForEveryone}
+              onDeleteMessageForMe={handleDeleteMessageForMe}
               onAcceptRequest={handleAcceptRequest}
               onIgnoreRequest={handleIgnoreRequest}
               onRequestDirectCall={handleRequestDirectCall}

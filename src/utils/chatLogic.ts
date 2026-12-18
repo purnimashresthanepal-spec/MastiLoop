@@ -12,6 +12,16 @@ export const CHAT_LIMITS = {
   HEX_COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
 } as const;
 
+export const MESSAGE_REACTIONS = [
+  { emoji: '😊', label: 'Happy' },
+  { emoji: '😂', label: 'Laugh' },
+  { emoji: '😢', label: 'Sad' },
+  { emoji: '😭', label: 'Cry' },
+  { emoji: '❤️', label: 'Love' },
+  { emoji: '👍', label: 'Like' },
+  { emoji: '😮', label: 'Wow' },
+] as const;
+
 export interface FirestoreDirectThreadDoc {
   id: string;
   uidA: string;
@@ -48,6 +58,8 @@ export interface FirestoreDirectMessageDoc {
   voiceDuration?: string;
   originalLanguage?: string;
   reaction?: string;
+  editedAtMs?: number;
+  deletedForUids?: string[];
   createdAtMs: number;
 }
 
@@ -96,6 +108,7 @@ export function mapFirestoreMessagesToChatMessages(
   nowMs = Date.now(),
 ): ChatMessage[] {
   return [...docs]
+    .filter((m) => !m.deletedForUids?.includes(selfUid))
     .sort((a, b) => {
       if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
       return a.id.localeCompare(b.id);
@@ -106,9 +119,11 @@ export function mapFirestoreMessagesToChatMessages(
       text: m.text,
       originalLanguage: m.originalLanguage,
       timestamp: formatChatTimestamp(m.createdAtMs, nowMs),
-      reaction: m.reaction,
+      reaction: m.reaction || undefined,
       isVoiceNote: m.isVoiceNote,
       voiceDuration: m.voiceDuration,
+      isEdited: Boolean(m.editedAtMs),
+      deletedForUids: m.deletedForUids,
     }));
 }
 

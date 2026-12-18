@@ -175,10 +175,57 @@ export async function loadImageElementFromFile(file: File): Promise<{
   return loadImageElementFromBlob(blob);
 }
 
-export function blobToPreviewDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Could not encode processed image.');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = /^data:([^;,]+)/i.exec(header);
+  const mime = mimeMatch?.[1] || 'image/jpeg';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function blobToPreviewDataUrl(blob: Blob): Promise<string> {
+  if (typeof blob.arrayBuffer === 'function') {
+    try {
+      const buffer = await blob.arrayBuffer();
+      if (buffer && buffer.byteLength > 0) {
+        const mime = (blob.type || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+        return `data:${mime};base64,${arrayBufferToBase64(buffer)}`;
+      }
+    } catch {
+      // Fall through to FileReader fallback
+    }
+  }
+
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (result) {
+        resolve(result);
+      } else {
+        reject(new Error('Could not create image preview.'));
+      }
+    };
     reader.onerror = () => reject(new Error('Could not create image preview.'));
     reader.readAsDataURL(blob);
   });
@@ -188,23 +235,30 @@ async function encodeCanvasUnderByteLimit(
   canvas: HTMLCanvasElement,
   initialQuality = 0.86,
   maxBytes = CLOUDINARY_SAFE_BLOB_BYTES,
-): Promise<Blob> {
-  const qualities = [initialQuality, 0.78, 0.68, 0.56];
+): Promise<{ blob: Blob; dataUrl: string }> {
+  const qualities = [initialQuality, 0.78, 0.68, 0.56, 0.48];
   for (const quality of qualities) {
+    try {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl && dataUrl.startsWith('data:image/jpeg;base64,')) {
+        const blob = dataUrlToBlob(dataUrl);
+        if (blob.size > 0 && blob.size <= maxBytes) {
+          return { blob, dataUrl };
+        }
+      }
+    } catch {
+      // Fall through to canvas.toBlob below
+    }
+
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((result) => resolve(result), 'image/jpeg', quality),
     );
     if (blob && blob.size > 0 && blob.size <= maxBytes) {
-      return blob;
+      const dataUrl = await blobToPreviewDataUrl(blob);
+      return { blob, dataUrl };
     }
   }
-  const fallback = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((result) => resolve(result), 'image/jpeg', 0.48),
-  );
-  if (!fallback || fallback.size === 0 || fallback.size > maxBytes) {
-    throw new Error('Processed image is still too large to upload. Please pick a smaller image.');
-  }
-  return fallback;
+  throw new Error('Processed image is still too large to upload. Please pick a smaller image.');
 }
 
 export async function cropImageFileToBlob(params: {
@@ -252,11 +306,10 @@ export async function cropImageFileToBlob(params: {
       params.outputHeight,
     );
 
-    const blob = await encodeCanvasUnderByteLimit(canvas, 0.86);
-    const previewDataUrl = await blobToPreviewDataUrl(blob);
+    const encoded = await encodeCanvasUnderByteLimit(canvas, 0.86);
     return {
-      blob,
-      previewDataUrl,
+      blob: encoded.blob,
+      previewDataUrl: encoded.dataUrl,
       width: params.outputWidth,
       height: params.outputHeight,
     };
@@ -289,11 +342,10 @@ export async function compressImageFileToBlob(
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(drawable.source, 0, 0, dims.width, dims.height);
 
-    const blob = await encodeCanvasUnderByteLimit(canvas, 0.84);
-    const previewDataUrl = await blobToPreviewDataUrl(blob);
+    const encoded = await encodeCanvasUnderByteLimit(canvas, 0.84);
     return {
-      blob,
-      previewDataUrl,
+      blob: encoded.blob,
+      previewDataUrl: encoded.dataUrl,
       width: dims.width,
       height: dims.height,
     };

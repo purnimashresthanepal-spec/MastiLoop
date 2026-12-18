@@ -611,6 +611,8 @@ service cloud.firestore {
         'voiceDuration',
         'originalLanguage',
         'reaction',
+        'editedAt',
+        'deletedForUids',
         'createdAt'
       ])
       && data.id is string
@@ -630,6 +632,15 @@ service cloud.firestore {
       && (!('voiceDuration' in data) || (data.voiceDuration is string && data.voiceDuration.size() <= 16))
       && (!('originalLanguage' in data) || (data.originalLanguage is string && data.originalLanguage.size() <= 48))
       && (!('reaction' in data) || (data.reaction is string && data.reaction.size() <= 16))
+      && (!('editedAt' in data) || data.editedAt is timestamp)
+      && (
+        !('deletedForUids' in data)
+        || (
+          data.deletedForUids is list
+          && data.deletedForUids.size() <= 2
+          && data.deletedForUids.hasOnly([data.senderUid, data.targetUid])
+        )
+      )
       && data.createdAt is timestamp;
     }
 
@@ -1889,20 +1900,35 @@ service cloud.firestore {
           && isValidId(messageId)
           && isVerifiedUser()
           && isValidDirectMessage(incoming(), threadId, messageId)
-          && request.auth.uid == existing().targetUid
           && (request.auth.uid in get(/databases/$(database)/documents/directThreads/$(threadId)).data.participants)
           && incoming().id == existing().id
           && incoming().threadId == existing().threadId
           && incoming().senderUid == existing().senderUid
           && incoming().targetUid == existing().targetUid
-          && incoming().text == existing().text
           && incoming().isVoiceNote == existing().isVoiceNote
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['reaction']);
+          && (
+            (
+              incoming().text == existing().text
+              && incoming().diff(existing()).affectedKeys().hasOnly(['reaction'])
+            )
+            || (
+              request.auth.uid == existing().senderUid
+              && existing().isVoiceNote == false
+              && incoming().editedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt'])
+            )
+            || (
+              incoming().text == existing().text
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deletedForUids'])
+              && (request.auth.uid in incoming().deletedForUids)
+              && (!('deletedForUids' in existing()) || incoming().deletedForUids.hasAll(existing().deletedForUids))
+            )
+          );
         allow delete: if isValidId(threadId)
           && isValidId(messageId)
           && isVerifiedUser()
-          && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
+          && existing().senderUid == request.auth.uid;
       }
     }
 

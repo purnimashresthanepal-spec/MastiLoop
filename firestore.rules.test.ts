@@ -195,6 +195,8 @@ function evaluateDirtyDozenDirectMessage(params: {
     'voiceDuration',
     'originalLanguage',
     'reaction',
+    'editedAt',
+    'deletedForUids',
     'createdAt',
   ]);
   for (const key of Object.keys(payload)) {
@@ -213,11 +215,39 @@ function evaluateDirtyDozenDirectMessage(params: {
   }
 
   if (!existing) return 'PERMISSION_DENIED';
-  if (auth.uid !== existing.targetUid) return 'PERMISSION_DENIED';
-  if (payload.text !== existing.text || payload.senderUid !== existing.senderUid) {
+  if (
+    payload.senderUid !== existing.senderUid ||
+    payload.targetUid !== existing.targetUid ||
+    payload.isVoiceNote !== existing.isVoiceNote
+  ) {
     return 'PERMISSION_DENIED';
   }
-  return 'ALLOW';
+  const changed = Object.keys(payload).filter(
+    (k) => JSON.stringify(payload[k]) !== JSON.stringify(existing[k]),
+  );
+  if (changed.length === 1 && changed[0] === 'reaction') {
+    return 'ALLOW';
+  }
+  if (
+    auth.uid === existing.senderUid &&
+    existing.isVoiceNote === false &&
+    changed.length === 2 &&
+    changed.includes('text') &&
+    changed.includes('editedAt') &&
+    payload.editedAt === 'SERVER_TIME'
+  ) {
+    return 'ALLOW';
+  }
+  if (
+    changed.length === 1 &&
+    changed[0] === 'deletedForUids' &&
+    Array.isArray(payload.deletedForUids) &&
+    payload.deletedForUids.length <= 2 &&
+    payload.deletedForUids.includes(auth.uid)
+  ) {
+    return 'ALLOW';
+  }
+  return 'PERMISSION_DENIED';
 }
 
 function evaluateDirtyDozenDirectCall(params: {
@@ -526,6 +556,71 @@ test('Dirty Dozen adversarial payloads all return PERMISSION_DENIED', () => {
       participants: ['user-1', 'user-2'],
     }),
     'ALLOW',
+  );
+  // Sender can edit own text message with editedAt = SERVER_TIME
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      isUpdate: true,
+      existing: baseMessage,
+      payload: { ...baseMessage, text: 'Updated message', editedAt: 'SERVER_TIME' },
+      participants: ['user-1', 'user-2'],
+    }),
+    'ALLOW',
+  );
+  // Receiver cannot edit sender's text
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-2', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      isUpdate: true,
+      existing: baseMessage,
+      payload: { ...baseMessage, text: 'Hijacked', editedAt: 'SERVER_TIME' },
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Both sender and receiver can react
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      isUpdate: true,
+      existing: baseMessage,
+      payload: { ...baseMessage, reaction: '❤️' },
+      participants: ['user-1', 'user-2'],
+    }),
+    'ALLOW',
+  );
+  // Participant can delete-for-me by adding self UID
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-2', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      isUpdate: true,
+      existing: baseMessage,
+      payload: { ...baseMessage, deletedForUids: ['user-2'] },
+      participants: ['user-1', 'user-2'],
+    }),
+    'ALLOW',
+  );
+  // Participant cannot hide message for the other person without self
+  assert.equal(
+    evaluateDirtyDozenDirectMessage({
+      auth: { uid: 'user-2', token: { email_verified: true } },
+      threadId: 'user-1_user-2',
+      messageId: 'msg_1',
+      isUpdate: true,
+      existing: baseMessage,
+      payload: { ...baseMessage, deletedForUids: ['user-1'] },
+      participants: ['user-1', 'user-2'],
+    }),
+    'PERMISSION_DENIED',
   );
 });
 

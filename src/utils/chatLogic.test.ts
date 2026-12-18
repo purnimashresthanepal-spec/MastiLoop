@@ -7,6 +7,7 @@ import {
   getDirectThreadId,
   mapFirestoreMessagesToChatMessages,
   mergeFirestoreThreadsIntoConversations,
+  MESSAGE_REACTIONS,
   type FirestoreDirectMessageDoc,
   type FirestoreDirectThreadDoc,
 } from './chatLogic';
@@ -162,4 +163,51 @@ test('mergeFirestoreThreadsIntoConversations marks incoming request only for rec
   assert.equal(senderView[0].isRequest, false);
   assert.equal(senderView[0].awaitingRequestAccept, true);
   assert.equal(senderView[0].personName, 'Maya');
+});
+
+test('mapFirestoreMessagesToChatMessages hides deletedForUids messages only for that user and maps isEdited', () => {
+  const now = 1_700_000_000_000;
+  const msgs: FirestoreDirectMessageDoc[] = [
+    {
+      id: 'm1',
+      threadId: 'uid_a_uid_b',
+      senderUid: 'uid_a',
+      targetUid: 'uid_b',
+      text: 'Edited text',
+      isVoiceNote: false,
+      editedAtMs: now - 5_000,
+      deletedForUids: ['uid_b'],
+      reaction: '😂',
+      createdAtMs: now - 60_000,
+    },
+    {
+      id: 'm2',
+      threadId: 'uid_a_uid_b',
+      senderUid: 'uid_b',
+      targetUid: 'uid_a',
+      text: 'Still visible',
+      isVoiceNote: false,
+      reaction: '',
+      createdAtMs: now - 30_000,
+    },
+  ];
+
+  const forB = mapFirestoreMessagesToChatMessages(msgs, 'uid_b', now);
+  assert.equal(forB.length, 1);
+  assert.equal(forB[0].id, 'm2');
+  assert.equal(forB[0].reaction, undefined);
+
+  const forA = mapFirestoreMessagesToChatMessages(msgs, 'uid_a', now);
+  assert.equal(forA.length, 2);
+  assert.equal(forA[0].isEdited, true);
+  assert.equal(forA[0].reaction, '😂');
+});
+
+test('MESSAGE_REACTIONS includes Happy, Laugh, Sad, Cry, and Love emojis', () => {
+  const labels = MESSAGE_REACTIONS.map((r) => r.label);
+  assert.ok(labels.includes('Happy'));
+  assert.ok(labels.includes('Laugh'));
+  assert.ok(labels.includes('Sad'));
+  assert.ok(labels.includes('Cry'));
+  assert.ok(labels.includes('Love'));
 });

@@ -176,6 +176,8 @@ export interface ChatMessage {
   reaction?: string;
   isVoiceNote?: boolean;
   voiceDuration?: string;
+  isEdited?: boolean;
+  deletedForUids?: string[];
 }
 
 export interface Conversation {

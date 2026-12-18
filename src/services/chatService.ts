@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -13,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { deleteStorageObjectByPathOrUrl } from './storageMediaService';
 import type { UserProfile } from '../types';
 import {
   buildParticipantMetadataForThread,
@@ -117,6 +119,13 @@ export function subscribeToThreadMessages(
           originalLanguage:
             typeof raw.originalLanguage === 'string' ? raw.originalLanguage : undefined,
           reaction: typeof raw.reaction === 'string' ? raw.reaction : undefined,
+          editedAtMs:
+            raw.editedAt && typeof (raw.editedAt as { toMillis?: unknown }).toMillis === 'function'
+              ? (raw.editedAt as { toMillis: () => number }).toMillis()
+              : undefined,
+          deletedForUids: Array.isArray(raw.deletedForUids)
+            ? raw.deletedForUids.map((u) => String(u || '')).filter(Boolean)
+            : undefined,
           createdAtMs: timestampToMs(raw.createdAt),
         };
       });
@@ -341,6 +350,57 @@ export async function reactToDirectMessageInFirestore(
   try {
     await updateDoc(doc(db, 'directThreads', threadId, 'messages', messageId), {
       reaction: emoji.slice(0, CHAT_LIMITS.REACTION_MAX),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function editDirectMessageInFirestore(
+  threadId: string,
+  messageId: string,
+  nextText: string,
+): Promise<void> {
+  const cleanText = clampChatText(nextText);
+  if (!cleanText) {
+    throw new Error('Message cannot be empty.');
+  }
+  const path = `directThreads/${threadId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'directThreads', threadId, 'messages', messageId), {
+      text: cleanText,
+      editedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMessageForEveryoneInFirestore(
+  threadId: string,
+  messageId: string,
+  voiceNoteUrl?: string,
+): Promise<void> {
+  const path = `directThreads/${threadId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'directThreads', threadId, 'messages', messageId));
+    if (voiceNoteUrl) {
+      void deleteStorageObjectByPathOrUrl(voiceNoteUrl);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteMessageForMeInFirestore(
+  threadId: string,
+  messageId: string,
+  selfUid: string,
+): Promise<void> {
+  const path = `directThreads/${threadId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'directThreads', threadId, 'messages', messageId), {
+      deletedForUids: arrayUnion(selfUid),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
