@@ -14,6 +14,7 @@
   --color-warm-warning: #e99a36;
 
   --font-display: "Poppins", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-wordmark: "Bricolage Grotesque", "Poppins", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
@@ -52,6 +53,33 @@
     outline: 2px solid var(--color-brand-purple);
     outline-offset: 2px;
   }
+}
+
+.brand-wordmark {
+  font-family: var(--font-wordmark);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.brand-wordmark-masti {
+  background: linear-gradient(135deg, #5a22d9 0%, #7d2ae8 55%, #a03cf7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.brand-wordmark-loop {
+  background: linear-gradient(135deg, #201c2b 0%, #5738db 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.brand-logo-tile {
+  background-color: #ffffff;
+  border: 1px solid #ece6ff;
+  box-shadow: 0 2px 8px rgba(108, 76, 241, 0.14);
 }
 
 /* Automatic Dark Theme following device/OS setting */
@@ -269,6 +297,26 @@
   textarea,
   select {
     color-scheme: dark;
+  }
+
+  .brand-wordmark-masti {
+    background: linear-gradient(135deg, #b594ff 0%, #c084fc 55%, #e879f9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .brand-wordmark-loop {
+    background: linear-gradient(135deg, #f8f7fc 0%, #a5b4fc 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .brand-logo-tile {
+    background-color: #ffffff;
+    border-color: rgba(167, 139, 250, 0.45);
+    box-shadow: 0 2px 12px rgba(124, 58, 237, 0.35);
   }
 }
 

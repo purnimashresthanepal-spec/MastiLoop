@@ -43,11 +43,12 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   };
 
   const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     const validation = validateImageFileCandidate(file);
     if (!validation.valid) {
+      input.value = '';
       setError(validation.error || 'Please choose a JPG, PNG, or WebP image.');
       return;
     }
@@ -59,6 +60,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process this image.');
     } finally {
+      input.value = '';
       setBusy(false);
     }
   };

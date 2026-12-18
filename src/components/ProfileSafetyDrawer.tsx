@@ -228,11 +228,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     event: React.ChangeEvent<HTMLInputElement>,
     preset: CropPreset,
   ) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     const validation = validateImageFileCandidate(file);
     if (!validation.valid) {
+      input.value = '';
       setMediaError(validation.error || 'Please choose a JPG, PNG, or WebP image.');
       return;
     }
@@ -446,6 +447,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     ref={coverInputRef}
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
                     onChange={(e) => handleSelectImageFile(e, 'cover')}
                     className="hidden"
                     aria-label="Upload cover picture"
@@ -496,6 +500,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           ref={avatarInputRef}
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
                           onChange={(e) => handleSelectImageFile(e, 'avatar')}
                           className="hidden"
                           aria-label="Upload profile picture"

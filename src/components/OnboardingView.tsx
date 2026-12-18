@@ -462,12 +462,16 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                         ref={onboardingFileRef}
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
                         onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = '';
+                          const input = e.currentTarget;
+                          const f = input.files?.[0];
                           if (!f) return;
                           const check = validateImageFileCandidate(f);
                           if (!check.valid) {
+                            input.value = '';
                             setErrors((prev) => ({
                               ...prev,
                               photo: check.error || 'Choose a JPG, PNG, or WebP photo.',

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   buildCloudinaryPublicId,
+  detectAudioMimeFromBytes,
   detectImageMimeFromBytes,
   extractCloudinaryPublicId,
   getCloudinaryConfig,
   handleUploadRequest,
   isOwnedCloudinaryPublicId,
   MAX_UPLOAD_BYTES,
+  parseAudioDataInput,
   parseImageDataInput,
   sanitizeDocId,
   signCloudinaryParams,
@@ -244,4 +246,68 @@ test('handleUploadRequest rejects unauthenticated, returns 503 when unconfigured
     fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
   });
   assert.equal(deleteOtherRes.status, 403);
+});
+
+test('audio magic-byte validation and signed voice upload route to Cloudinary /video/upload', async () => {
+  const validWebm = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]),
+    Buffer.from('webm-audio-data'),
+  ]);
+  const validOgg = Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00opus');
+  const validMp4 = Buffer.from('\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00');
+
+  assert.equal(detectAudioMimeFromBytes(validWebm), 'audio/webm');
+  assert.equal(detectAudioMimeFromBytes(validOgg), 'audio/ogg');
+  assert.equal(detectAudioMimeFromBytes(validMp4), 'audio/mp4');
+  assert.equal(detectAudioMimeFromBytes(Buffer.from('not-audio-payload')), null);
+
+  const parsedVoice = parseAudioDataInput(
+    `data:audio/webm;codecs=opus;base64,${validWebm.toString('base64')}`,
+  );
+  assert.equal(parsedVoice.ok, true);
+  if (parsedVoice.ok) {
+    assert.equal(parsedVoice.mimeType, 'audio/webm');
+  }
+
+  assert.equal(
+    extractCloudinaryPublicId(
+      'https://res.cloudinary.com/demo-cloud/video/upload/v1700000000/mastiloop/voices/owner_1/voice_1.webm',
+    ),
+    'mastiloop/voices/owner_1/voice_1',
+  );
+
+  const urls: string[] = [];
+  const voiceFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('identitytoolkit.googleapis.com')) {
+      return new Response(
+        JSON.stringify({ users: [{ localId: 'owner_1', email: 'a@b.com', emailVerified: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        secure_url:
+          'https://res.cloudinary.com/demo-cloud/video/upload/v1700000000/mastiloop/voices/owner_1/voice_1.webm',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const res = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    body: {
+      folder: 'voices',
+      docId: 'voice_1',
+      audioDataUrl: `data:audio/webm;codecs=opus;base64,${validWebm.toString('base64')}`,
+    },
+    fetchImpl: voiceFetch,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json?.storagePath, 'cloudinary:mastiloop/voices/owner_1/voice_1');
+  assert.match(urls[1], /\/video\/upload$/);
 });

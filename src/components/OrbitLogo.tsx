@@ -2,37 +2,41 @@ import React from 'react';
 
 interface OrbitLogoProps {
   compact?: boolean;
+  size?: 'sm' | 'md' | 'lg';
 }
 
-export const OrbitLogo: React.FC<OrbitLogoProps> = ({ compact = false }) => {
+export const OrbitLogo: React.FC<OrbitLogoProps> = ({
+  compact = false,
+  size = 'md',
+}) => {
+  const tileClass =
+    size === 'sm'
+      ? 'h-8 w-8 rounded-[10px] p-1'
+      : size === 'lg'
+        ? 'h-11 w-11 rounded-[14px] p-1.5'
+        : 'h-9 w-9 rounded-[11px] p-1';
+  const textClass =
+    size === 'sm'
+      ? 'text-[18px]'
+      : size === 'lg'
+        ? 'text-[24px]'
+        : 'text-[21px]';
+
   return (
     <span className="inline-flex items-center gap-2.5 select-none whitespace-nowrap shrink-0">
-      <svg
-        width="32"
-        height="32"
-        viewBox="0 0 36 36"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-        className="shrink-0"
+      <span
+        className={`brand-logo-tile keep-light-surface inline-flex shrink-0 items-center justify-center overflow-hidden ${tileClass}`}
       >
-        <rect width="36" height="36" rx="11" fill="#6C4CF1" />
-        <ellipse
-          cx="18"
-          cy="18"
-          rx="11.5"
-          ry="6"
-          transform="rotate(-24 18 18)"
-          stroke="#FFC857"
-          strokeWidth="2.4"
+        <img
+          src="/brand-logo-mark.png"
+          alt="MastiLoop"
+          className="h-full w-full object-contain"
         />
-        <circle cx="18" cy="18" r="5" fill="#FFFFFF" />
-        <circle cx="26.5" cy="12" r="2.6" fill="#FF6B70" />
-        <circle cx="10" cy="23.5" r="2.2" fill="#22C7B8" />
-      </svg>
+      </span>
       {!compact && (
-        <span className="font-display text-[19px] font-semibold tracking-tight text-[#201C2B]">
-          MastiLoop
+        <span className={`brand-wordmark inline-flex items-baseline ${textClass}`}>
+          <span className="brand-wordmark-masti">Masti</span>
+          <span className="brand-wordmark-loop">Loop</span>
         </span>
       )}
     </span>

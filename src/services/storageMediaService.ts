@@ -35,16 +35,37 @@ async function materializeNormalizedImageBlob(file: File): Promise<Blob> {
     throw new Error(check.error || 'Invalid image file.');
   }
 
-  let bytes: ArrayBuffer;
+  let bytes: ArrayBuffer | null = null;
   try {
-    bytes = await file.arrayBuffer();
+    if (typeof file.arrayBuffer === 'function') {
+      bytes = await file.arrayBuffer();
+    }
   } catch {
-    throw new Error(
-      'Could not read this photo from your device. If it is in cloud storage, download it first and try again.',
-    );
+    bytes = null;
   }
+
+  if (!bytes) {
+    try {
+      bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result instanceof ArrayBuffer) {
+            resolve(reader.result);
+          } else {
+            reject(new Error('Unreadable buffer'));
+          }
+        };
+        reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+        reader.readAsArrayBuffer(file);
+      });
+    } catch {
+      // Do not fail yet: Android content:// URIs can still decode via createImageBitmap / objectURL
+      return file;
+    }
+  }
+
   if (!bytes || bytes.byteLength === 0) {
-    throw new Error('The selected image appears empty or unreadable.');
+    return file;
   }
 
   const header = new Uint8Array(bytes.slice(0, 16));
@@ -383,4 +404,74 @@ export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null):
   } catch {
     // Non-blocking cleanup failure
   }
+}
+
+export async function uploadVoiceNoteToStorage(params: {
+  blob: Blob;
+  docId?: string;
+}): Promise<{ downloadUrl: string; storagePath: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    throw new Error('Please sign in with a verified account before sending voice notes.');
+  }
+  if (!params.blob || params.blob.size === 0) {
+    throw new Error('Voice recording appears empty. Please try again.');
+  }
+  if (params.blob.size > 3 * 1024 * 1024) {
+    throw new Error('Voice note is too large (max 3 MB). Please record a shorter clip.');
+  }
+
+  const safeId =
+    (params.docId || `voice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 96) || `voice_${Date.now()}`;
+
+  const [idToken, rawDataUrl] = await Promise.all([
+    currentUser.getIdToken(),
+    blobToPreviewDataUrl(params.blob),
+  ]);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        audioDataUrl: rawDataUrl,
+        folder: 'voices',
+        docId: safeId,
+      }),
+    });
+  } catch {
+    throw new Error('Could not reach the server to upload your voice note. Check your connection.');
+  }
+
+  let payload: { downloadUrl?: unknown; storagePath?: unknown; error?: unknown } | null = null;
+  try {
+    payload = (await response.json()) as {
+      downloadUrl?: unknown;
+      storagePath?: unknown;
+      error?: unknown;
+    };
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const serverError =
+      payload && typeof payload.error === 'string' ? payload.error.trim() : '';
+    throw new Error(serverError || 'Could not upload your voice note right now.');
+  }
+
+  const downloadUrl =
+    payload && typeof payload.downloadUrl === 'string' ? payload.downloadUrl.trim() : '';
+  const storagePath =
+    payload && typeof payload.storagePath === 'string' ? payload.storagePath.trim() : '';
+  if (!downloadUrl || !storagePath) {
+    throw new Error('Voice upload returned an incomplete response.');
+  }
+  return { downloadUrl, storagePath };
 }

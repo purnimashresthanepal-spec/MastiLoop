@@ -146,9 +146,17 @@ export async function sendDirectMessageToFirestore(params: {
   };
   text: string;
   isVoiceNote?: boolean;
+  voiceDuration?: string;
   areFriends: boolean;
 }): Promise<string> {
-  const { selfUid, selfProfile, peer, isVoiceNote = false, areFriends } = params;
+  const {
+    selfUid,
+    selfProfile,
+    peer,
+    isVoiceNote = false,
+    voiceDuration,
+    areFriends,
+  } = params;
   const cleanText = clampChatText(params.text);
   if (!cleanText) {
     throw new Error('Write a message before sending.');
@@ -162,7 +170,11 @@ export async function sendDirectMessageToFirestore(params: {
   const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const msgRef = doc(db, 'directThreads', threadId, 'messages', messageId);
 
-  const previewText = isVoiceNote ? 'Voice note (0:07)' : cleanText;
+  const safeDuration =
+    typeof voiceDuration === 'string' && voiceDuration.trim()
+      ? voiceDuration.trim().slice(0, 16)
+      : '0:01';
+  const previewText = isVoiceNote ? `Voice note (${safeDuration})` : cleanText;
 
   const messagePayload: Record<string, unknown> = {
     id: messageId,
@@ -175,7 +187,7 @@ export async function sendDirectMessageToFirestore(params: {
   };
 
   if (isVoiceNote) {
-    messagePayload.voiceDuration = '0:07';
+    messagePayload.voiceDuration = safeDuration;
   }
   const sourceLang = (selfProfile.language || '').trim().slice(0, CHAT_LIMITS.LANGUAGE_MAX);
   if (sourceLang) {

@@ -155,6 +155,8 @@ import {
 } from './utils/profileSyncLogic';
 import type { AuthViewMode } from './utils/authFormLogic';
 import { OrbitLogo } from './components/OrbitLogo';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { Avatar } from './components/Avatar';
 import { AuthView } from './components/AuthView';
 import { OnboardingView } from './components/OnboardingView';
@@ -1878,7 +1880,12 @@ export default function App() {
     }));
   };
 
-  const handleSendChatMessage = (conversationId: string, text: string, isVoiceNote = false) => {
+  const handleSendChatMessage = (
+    conversationId: string,
+    text: string,
+    isVoiceNote = false,
+    voiceDuration?: string,
+  ) => {
     const streakPreview = recordDailyStreakActivity(state.profile.streak);
     if (verifiedAuthUser) {
       const conv = effectiveConversations.find((c) => c.id === conversationId);
@@ -1902,6 +1909,7 @@ export default function App() {
         },
         text,
         isVoiceNote,
+        voiceDuration,
         areFriends,
       })
         .then((threadId) => {
@@ -1942,7 +1950,7 @@ export default function App() {
                     sender: 'self',
                     text,
                     isVoiceNote,
-                    voiceDuration: isVoiceNote ? '0:07' : undefined,
+                    voiceDuration: isVoiceNote ? voiceDuration || '0:01' : undefined,
                     timestamp: 'Now',
                   },
                 ],
@@ -2741,6 +2749,7 @@ export default function App() {
         </nav>
 
         <div className="border-t border-[#EFEBF9] pt-4 space-y-2">
+          <PWAInstallButton fullWidth />
           <button
             type="button"
             onClick={() => setProfileOpen(true)}
@@ -2791,8 +2800,9 @@ export default function App() {
         {/* Fixed safe-area mobile top bar */}
         <header className="fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden">
           <div className="flex h-14 items-center justify-between px-4">
-          <OrbitLogo />
+          <OrbitLogo size="sm" />
           <div className="flex items-center gap-1.5">
+            <PWAInstallButton compact />
             {unreadTotal > 0 && (
               <button
                 type="button"
@@ -3254,6 +3264,7 @@ export default function App() {
           />
         )}
 
+      <OfflineIndicator />
       <ToastStack toasts={toasts} inCall={Boolean(callSession.activeCall)} />
       <ConfettiOverlay burst={confettiBurst} onComplete={handleConfettiComplete} />
     </div>

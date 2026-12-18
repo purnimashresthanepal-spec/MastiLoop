@@ -6,6 +6,7 @@ import {
   Gamepad2,
   Languages,
   Lightbulb,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
   Mic,
@@ -15,6 +16,7 @@ import {
   Send,
   ShieldAlert,
   Smile,
+  Trash2,
   UserCheck,
   UserPlus,
   Video,
@@ -41,7 +43,9 @@ import {
   searchPeopleDirectory,
   sortPeopleForDirectory,
 } from '../utils/discoveryLogic';
+import { uploadVoiceNoteToStorage } from '../services/storageMediaService';
 import { Avatar } from './Avatar';
+import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
 
 interface InboxViewProps {
   conversations: Conversation[];
@@ -63,7 +67,12 @@ interface InboxViewProps {
   onCancelFriendRequest?: (requestId: string) => void;
   onSelectConversation: (id: string | null) => void;
   onStartConversationWithPerson: (person: Person) => void;
-  onSendMessage: (conversationId: string, text: string, isVoiceNote?: boolean) => void;
+  onSendMessage: (
+    conversationId: string,
+    text: string,
+    isVoiceNote?: boolean,
+    voiceDuration?: string,
+  ) => void;
   onReactMessage: (conversationId: string, messageId: string, emoji: string) => void;
   onAcceptRequest: (conversationId: string) => void;
   onIgnoreRequest: (conversationId: string) => void;
@@ -110,8 +119,230 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [icebreakerOffset, setIcebreakerOffset] = useState(0);
   const [showIcebreakersDrawer, setShowIcebreakersDrawer] = useState(false);
   const [showGameMenu, setShowGameMenu] = useState(false);
+  const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'uploading'>('idle');
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const recordingSecondsRef = useRef(0);
+  const shouldSendOnStopRef = useRef(false);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const stopRecordingTimer = () => {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  };
+
+  const releaseMicStream = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  const formatRecDuration = (secs: number) => {
+    const safe = Math.max(1, Math.floor(secs));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const cancelVoiceRecording = () => {
+    shouldSendOnStopRef.current = false;
+    stopRecordingTimer();
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    releaseMicStream();
+    setRecordingSeconds(0);
+    recordingSecondsRef.current = 0;
+    setRecordingState('idle');
+  };
+
+  useEffect(() => {
+    return () => {
+      shouldSendOnStopRef.current = false;
+      stopRecordingTimer();
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore unmount stop errors
+        }
+      }
+      releaseMicStream();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (recordingState === 'recording') {
+      cancelVoiceRecording();
+    }
+    setVoiceError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConversationId]);
+
+  const startVoiceRecording = async () => {
+    if (!activeConversation || recordingState !== 'idle') return;
+    setVoiceError(null);
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setVoiceError('Voice recording is not supported on this browser.');
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      setVoiceError(
+        msg.includes('denied') || msg.includes('permission')
+          ? 'Microphone permission was denied. Allow mic access in browser settings.'
+          : 'Could not access your microphone. Please check your device settings.',
+      );
+      return;
+    }
+
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+      'audio/ogg',
+    ];
+    const chosenMime = candidates.find(
+      (type) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type),
+    );
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 48000 })
+        : new MediaRecorder(stream);
+    } catch {
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch {
+        stream.getTracks().forEach((t) => t.stop());
+        setVoiceError('Could not start voice recording on this device.');
+        return;
+      }
+    }
+
+    const conversationId = activeConversation.id;
+    mediaStreamRef.current = stream;
+    mediaRecorderRef.current = recorder;
+    audioChunksRef.current = [];
+    recordingSecondsRef.current = 0;
+    setRecordingSeconds(0);
+    shouldSendOnStopRef.current = false;
+
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        audioChunksRef.current.push(event.data);
+      }
+    };
+
+    recorder.onstop = () => {
+      stopRecordingTimer();
+      releaseMicStream();
+      const shouldSend = shouldSendOnStopRef.current;
+      shouldSendOnStopRef.current = false;
+      const elapsed = Math.max(1, recordingSecondsRef.current);
+      const chunks = audioChunksRef.current;
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = null;
+      setRecordingSeconds(0);
+      recordingSecondsRef.current = 0;
+
+      if (!shouldSend || chunks.length === 0) {
+        setRecordingState('idle');
+        return;
+      }
+
+      const finalMime = recorder.mimeType || chosenMime || 'audio/webm';
+      const audioBlob = new Blob(chunks, { type: finalMime });
+      if (audioBlob.size < 120) {
+        setVoiceError('Recording was too short. Hold and speak for at least 1 second.');
+        setRecordingState('idle');
+        return;
+      }
+
+      const durationLabel = formatRecDuration(elapsed);
+
+      if (!isLiveMode) {
+        const localUrl = URL.createObjectURL(audioBlob);
+        onSendMessage(conversationId, localUrl, true, durationLabel);
+        setRecordingState('idle');
+        return;
+      }
+
+      setRecordingState('uploading');
+      void uploadVoiceNoteToStorage({ blob: audioBlob })
+        .then(({ downloadUrl }) => {
+          onSendMessage(conversationId, downloadUrl, true, durationLabel);
+        })
+        .catch((uploadErr) => {
+          setVoiceError(
+            uploadErr instanceof Error
+              ? uploadErr.message
+              : 'Could not upload voice note. Please try again.',
+          );
+        })
+        .finally(() => {
+          setRecordingState('idle');
+        });
+    };
+
+    recorder.onerror = () => {
+      cancelVoiceRecording();
+      setVoiceError('Voice recording interrupted. Please try again.');
+    };
+
+    recorder.start(250);
+    setRecordingState('recording');
+    recordingTimerRef.current = window.setInterval(() => {
+      recordingSecondsRef.current += 1;
+      setRecordingSeconds(recordingSecondsRef.current);
+      if (recordingSecondsRef.current >= 90) {
+        shouldSendOnStopRef.current = true;
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      }
+    }, 1000);
+  };
+
+  const stopAndSendVoiceRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || rec.state === 'inactive') {
+      cancelVoiceRecording();
+      return;
+    }
+    shouldSendOnStopRef.current = true;
+    stopRecordingTimer();
+    rec.stop();
+  };
 
   const blockedSet = new Set(blockedIds);
   const visibleAll = conversations.filter((c) => !blockedSet.has(c.personId));
@@ -687,10 +918,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         }`}
                       >
                         {msg.isVoiceNote ? (
-                          <p className="inline-flex items-center gap-2 font-medium">
-                            <Mic className="h-4 w-4" aria-hidden="true" />
-                            Voice note · {msg.voiceDuration || '0:08'}
-                          </p>
+                          <VoiceNotePlayer
+                            src={msg.text}
+                            durationLabel={msg.voiceDuration}
+                            isSelf={isSelf}
+                          />
                         ) : (
                           <p>{msg.text}</p>
                         )}
@@ -776,60 +1008,118 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </div>
               )}
 
-              {!activeConversation.isRequest && (
-                <form
-                  onSubmit={handleSend}
-                  className="flex w-full min-w-0 shrink-0 items-center gap-1.5 border-t border-[#EFEBF9] bg-white p-2.5 sm:gap-2 sm:p-3.5"
-                >
-                  {!isNewConversation && (
-                    <button
-                      type="button"
-                      onClick={() => setShowIcebreakersDrawer((prev) => !prev)}
-                      aria-pressed={showIcebreakersDrawer}
-                      aria-label="Toggle icebreaker prompts"
-                      title="Icebreaker prompts"
-                      className={`inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border transition-colors ${
-                        showIcebreakersDrawer
-                          ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
-                          : 'border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]'
-                      }`}
-                    >
-                      <Lightbulb className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
+              {!activeConversation.isRequest && voiceError && (
+                <div className="flex items-center justify-between gap-2 border-t border-[#F5C5C7] bg-[#FFF4F4] px-3.5 py-2 text-xs font-medium text-[#B4232A]">
+                  <span>{voiceError}</span>
                   <button
                     type="button"
-                    onClick={() => onSendMessage(activeConversation.id, 'Sent a quick voice note', true)}
-                    aria-label="Send voice note"
-                    className="inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                    onClick={() => setVoiceError(null)}
+                    aria-label="Dismiss voice error"
+                    className="shrink-0 rounded p-0.5 hover:bg-black/5"
                   >
-                    <Mic className="h-4 w-4" aria-hidden="true" />
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                  <label htmlFor="chat-reply-input" className="sr-only">
-                    Write a message
-                  </label>
-                  <input
-                    ref={replyInputRef}
-                    id="chat-reply-input"
-                    type="text"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder={
-                      isNewConversation
-                        ? `Say hi to ${activeConversation.personName}…`
-                        : 'Write a message…'
-                    }
-                    className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                  />
+                </div>
+              )}
+
+              {!activeConversation.isRequest && recordingState !== 'idle' ? (
+                <div className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-t border-[#EFEBF9] bg-white p-2.5 sm:p-3.5">
                   <button
-                    type="submit"
-                    aria-label="Send message"
-                    className="inline-flex h-[44px] sm:h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB]"
+                    type="button"
+                    onClick={cancelVoiceRecording}
+                    disabled={recordingState === 'uploading'}
+                    aria-label="Cancel voice note"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-[14px] border border-[#F5C5C7] bg-[#FFF4F4] px-3 text-xs font-semibold text-[#B4232A] hover:bg-[#FFE6E7] disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    Cancel
+                  </button>
+
+                  <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+                    {recordingState === 'uploading' ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-[#6C4CF1]" aria-hidden="true" />
+                        <span className="text-sm font-semibold text-[#201C2B]">Sending voice…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="h-2.5 w-2.5 rounded-full bg-[#FF6B70] animate-pulse" aria-hidden="true" />
+                        <span className="text-sm font-semibold tabular-nums text-[#201C2B]">
+                          {formatRecDuration(recordingSeconds)}
+                        </span>
+                        <span className="hidden sm:inline text-xs text-[#716D7D]">Recording…</span>
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={stopAndSendVoiceRecording}
+                    disabled={recordingState === 'uploading'}
+                    aria-label="Stop and send voice note"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-50"
                   >
                     <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Send</span>
                   </button>
-                </form>
+                </div>
+              ) : (
+                !activeConversation.isRequest && (
+                  <form
+                    onSubmit={handleSend}
+                    className="flex w-full min-w-0 shrink-0 items-center gap-1.5 border-t border-[#EFEBF9] bg-white p-2.5 sm:gap-2 sm:p-3.5"
+                  >
+                    {!isNewConversation && (
+                      <button
+                        type="button"
+                        onClick={() => setShowIcebreakersDrawer((prev) => !prev)}
+                        aria-pressed={showIcebreakersDrawer}
+                        aria-label="Toggle icebreaker prompts"
+                        title="Icebreaker prompts"
+                        className={`inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border transition-colors ${
+                          showIcebreakersDrawer
+                            ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
+                            : 'border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]'
+                        }`}
+                      >
+                        <Lightbulb className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceRecording()}
+                      aria-label="Record voice note"
+                      title="Record voice note"
+                      className="inline-flex h-11 w-10 sm:h-[46px] sm:w-[46px] shrink-0 items-center justify-center rounded-[14px] border border-[#DDD7EE] bg-white text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                    >
+                      <Mic className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <label htmlFor="chat-reply-input" className="sr-only">
+                      Write a message
+                    </label>
+                    <input
+                      ref={replyInputRef}
+                      id="chat-reply-input"
+                      type="text"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder={
+                        isNewConversation
+                          ? `Say hi to ${activeConversation.personName}…`
+                          : 'Write a message…'
+                      }
+                      className="min-h-[44px] sm:min-h-[46px] min-w-0 w-full flex-1 rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3 sm:px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Send message"
+                      className="inline-flex h-[44px] sm:h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB]"
+                    >
+                      <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Send</span>
+                    </button>
+                  </form>
+                )
               )}
             </>
           )}

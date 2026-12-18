@@ -119,11 +119,12 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const likedSet = new Set(likedPostIds);
 
   const handleSelectPostImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     const check = validateImageFileCandidate(file);
     if (!check.valid) {
+      input.value = '';
       setComposerError(check.error || 'Please choose a JPG, PNG, or WebP image.');
       return;
     }
@@ -137,6 +138,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
         error instanceof Error ? error.message : 'Unable to process the selected photo.',
       );
     } finally {
+      input.value = '';
       setComposerBusy(false);
     }
   };

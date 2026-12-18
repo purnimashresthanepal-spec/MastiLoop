@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export const ALLOWED_UPLOAD_FOLDERS = ['avatars', 'covers', 'posts', 'statuses'];
+export const ALLOWED_UPLOAD_FOLDERS = ['avatars', 'covers', 'posts', 'statuses', 'voices'];
 export const CLOUDINARY_PUBLIC_PREFIX = 'mastiloop';
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB decoded (fits under Vercel 4.5 MB body cap after base64)
 export const MAX_DOWNLOAD_URL_LENGTH = 512;
@@ -10,8 +10,10 @@ const ALLOWED_FOLDER_SET = new Set(ALLOWED_UPLOAD_FOLDERS);
 const SAFE_UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const SAFE_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,96}$/;
 const OWNED_PUBLIC_ID_PATTERN =
-  /^mastiloop\/(avatars|covers|posts|statuses)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
+  /^mastiloop\/(avatars|covers|posts|statuses|voices)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
 const DATA_URL_PATTERN = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
+const AUDIO_DATA_URL_PATTERN =
+  /^data:audio\/(webm|ogg|mp4|x-m4a|m4a|mpeg|mp3|wav|wave)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
 const ALLOWED_CLOUDINARY_ORIGIN = 'https://res.cloudinary.com/';
 
 /**
@@ -81,16 +83,18 @@ export function extractCloudinaryPublicId(pathOrUrl) {
     } catch {
       return null;
     }
-    const marker = '/image/upload/';
-    const idx = parsed.pathname.indexOf(marker);
+    const uploadMarker = parsed.pathname.includes('/video/upload/')
+      ? '/video/upload/'
+      : '/image/upload/';
+    const idx = parsed.pathname.indexOf(uploadMarker);
     if (idx === -1) return null;
-    const afterUpload = parsed.pathname.slice(idx + marker.length);
+    const afterUpload = parsed.pathname.slice(idx + uploadMarker.length);
     const prefixToken = `${CLOUDINARY_PUBLIC_PREFIX}/`;
     const prefixIdx = afterUpload.indexOf(prefixToken);
     if (prefixIdx === -1) return null;
     candidate = afterUpload
       .slice(prefixIdx)
-      .replace(/\.(jpe?g|png|webp)$/i, '');
+      .replace(/\.(jpe?g|png|webp|webm|ogg|mp4|m4a|mp3|wav)$/i, '');
   } else {
     return null;
   }
@@ -219,6 +223,110 @@ export function parseImageDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     };
   }
 
+  return {
+    ok: true,
+    buffer,
+    mimeType: detectedMime,
+    normalizedDataUrl: `data:${detectedMime};base64,${buffer.toString('base64')}`,
+  };
+}
+
+/**
+ * Validates real audio container bytes by magic header.
+ * @param {Buffer} buffer
+ * @returns {'audio/webm' | 'audio/ogg' | 'audio/mp4' | 'audio/wav' | 'audio/mpeg' | null}
+ */
+export function detectAudioMimeFromBytes(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // WebM / EBML: 1A 45 DF A3
+  if (
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    return 'audio/webm';
+  }
+  // OGG: OggS
+  if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+  // MP4 / M4A: ....ftyp
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'audio/mp4';
+  }
+  // WAV: RIFF....WAVE
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return 'audio/wav';
+  }
+  // MP3: ID3 tag or frame sync 0xFF 0xE0+
+  if (
+    buffer.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)
+  ) {
+    return 'audio/mpeg';
+  }
+  return null;
+}
+
+/**
+ * @param {unknown} rawDataUrl
+ * @param {number} [maxBytes]
+ */
+export function parseAudioDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
+  if (typeof rawDataUrl !== 'string' || !rawDataUrl.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Voice recording appears empty. Please record again.',
+    };
+  }
+  const match = AUDIO_DATA_URL_PATTERN.exec(rawDataUrl.trim());
+  if (!match) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Unsupported voice recording format.',
+    };
+  }
+  const base64Body = match[2].replace(/\s+/g, '');
+  if (!base64Body) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Voice recording data is empty.',
+    };
+  }
+  const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
+  if (estimatedBytes > maxBytes + 64) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'Voice note is too long (max 3 MB). Please send a shorter clip.',
+    };
+  }
+  const buffer = Buffer.from(base64Body, 'base64');
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    return {
+      ok: false,
+      status: buffer.length > maxBytes ? 413 : 400,
+      error:
+        buffer.length > maxBytes
+          ? 'Voice note is too long (max 3 MB). Please send a shorter clip.'
+          : 'Could not read voice recording data.',
+    };
+  }
+  const detectedMime = detectAudioMimeFromBytes(buffer);
+  if (!detectedMime) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'The uploaded file is not a valid voice recording.',
+    };
+  }
   return {
     ok: true,
     buffer,
@@ -432,10 +540,13 @@ export async function handleUploadRequest({
       signature,
     });
 
+    const isVoiceDestroy = publicId.startsWith(`${CLOUDINARY_PUBLIC_PREFIX}/voices/`);
+    const destroyResourceType = isVoiceDestroy ? 'video' : 'image';
+
     let response;
     try {
       response = await fetchImpl(
-        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/destroy`,
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/${destroyResourceType}/destroy`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -473,9 +584,12 @@ export async function handleUploadRequest({
     };
   }
 
-  const parsedImage = parseImageDataInput(safeBody.imageDataUrl ?? safeBody.image);
-  if (!parsedImage.ok) {
-    return { status: parsedImage.status, json: { error: parsedImage.error } };
+  const isVoiceUpload = folder === 'voices';
+  const parsedMedia = isVoiceUpload
+    ? parseAudioDataInput(safeBody.audioDataUrl ?? safeBody.imageDataUrl ?? safeBody.mediaDataUrl)
+    : parseImageDataInput(safeBody.imageDataUrl ?? safeBody.image);
+  if (!parsedMedia.ok) {
+    return { status: parsedMedia.status, json: { error: parsedMedia.error } };
   }
 
   let publicId;
@@ -504,7 +618,7 @@ export async function handleUploadRequest({
   };
   const signature = signCloudinaryParams(signParams, cfg.apiSecret);
   const form = new URLSearchParams({
-    file: parsedImage.normalizedDataUrl,
+    file: parsedMedia.normalizedDataUrl,
     api_key: cfg.apiKey,
     timestamp: String(timestamp),
     public_id: publicId,
@@ -512,10 +626,11 @@ export async function handleUploadRequest({
     signature,
   });
 
+  const resourceType = isVoiceUpload ? 'video' : 'image';
   let response;
   try {
     response = await fetchImpl(
-      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/${resourceType}/upload`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

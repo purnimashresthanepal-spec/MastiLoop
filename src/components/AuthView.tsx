@@ -12,6 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { OrbitLogo } from './OrbitLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 import type { AuthAccountInfo } from '../types';
 import {
   validateForgotPasswordForm,
@@ -142,6 +143,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <OrbitLogo />
           <div className="flex items-center gap-2">
+            <PWAInstallButton compact />
             {canReturnToApp && onBackToApp ? (
               <button
                 type="button"
