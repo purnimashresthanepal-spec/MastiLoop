@@ -10,9 +10,12 @@ import {
   Lock,
   LogOut,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserRound,
   Users,
+  Vibrate,
+  Volume2,
   X,
 } from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
@@ -35,9 +38,17 @@ import {
 import { clampCoverPositionY, validateImageFileCandidate, type CropPreset } from '../utils/mediaUploadLogic';
 import { validateUsername } from '../utils/profileSyncLogic';
 import {
+  isHapticsEnabled,
+  isHapticsSupported,
+  isReactionSoundsEnabled,
   isSoundEffectsEnabled,
+  playComboUpSound,
+  playReactionFeedback,
   playTapSound,
+  setHapticsEnabled,
+  setReactionSoundsEnabled,
   setSoundEffectsEnabled,
+  triggerHaptic,
 } from '../utils/soundEffects';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
@@ -100,6 +111,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => isSoundEffectsEnabled());
+  const [reactionSoundsEnabled, setReactionSoundsEnabledState] = useState(() =>
+    isReactionSoundsEnabled(),
+  );
+  const [hapticsEnabled, setHapticsEnabledState] = useState(() => isHapticsEnabled());
+  const hapticsSupported = isHapticsSupported();
 
   useEffect(() => {
     setDisplayName(profile.displayName);
@@ -853,27 +869,152 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 />
               </label>
 
-              <label className="flex min-h-[56px] cursor-pointer items-center justify-between gap-4 rounded-2xl border border-[#E7E3F3] p-4">
-                <div>
-                  <span className="block text-sm font-semibold text-[#201C2B]">
-                    Sound effects
-                  </span>
-                  <span className="block text-sm text-[#716D7D]">
-                    Subtle chimes for button taps, quiz answers, and confetti.
-                  </span>
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#201C2B]">Sound &amp; Haptics</h3>
+                    <p className="text-xs text-[#716D7D]">
+                      Customize audio and touch feedback for multiplayer games and reactions.
+                    </p>
+                  </div>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={soundEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setSoundEnabled(next);
-                    setSoundEffectsEnabled(next);
-                    if (next) playTapSound();
-                  }}
-                  className="h-5 w-5 accent-[#6C4CF1]"
-                />
-              </label>
+
+                <div className="divide-y divide-[#E7E3F3] rounded-xl border border-[#E7E3F3] bg-white">
+                  <div className="flex items-center justify-between gap-3 p-3.5">
+                    <label
+                      htmlFor="set-game-sounds"
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5"
+                    >
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F1ECFF] text-[#6C4CF1]">
+                        <Volume2 className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          Game &amp; UI sound effects
+                        </span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Chimes for turns, combos, wins, invites, and button taps.
+                        </span>
+                      </span>
+                    </label>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playComboUpSound();
+                        }}
+                        disabled={!soundEnabled}
+                        className="rounded-lg border border-[#DDD7EE] px-2.5 py-1.5 text-xs font-semibold text-[#4B3A99] transition-colors hover:bg-[#F3F0FF] disabled:opacity-40"
+                      >
+                        Test
+                      </button>
+                      <input
+                        id="set-game-sounds"
+                        type="checkbox"
+                        checked={soundEnabled}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setSoundEnabled(next);
+                          setSoundEffectsEnabled(next);
+                          if (next) playTapSound();
+                        }}
+                        className="h-5 w-5 accent-[#6C4CF1]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 p-3.5">
+                    <label
+                      htmlFor="set-reaction-sounds"
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5"
+                    >
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF1F2] text-[#E11D48]">
+                        <Sparkles className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          Reaction sounds
+                        </span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Playful pops and sparkles when liking posts or reacting in chat.
+                        </span>
+                      </span>
+                    </label>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playReactionFeedback('❤️');
+                        }}
+                        disabled={!reactionSoundsEnabled}
+                        className="rounded-lg border border-[#DDD7EE] px-2.5 py-1.5 text-xs font-semibold text-[#4B3A99] transition-colors hover:bg-[#F3F0FF] disabled:opacity-40"
+                      >
+                        Test
+                      </button>
+                      <input
+                        id="set-reaction-sounds"
+                        type="checkbox"
+                        checked={reactionSoundsEnabled}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setReactionSoundsEnabledState(next);
+                          setReactionSoundsEnabled(next);
+                          if (next) playReactionFeedback('❤️');
+                        }}
+                        className="h-5 w-5 accent-[#6C4CF1]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 p-3.5">
+                    <label
+                      htmlFor="set-haptics"
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5"
+                    >
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E9FBF8] text-[#0E9A8E]">
+                        <Vibrate className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          Haptic feedback
+                        </span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Gentle vibrations for game moves, wins, reactions, and invites.
+                        </span>
+                        {!hapticsSupported && (
+                          <span className="mt-1 block text-[11px] text-[#8E899B]">
+                            Device vibration isn’t supported in this browser; setting saves for mobile.
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('celebrate');
+                        }}
+                        disabled={!hapticsEnabled || !hapticsSupported}
+                        className="rounded-lg border border-[#DDD7EE] px-2.5 py-1.5 text-xs font-semibold text-[#4B3A99] transition-colors hover:bg-[#F3F0FF] disabled:opacity-40"
+                      >
+                        Test
+                      </button>
+                      <input
+                        id="set-haptics"
+                        type="checkbox"
+                        checked={hapticsEnabled}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setHapticsEnabledState(next);
+                          setHapticsEnabled(next);
+                          if (next) triggerHaptic('medium');
+                        }}
+                        className="h-5 w-5 accent-[#6C4CF1]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 

@@ -1,10 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { Globe, ImagePlus, Lock, Plus, Users, X } from 'lucide-react';
+import { Globe, ImagePlus, Lock, Plus, Users, Wand2, X } from 'lucide-react';
 import type { PostVisibility, StatusGroup, UserProfile } from '../../types';
 import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
+import { appendMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
 import { SOCIAL_LIMITS, validateStatusCaption } from '../../utils/socialFeedLogic';
 import { Avatar } from '../Avatar';
+import { PhotoEditorModal } from '../PhotoEditorModal';
 
 interface StoriesBarProps {
   profile: UserProfile;
@@ -32,10 +34,14 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [visibility, setVisibility] = useState<PostVisibility>('friends');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
+  const [attachedMusicId, setAttachedMusicId] = useState<PhotoMusicId | null>(null);
 
   const resetModal = () => {
     setComposerOpen(false);
     setProcessedImage(null);
+    setEditorSource(null);
+    setAttachedMusicId(null);
     setCaption('');
     setVisibility('friends');
     setError(null);
@@ -57,6 +63,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.STATUS_MAX_DIM);
       setProcessedImage(compressed);
+      setEditorSource(compressed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process this image.');
     } finally {
@@ -81,7 +88,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     try {
       await onPublishStatus({
         imageResult: processedImage,
-        caption: captionCheck.normalized,
+        caption: appendMusicTagToCaption(captionCheck.normalized, attachedMusicId),
         visibility,
       });
       resetModal();
@@ -206,7 +213,18 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setProcessedImage(null)}
+                    onClick={() => setEditorSource(processedImage)}
+                    className="absolute left-2.5 top-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#6C4CF1]/90 px-3 text-xs font-semibold text-white shadow-md hover:bg-[#5738DB]"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Edit photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProcessedImage(null);
+                      setAttachedMusicId(null);
+                    }}
                     aria-label="Remove selected status photo"
                     className="absolute right-2.5 top-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#201C2B]/75 text-white hover:bg-[#D93D43]"
                   >
@@ -323,6 +341,24 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {editorSource && (
+        <PhotoEditorModal
+          sourceImage={editorSource}
+          title="Edit status photo"
+          applyLabel="Use photo"
+          maxDimension={MEDIA_LIMITS.STATUS_MAX_DIM}
+          onCancel={() => setEditorSource(null)}
+          onApply={({ image, suggestedCaption, musicId }) => {
+            setProcessedImage(image);
+            setAttachedMusicId(musicId ?? null);
+            if (!caption.trim() && suggestedCaption) {
+              setCaption(suggestedCaption.slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX));
+            }
+            setEditorSource(null);
+          }}
+        />
       )}
     </section>
   );

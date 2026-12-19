@@ -15,6 +15,7 @@ import type { GameId } from '../types';
 import {
   GAME_SESSION_LIMITS,
   buildGameSessionId,
+  isValidGameId,
   sanitizeGameDisplayName,
   sanitizeGameHexColor,
   sanitizeGameInitials,
@@ -35,8 +36,7 @@ function mapGameSessionDoc(id: string, raw: Record<string, unknown>): GameSessio
 
   return {
     id,
-    gameId:
-      raw.gameId === 'draw-guess' || raw.gameId === 'two-truths' ? raw.gameId : 'world-quiz',
+    gameId: isValidGameId(raw.gameId) ? raw.gameId : 'world-quiz',
     hostUid,
     guestUid,
     participants: [

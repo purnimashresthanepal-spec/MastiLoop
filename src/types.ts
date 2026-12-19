@@ -1,6 +1,13 @@
 export type TabId = 'home' | 'explore' | 'play' | 'rooms' | 'inbox';
 
-export type GameId = 'world-quiz' | 'draw-guess' | 'two-truths';
+export type GameId =
+  | 'world-quiz'
+  | 'draw-guess'
+  | 'two-truths'
+  | 'word-scramble'
+  | 'emoji-decode'
+  | 'memory-match'
+  | 'would-you-rather';
 
 export type RegionFilter = 'Worldwide' | 'Nepal' | 'Nearby';
 

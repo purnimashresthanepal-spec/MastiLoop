@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import { createTurnService } from './src/server/turnServer.ts';
 import { handleUploadRequest } from './src/server/mediaUploadCore.mjs';
+import { handlePhotoAiRequest } from './src/server/photoAiCore.mjs';
 
 dotenv.config();
 
@@ -95,6 +96,21 @@ async function startServer() {
       res.status(result.status).json(result.json);
     } catch {
       res.status(500).json({ error: 'Could not process photo upload right now.' });
+    }
+  });
+
+  app.use('/api/photo-ai', express.json({ limit: '4mb' }));
+  app.post('/api/photo-ai', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await handlePhotoAiRequest({
+        method: req.method,
+        body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
+        env: process.env,
+      });
+      res.status(result.status).json(result.json);
+    } catch {
+      res.status(500).json({ error: 'Could not run AI editing right now.' });
     }
   });
 

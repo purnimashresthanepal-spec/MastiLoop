@@ -11,6 +11,7 @@ import {
   Share2,
   Trash2,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -29,7 +30,9 @@ import {
   validateCommentText,
   validatePostCaption,
 } from '../../utils/socialFeedLogic';
+import { appendMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
 import { Avatar } from '../Avatar';
+import { PhotoEditorModal } from '../PhotoEditorModal';
 
 interface SocialFeedSectionProps {
   profile: UserProfile;
@@ -84,6 +87,8 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const [captionDraft, setCaptionDraft] = useState('');
   const [visibility, setVisibility] = useState<PostVisibility>('public');
   const [processedImage, setProcessedImage] = useState<ProcessedImageResult | null>(null);
+  const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
+  const [attachedMusicId, setAttachedMusicId] = useState<PhotoMusicId | null>(null);
   const [composerBusy, setComposerBusy] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
@@ -133,6 +138,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.POST_MAX_DIM);
       setProcessedImage(compressed);
+      setEditorSource(compressed);
     } catch (error) {
       setComposerError(
         error instanceof Error ? error.message : 'Unable to process the selected photo.',
@@ -155,11 +161,12 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     try {
       await onCreatePost({
         imageResult: processedImage,
-        caption: check.normalized,
+        caption: appendMusicTagToCaption(check.normalized, attachedMusicId),
         visibility,
       });
       setCaptionDraft('');
       setProcessedImage(null);
+      setAttachedMusicId(null);
       setVisibility('public');
     } catch (error) {
       setComposerError(
@@ -266,7 +273,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
               />
               <button
                 type="button"
-                onClick={() => setProcessedImage(null)}
+                onClick={() => setEditorSource(processedImage)}
+                className="absolute left-2.5 top-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#6C4CF1]/90 px-3 text-xs font-semibold text-white shadow-md hover:bg-[#5738DB]"
+              >
+                <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Edit photo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProcessedImage(null);
+                  setAttachedMusicId(null);
+                }}
                 aria-label="Remove selected post image"
                 className="absolute right-2.5 top-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#201C2B]/75 text-white hover:bg-[#D93D43]"
               >
@@ -325,6 +343,24 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           </p>
         )}
       </form>
+
+      {editorSource && (
+        <PhotoEditorModal
+          sourceImage={editorSource}
+          title="Edit post photo"
+          applyLabel="Use photo"
+          maxDimension={MEDIA_LIMITS.POST_MAX_DIM}
+          onCancel={() => setEditorSource(null)}
+          onApply={({ image, suggestedCaption, musicId }) => {
+            setProcessedImage(image);
+            setAttachedMusicId(musicId ?? null);
+            if (!captionDraft.trim() && suggestedCaption) {
+              setCaptionDraft(suggestedCaption.slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX));
+            }
+            setEditorSource(null);
+          }}
+        />
+      )}
 
       {/* Feed list */}
       {loadingPosts && posts.length === 0 ? (

@@ -96,10 +96,37 @@ export function canInviteFriendToGame(params: {
   return { allowed: true };
 }
 
+export const ALL_GAME_IDS: readonly GameId[] = [
+  'world-quiz',
+  'draw-guess',
+  'two-truths',
+  'word-scramble',
+  'emoji-decode',
+  'memory-match',
+  'would-you-rather',
+] as const;
+
+export function isValidGameId(value: unknown): value is GameId {
+  return typeof value === 'string' && (ALL_GAME_IDS as readonly string[]).includes(value);
+}
+
 export function getGameDisplayTitle(gameId: GameId): string {
-  if (gameId === 'world-quiz') return 'World Quiz';
-  if (gameId === 'draw-guess') return 'Draw & Guess';
-  return 'Two Truths & a Lie';
+  switch (gameId) {
+    case 'world-quiz':
+      return 'World Quiz';
+    case 'draw-guess':
+      return 'Draw & Guess';
+    case 'two-truths':
+      return 'Two Truths & a Lie';
+    case 'word-scramble':
+      return 'Word Scramble';
+    case 'emoji-decode':
+      return 'Emoji Decode';
+    case 'memory-match':
+      return 'Memory Match';
+    case 'would-you-rather':
+      return 'Would You Rather';
+  }
 }
 
 export function getComboMultiplier(streak: number): number {

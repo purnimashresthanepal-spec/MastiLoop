@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_GAME_IDS,
   GAME_SESSION_LIMITS,
   buildGameSessionId,
   canInviteFriendToGame,
@@ -9,7 +10,9 @@ import {
   decodeDrawStroke,
   determineMatchWinner,
   encodeDrawStroke,
+  getGameDisplayTitle,
   isGameSessionStale,
+  isValidGameId,
 } from './gameSessionLogic';
 
 test('canInviteFriendToGame strictly allows only unblocked confirmed friends', () => {
@@ -171,3 +174,17 @@ test('isGameSessionStale expires old invites and ended matches', () => {
   assert.match(id, /^[a-zA-Z0-9_-]+$/);
   assert.ok(id.length <= GAME_SESSION_LIMITS.SESSION_ID_MAX);
 });
+
+test('all 7 games are recognized with readable display titles', () => {
+  assert.equal(ALL_GAME_IDS.length, 7);
+  for (const gameId of ALL_GAME_IDS) {
+    assert.equal(isValidGameId(gameId), true);
+    assert.ok(getGameDisplayTitle(gameId).length > 3);
+  }
+  assert.equal(isValidGameId('unknown-game'), false);
+  assert.equal(getGameDisplayTitle('word-scramble'), 'Word Scramble');
+  assert.equal(getGameDisplayTitle('emoji-decode'), 'Emoji Decode');
+  assert.equal(getGameDisplayTitle('memory-match'), 'Memory Match');
+  assert.equal(getGameDisplayTitle('would-you-rather'), 'Would You Rather');
+});
+

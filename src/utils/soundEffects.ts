@@ -7,9 +7,28 @@ export type SoundEffectKind =
   | 'game-invite'
   | 'timer-tick'
   | 'match-found'
+  | 'shuffle'
+  | 'combo-up'
+  | 'pop'
+  | 'choice-pick'
   | 'confetti'
+  | 'turn-chime'
+  | 'reaction-love'
+  | 'reaction-laugh'
+  | 'reaction-pop'
+  | 'reaction-sad'
   | 'ring-outgoing'
   | 'ring-incoming';
+
+export type HapticPatternKind =
+  | 'light'
+  | 'medium'
+  | 'success'
+  | 'warning'
+  | 'reaction'
+  | 'celebrate'
+  | 'invite'
+  | 'turn';
 
 export interface ToneNote {
   frequency: number;
@@ -21,31 +40,137 @@ export interface ToneNote {
 }
 
 const SOUND_PREF_KEY = 'mastiloop_sound_enabled_v1';
+const REACTION_SOUND_PREF_KEY = 'mastiloop_reaction_sounds_v1';
+const HAPTICS_PREF_KEY = 'mastiloop_haptics_enabled_v1';
 
 let sharedAudioContext: AudioContext | null = null;
 let cachedEnabled: boolean | null = null;
+let cachedReactionSoundsEnabled: boolean | null = null;
+let cachedHapticsEnabled: boolean | null = null;
 let unlockListenerInstalled = false;
 const cachedRingtoneWavUrls: Partial<Record<'ring-outgoing' | 'ring-incoming', string>> = {};
 
-export function isSoundEffectsEnabled(): boolean {
-  if (cachedEnabled !== null) return cachedEnabled;
+function readStoredBoolean(key: string): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    const raw = window.localStorage.getItem(SOUND_PREF_KEY);
-    cachedEnabled = raw === null ? true : raw !== 'false';
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? true : raw !== 'false';
   } catch {
-    cachedEnabled = true;
+    return true;
   }
+}
+
+function writeStoredBoolean(key: string, enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
+export function isSoundEffectsEnabled(): boolean {
+  if (cachedEnabled !== null) return cachedEnabled;
+  cachedEnabled = readStoredBoolean(SOUND_PREF_KEY);
   return cachedEnabled;
 }
 
 export function setSoundEffectsEnabled(enabled: boolean): void {
   cachedEnabled = enabled;
-  if (typeof window === 'undefined') return;
+  writeStoredBoolean(SOUND_PREF_KEY, enabled);
+}
+
+export function isReactionSoundsEnabled(): boolean {
+  if (cachedReactionSoundsEnabled !== null) return cachedReactionSoundsEnabled;
+  cachedReactionSoundsEnabled = readStoredBoolean(REACTION_SOUND_PREF_KEY);
+  return cachedReactionSoundsEnabled;
+}
+
+export function setReactionSoundsEnabled(enabled: boolean): void {
+  cachedReactionSoundsEnabled = enabled;
+  writeStoredBoolean(REACTION_SOUND_PREF_KEY, enabled);
+}
+
+export function isHapticsEnabled(): boolean {
+  if (cachedHapticsEnabled !== null) return cachedHapticsEnabled;
+  cachedHapticsEnabled = readStoredBoolean(HAPTICS_PREF_KEY);
+  return cachedHapticsEnabled;
+}
+
+export function setHapticsEnabled(enabled: boolean): void {
+  cachedHapticsEnabled = enabled;
+  writeStoredBoolean(HAPTICS_PREF_KEY, enabled);
+}
+
+export function isHapticsSupported(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+}
+
+export function getHapticPattern(kind: HapticPatternKind): number | number[] {
+  switch (kind) {
+    case 'light':
+      return 12;
+    case 'medium':
+      return 22;
+    case 'reaction':
+      return [14, 28, 18];
+    case 'turn':
+      return [18, 40, 24];
+    case 'success':
+      return [16, 36, 28];
+    case 'warning':
+      return [42, 34, 42];
+    case 'invite':
+      return [24, 55, 24, 55, 40];
+    case 'celebrate':
+      return [20, 32, 24, 32, 48];
+  }
+}
+
+export function triggerHaptic(kind: HapticPatternKind = 'light'): boolean {
+  if (!isHapticsEnabled() || !isHapticsSupported()) return false;
   try {
-    window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false');
+    return Boolean(navigator.vibrate(getHapticPattern(kind)));
   } catch {
-    // Ignore storage errors in restricted browsing modes.
+    return false;
+  }
+}
+
+function isReactionSoundKind(kind: SoundEffectKind): boolean {
+  return (
+    kind === 'reaction-love' ||
+    kind === 'reaction-laugh' ||
+    kind === 'reaction-pop' ||
+    kind === 'reaction-sad'
+  );
+}
+
+function getPairedHapticKind(kind: SoundEffectKind): HapticPatternKind | null {
+  switch (kind) {
+    case 'quiz-correct':
+    case 'match-found':
+      return 'success';
+    case 'quiz-wrong':
+      return 'warning';
+    case 'combo-up':
+    case 'game-win':
+    case 'confetti':
+      return 'celebrate';
+    case 'card-flip':
+    case 'choice-pick':
+    case 'pop':
+      return 'light';
+    case 'game-invite':
+      return 'invite';
+    case 'turn-chime':
+      return 'turn';
+    case 'reaction-love':
+    case 'reaction-laugh':
+    case 'reaction-pop':
+    case 'reaction-sad':
+      return 'reaction';
+    default:
+      return null;
   }
 }
 
@@ -143,6 +268,73 @@ export function getSoundToneSpec(kind: SoundEffectKind): ToneNote[] {
         gain: 0.075,
         type: 'sine',
       },
+    ];
+  }
+
+  if (kind === 'shuffle') {
+    return [
+      { frequency: 260, endFrequency: 420, delaySeconds: 0, durationSeconds: 0.05, gain: 0.032, type: 'triangle' },
+      { frequency: 340, endFrequency: 560, delaySeconds: 0.045, durationSeconds: 0.055, gain: 0.036, type: 'triangle' },
+      { frequency: 440, endFrequency: 680, delaySeconds: 0.09, durationSeconds: 0.06, gain: 0.038, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'combo-up') {
+    return [
+      { frequency: 523.25, delaySeconds: 0, durationSeconds: 0.08, gain: 0.06, type: 'triangle' },
+      { frequency: 659.25, delaySeconds: 0.06, durationSeconds: 0.08, gain: 0.065, type: 'triangle' },
+      { frequency: 783.99, delaySeconds: 0.12, durationSeconds: 0.09, gain: 0.07, type: 'triangle' },
+      { frequency: 1046.5, delaySeconds: 0.18, durationSeconds: 0.22, gain: 0.08, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'pop') {
+    return [
+      { frequency: 420, endFrequency: 720, delaySeconds: 0, durationSeconds: 0.06, gain: 0.045, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'choice-pick') {
+    return [
+      { frequency: 440, delaySeconds: 0, durationSeconds: 0.075, gain: 0.045, type: 'triangle' },
+      { frequency: 659.25, delaySeconds: 0.065, durationSeconds: 0.12, gain: 0.05, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'turn-chime') {
+    return [
+      { frequency: 440, delaySeconds: 0, durationSeconds: 0.08, gain: 0.048, type: 'triangle' },
+      { frequency: 659.25, delaySeconds: 0.075, durationSeconds: 0.16, gain: 0.055, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'reaction-love') {
+    return [
+      { frequency: 783.99, delaySeconds: 0, durationSeconds: 0.09, gain: 0.048, type: 'sine' },
+      { frequency: 987.77, delaySeconds: 0.06, durationSeconds: 0.1, gain: 0.05, type: 'triangle' },
+      { frequency: 1174.66, delaySeconds: 0.12, durationSeconds: 0.18, gain: 0.052, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'reaction-laugh') {
+    return [
+      { frequency: 698.46, endFrequency: 783.99, delaySeconds: 0, durationSeconds: 0.055, gain: 0.046, type: 'triangle' },
+      { frequency: 880, endFrequency: 987.77, delaySeconds: 0.065, durationSeconds: 0.055, gain: 0.048, type: 'triangle' },
+      { frequency: 1046.5, delaySeconds: 0.13, durationSeconds: 0.11, gain: 0.05, type: 'sine' },
+    ];
+  }
+
+  if (kind === 'reaction-pop') {
+    return [
+      { frequency: 659.25, endFrequency: 880, delaySeconds: 0, durationSeconds: 0.065, gain: 0.045, type: 'sine' },
+      { frequency: 1046.5, delaySeconds: 0.055, durationSeconds: 0.1, gain: 0.042, type: 'triangle' },
+    ];
+  }
+
+  if (kind === 'reaction-sad') {
+    return [
+      { frequency: 587.33, endFrequency: 523.25, delaySeconds: 0, durationSeconds: 0.11, gain: 0.042, type: 'sine' },
+      { frequency: 493.88, endFrequency: 440, delaySeconds: 0.09, durationSeconds: 0.16, gain: 0.04, type: 'sine' },
     ];
   }
 
@@ -413,7 +605,14 @@ function getRingtoneWavUrl(kind: 'ring-outgoing' | 'ring-incoming'): string {
 }
 
 export function playSoundEffect(kind: SoundEffectKind): boolean {
-  if (!isSoundEffectsEnabled()) return false;
+  const pairedHaptic = getPairedHapticKind(kind);
+  if (pairedHaptic) {
+    triggerHaptic(pairedHaptic);
+  }
+  const soundEnabled = isReactionSoundKind(kind)
+    ? isReactionSoundsEnabled()
+    : isSoundEffectsEnabled();
+  if (!soundEnabled) return false;
   const ctx = getAudioContext();
   if (!ctx) return false;
 
@@ -484,7 +683,11 @@ export function startRingtoneLoop(
   let audioEl: HTMLAudioElement | null = null;
 
   const triggerVibration = () => {
-    if (kind === 'ring-incoming' && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    if (
+      kind === 'ring-incoming' &&
+      isHapticsEnabled() &&
+      isHapticsSupported()
+    ) {
       try {
         navigator.vibrate([260, 120, 260]);
       } catch {
@@ -601,4 +804,56 @@ export function playTimerTickSound(): boolean {
 
 export function playMatchFoundSound(): boolean {
   return playSoundEffect('match-found');
+}
+
+export function playShuffleSound(): boolean {
+  return playSoundEffect('shuffle');
+}
+
+export function playComboUpSound(): boolean {
+  return playSoundEffect('combo-up');
+}
+
+export function playPopSound(): boolean {
+  return playSoundEffect('pop');
+}
+
+export function playChoicePickSound(): boolean {
+  return playSoundEffect('choice-pick');
+}
+
+export function playTurnChimeSound(): boolean {
+  return playSoundEffect('turn-chime');
+}
+
+export function resolveReactionSoundKind(emojiOrType?: string): SoundEffectKind {
+  const normalized = (emojiOrType ?? '').trim().toLowerCase();
+  if (
+    normalized === 'love' ||
+    normalized === 'heart' ||
+    normalized === 'like' ||
+    /[❤♥😍🥰💖💕💗💓😘🔥]/u.test(normalized)
+  ) {
+    return 'reaction-love';
+  }
+  if (
+    normalized === 'laugh' ||
+    normalized === 'haha' ||
+    normalized === 'joy' ||
+    /[😂🤣😄😆😁🎉🥳]/u.test(normalized)
+  ) {
+    return 'reaction-laugh';
+  }
+  if (
+    normalized === 'sad' ||
+    normalized === 'cry' ||
+    /[😢😭😔😞🥺💔]/u.test(normalized)
+  ) {
+    return 'reaction-sad';
+  }
+  return 'reaction-pop';
+}
+
+export function playReactionFeedback(emojiOrType?: string): boolean {
+  return playSoundEffect(resolveReactionSoundKind(emojiOrType));
 }

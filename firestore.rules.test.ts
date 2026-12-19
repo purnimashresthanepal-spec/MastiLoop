@@ -1101,7 +1101,17 @@ function evaluateDirtyDozenGameSession(params: {
   }
   if (payload.id !== sessionId) return 'PERMISSION_DENIED';
   if (payload.hostUid === payload.guestUid) return 'PERMISSION_DENIED';
-  if (!['world-quiz', 'draw-guess', 'two-truths'].includes(String(payload.gameId))) {
+  if (
+    ![
+      'world-quiz',
+      'draw-guess',
+      'two-truths',
+      'word-scramble',
+      'emoji-decode',
+      'memory-match',
+      'would-you-rather',
+    ].includes(String(payload.gameId))
+  ) {
     return 'PERMISSION_DENIED';
   }
   if (Array.isArray(payload.drawStrokes) && payload.drawStrokes.length > 40) {
@@ -1208,4 +1218,16 @@ test('gameSessions rules enforce confirmed friendship, non-block, terminal locki
     }),
     'ALLOW',
   );
+  for (const newGameId of ['word-scramble', 'emoji-decode', 'memory-match', 'would-you-rather']) {
+    assert.ok(rulesText.includes(`'${newGameId}'`), `rules should allow ${newGameId}`);
+    assert.equal(
+      evaluateDirtyDozenGameSession({
+        auth: host,
+        sessionId: `gs_${newGameId}_user-1_abc`,
+        payload: { ...baseSession, id: `gs_${newGameId}_user-1_abc`, gameId: newGameId },
+        areFriends: true,
+      }),
+      'ALLOW',
+    );
+  }
 });

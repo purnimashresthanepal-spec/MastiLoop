@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mastiloop-shell-v2';
+const CACHE_NAME = 'mastiloop-shell-v3';
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -44,9 +44,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept API calls, WebSockets, or cross-origin services (Firebase, Cloudinary, Google Fonts auth).
+  // Never intercept API calls, WebSockets, dev server modules, or cross-origin services.
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/ws') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
 
   // Navigation requests: network-first with cached shell fallback for offline launches.
   if (request.mode === 'navigate') {
@@ -64,8 +72,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets: stale-while-revalidate.
-  if (/\.(?:png|jpg|jpeg|webp|svg|ico|css|js|woff2?|webmanifest)$/i.test(url.pathname)) {
+  // CSS and JS: network-first so UI style updates always appear immediately.
+  if (/\.(?:css|js)$/i.test(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, clone))
+              .catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((cached) => cached || Response.error())),
+    );
+    return;
+  }
+
+  // Same-origin image/icon/font static assets: stale-while-revalidate.
+  if (/\.(?:png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         const networkPromise = fetch(request)

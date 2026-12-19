@@ -179,7 +179,12 @@ import {
   type ConfettiBurst,
   type ConfettiReason,
 } from './utils/confettiLogic';
-import { playConfettiSound, playTapSound } from './utils/soundEffects';
+import {
+  playConfettiSound,
+  playReactionFeedback,
+  playTapSound,
+  triggerHaptic,
+} from './utils/soundEffects';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
@@ -1493,6 +1498,78 @@ export default function App() {
     showToast(`Started ${getGameDisplayTitle(gameId)} with ${person.name}!`);
   };
 
+  const handleInviteMultipleToGame = (persons: Person[], gameId: GameId) => {
+    const eligible = persons.filter((person) => {
+      const targetUid = person.uid || person.id;
+      const isFriend = Boolean(person.isFriend) || liveFriendUids.includes(targetUid);
+      const isBlocked = effectiveBlockedIds.includes(targetUid);
+      return canInviteFriendToGame({
+        personName: person.name,
+        isFriend,
+        isBlocked,
+      }).allowed;
+    });
+
+    if (eligible.length === 0) {
+      showToast('Select connected friends first to send game invites.', 'warning');
+      return;
+    }
+
+    if (eligible.length === 1) {
+      handleInviteToGame(eligible[0], gameId);
+      return;
+    }
+
+    if (verifiedAuthUser) {
+      void Promise.allSettled(
+        eligible.map((person) => {
+          const targetUid = person.uid || person.id;
+          return createGameSessionInFirestore({
+            gameId,
+            hostUid: verifiedAuthUser.uid,
+            hostName: state.profile.displayName,
+            hostInitials: state.profile.avatarInitials,
+            hostColor: state.profile.avatarColor,
+            hostPhotoURL: state.profile.photoURL,
+            guestUid: targetUid,
+            guestName: person.name,
+            guestInitials: person.initials,
+            guestColor: person.avatarColor,
+            guestPhotoURL: person.photoURL,
+          });
+        }),
+      ).then((results) => {
+        const fulfilled = results.filter(
+          (r): r is PromiseFulfilledResult<GameSessionRecord> => r.status === 'fulfilled',
+        );
+        if (fulfilled.length === 0) {
+          showToast(
+            'Could not send game invites right now. Make sure you are connected friends.',
+            'warning',
+          );
+          return;
+        }
+        const firstSession = fulfilled[0].value;
+        const firstFriend =
+          eligible.find((p) => (p.uid || p.id) === firstSession.guestUid) || eligible[0];
+        setActiveGameSessionId(firstSession.id);
+        setActiveFriendOpponent(firstFriend);
+        setActiveGame(gameId);
+        setActiveTab('play');
+        showToast(
+          `Invited ${fulfilled.length} friends to ${getGameDisplayTitle(gameId)} — waiting for them to join!`,
+        );
+      });
+      return;
+    }
+
+    setActiveFriendOpponent(eligible[0]);
+    handleStartGame(gameId);
+    showToast(
+      `Invited ${eligible.length} friends to ${getGameDisplayTitle(gameId)}!`,
+    );
+  };
+
   const handleInvitePersonToGameById = (personId: string, personName: string, gameId: GameId) => {
     const matched = effectivePeople.find((p) => (p.uid || p.id) === personId);
     if (matched) {
@@ -1973,6 +2050,8 @@ export default function App() {
   };
 
   const handleReactMessage = (conversationId: string, messageId: string, emoji: string) => {
+    if (emoji) playReactionFeedback(emoji);
+    else triggerHaptic('light');
     if (verifiedAuthUser) {
       void reactToDirectMessageInFirestore(conversationId, messageId, emoji).catch((error) => {
         const msg = formatFirebaseErrorMessage(error, 'Could not react to message.');
@@ -2272,6 +2351,9 @@ export default function App() {
 
   const handleToggleLikePost = async (post: SocialPost) => {
     if (verifiedAuthUser) {
+      const wasLiked = liveLikedPostIds.includes(post.id);
+      if (wasLiked) triggerHaptic('light');
+      else playReactionFeedback('❤️');
       const res = await togglePostLikeInFirestore({
         postId: post.id,
         likerUid: verifiedAuthUser.uid,
@@ -2286,6 +2368,10 @@ export default function App() {
       );
       return;
     }
+
+    const wasLiked = (state.likedPostIds ?? []).includes(post.id);
+    if (wasLiked) triggerHaptic('light');
+    else playReactionFeedback('❤️');
 
     setState((prev) => {
       const liked = prev.likedPostIds ?? [];
@@ -3084,6 +3170,7 @@ export default function App() {
                 setActiveGame(gameId);
               }}
               onInviteFriendToGame={handleInviteToGame}
+              onInviteFriendsToGame={handleInviteMultipleToGame}
               onAcceptGameInvite={handleAcceptGameInvite}
               onDeclineGameInvite={handleDeclineGameInvite}
               onExitGameArena={handleExitGameArena}

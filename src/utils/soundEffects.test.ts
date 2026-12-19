@@ -2,11 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildRingtoneWavDataUrl,
+  getHapticPattern,
   getSoundToneSpec,
+  isHapticsEnabled,
+  isReactionSoundsEnabled,
   isSoundEffectsEnabled,
+  playReactionFeedback,
   playSoundEffect,
+  resolveReactionSoundKind,
+  setHapticsEnabled,
+  setReactionSoundsEnabled,
   setSoundEffectsEnabled,
   startRingtoneLoop,
+  triggerHaptic,
 } from './soundEffects';
 
 test('getSoundToneSpec returns ascending subtle notes for tap, quiz-correct, confetti, and ringtones', () => {
@@ -44,6 +52,42 @@ test('getSoundToneSpec returns ascending subtle notes for tap, quiz-correct, con
   assert.equal(getSoundToneSpec('match-found').length, 3);
   assert.equal(getSoundToneSpec('game-invite').length, 3);
   assert.equal(getSoundToneSpec('game-win').length, 4);
+  assert.equal(getSoundToneSpec('turn-chime').length, 2);
+  assert.equal(getSoundToneSpec('reaction-love').length, 3);
+  assert.equal(getSoundToneSpec('reaction-laugh').length, 3);
+  assert.equal(getSoundToneSpec('reaction-pop').length, 2);
+  assert.equal(getSoundToneSpec('reaction-sad').length, 2);
+});
+
+test('reaction emojis resolve to matching reaction sound kinds', () => {
+  assert.equal(resolveReactionSoundKind('❤️'), 'reaction-love');
+  assert.equal(resolveReactionSoundKind('🔥'), 'reaction-love');
+  assert.equal(resolveReactionSoundKind('😂'), 'reaction-laugh');
+  assert.equal(resolveReactionSoundKind('🎉'), 'reaction-laugh');
+  assert.equal(resolveReactionSoundKind('😢'), 'reaction-sad');
+  assert.equal(resolveReactionSoundKind('👍'), 'reaction-pop');
+  assert.equal(resolveReactionSoundKind(undefined), 'reaction-pop');
+});
+
+test('getHapticPattern returns valid positive vibration durations and sequences', () => {
+  for (const kind of [
+    'light',
+    'medium',
+    'reaction',
+    'turn',
+    'success',
+    'warning',
+    'invite',
+    'celebrate',
+  ] as const) {
+    const pattern = getHapticPattern(kind);
+    if (Array.isArray(pattern)) {
+      assert.ok(pattern.length >= 3);
+      assert.ok(pattern.every((ms) => ms > 0 && ms <= 120));
+    } else {
+      assert.ok(pattern > 0 && pattern <= 60);
+    }
+  }
 });
 
 test('buildRingtoneWavDataUrl generates valid non-silent 16-bit PCM WAV data URLs', () => {
@@ -65,7 +109,7 @@ test('buildRingtoneWavDataUrl generates valid non-silent 16-bit PCM WAV data URL
   }
 });
 
-test('sound preference can be toggled cleanly and playSoundEffect skips safely without AudioContext', () => {
+test('sound, reaction sound, and haptic preferences toggle cleanly and no-op safely in Node', () => {
   setSoundEffectsEnabled(false);
   assert.equal(isSoundEffectsEnabled(), false);
   assert.equal(playSoundEffect('tap'), false);
@@ -74,6 +118,22 @@ test('sound preference can be toggled cleanly and playSoundEffect skips safely w
   assert.equal(isSoundEffectsEnabled(), true);
   // Node test environment has no window.AudioContext, so it returns false safely without throwing
   assert.equal(playSoundEffect('confetti'), false);
+
+  setReactionSoundsEnabled(false);
+  assert.equal(isReactionSoundsEnabled(), false);
+  assert.equal(playReactionFeedback('❤️'), false);
+
+  setReactionSoundsEnabled(true);
+  assert.equal(isReactionSoundsEnabled(), true);
+  assert.equal(playReactionFeedback('😂'), false);
+
+  setHapticsEnabled(false);
+  assert.equal(isHapticsEnabled(), false);
+  assert.equal(triggerHaptic('celebrate'), false);
+
+  setHapticsEnabled(true);
+  assert.equal(isHapticsEnabled(), true);
+  assert.equal(triggerHaptic('reaction'), false);
 
   const stopLoop = startRingtoneLoop('ring-outgoing');
   stopLoop();

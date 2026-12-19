@@ -54,9 +54,12 @@ import {
   uploadChatVideoToStorage,
   uploadCompressedImageToStorage,
   uploadVoiceNoteToStorage,
+  type ProcessedImageResult,
 } from '../services/storageMediaService';
+import { appendMusicTagToCaption } from '../utils/photoEditorLogic';
 import { Avatar } from './Avatar';
 import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
+import { PhotoEditorModal } from './PhotoEditorModal';
 
 interface InboxViewProps {
   conversations: Conversation[];
@@ -147,6 +150,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [showCameraMenu, setShowCameraMenu] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState<'image' | 'video' | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [chatPhotoEditor, setChatPhotoEditor] = useState<{
+    conversationId: string;
+    image: ProcessedImageResult;
+  } | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; originalText: string } | null>(null);
@@ -555,24 +562,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
       } else {
         setUploadingMedia('image');
         const processed = await compressImageFileToBlob(file, 1280);
-        if (!isLiveMode) {
-          onSendMessage(conversationId, 'Photo', false, undefined, {
-            type: 'image',
-            url: processed.previewDataUrl,
-          });
-          return;
-        }
-        const docId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const { downloadUrl } = await uploadCompressedImageToStorage({
-          blob: processed.blob,
-          folder: 'chat_images',
-          uid: selfUid || 'user',
-          docId,
-        });
-        onSendMessage(conversationId, 'Photo', false, undefined, {
-          type: 'image',
-          url: downloadUrl,
-        });
+        setChatPhotoEditor({ conversationId, image: processed });
       }
     } catch (err) {
       setMediaError(
@@ -954,6 +944,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     { id: 'world-quiz', label: 'World Quiz' },
                                     { id: 'draw-guess', label: 'Draw & Guess' },
                                     { id: 'two-truths', label: 'Two Truths & a Lie' },
+                                    { id: 'word-scramble', label: 'Word Scramble' },
+                                    { id: 'emoji-decode', label: 'Emoji Decode' },
+                                    { id: 'memory-match', label: 'Memory Match' },
+                                    { id: 'would-you-rather', label: 'Would You Rather' },
                                   ] as { id: GameId; label: string }[]
                                 ).map((game) => (
                                   <button
@@ -1975,6 +1969,50 @@ export const InboxView: React.FC<InboxViewProps> = ({
             onClick={(e) => e.stopPropagation()}
           />
         </div>
+      )}
+      {chatPhotoEditor && (
+        <PhotoEditorModal
+          sourceImage={chatPhotoEditor.image}
+          title="Edit chat photo"
+          applyLabel="Send photo"
+          maxDimension={1280}
+          onCancel={() => setChatPhotoEditor(null)}
+          onApply={async ({ image, suggestedCaption, musicId }) => {
+            const targetConversationId = chatPhotoEditor.conversationId;
+            setChatPhotoEditor(null);
+            setUploadingMedia('image');
+            setMediaError(null);
+            const label = appendMusicTagToCaption(suggestedCaption || 'Photo', musicId ?? null);
+            try {
+              if (!isLiveMode) {
+                onSendMessage(targetConversationId, label || 'Photo', false, undefined, {
+                  type: 'image',
+                  url: image.previewDataUrl,
+                });
+                return;
+              }
+              const docId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              const { downloadUrl } = await uploadCompressedImageToStorage({
+                blob: image.blob,
+                folder: 'chat_images',
+                uid: selfUid || 'user',
+                docId,
+              });
+              onSendMessage(targetConversationId, label || 'Photo', false, undefined, {
+                type: 'image',
+                url: downloadUrl,
+              });
+            } catch (err) {
+              setMediaError(
+                err instanceof Error
+                  ? err.message
+                  : 'Could not send this edited photo. Please try again.',
+              );
+            } finally {
+              setUploadingMedia(null);
+            }
+          }}
+        />
       )}
     </div>
   );
