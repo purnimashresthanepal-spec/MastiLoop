@@ -1,4 +1,6 @@
-const CACHE_NAME = 'mastiloop-shell-v3';
+const CACHE_NAME = 'mastiloop-shell-v4';
+const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
+const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -30,6 +32,121 @@ self.addEventListener('activate', (event) => {
         ),
       )
       .then(() => self.clients.claim()),
+  );
+});
+
+async function showIncomingCallOsNotification(payload = {}) {
+  const callerName =
+    typeof payload.callerName === 'string' && payload.callerName.trim()
+      ? payload.callerName.trim()
+      : 'Someone';
+  const mode = payload.mode === 'video' ? 'video' : 'voice';
+  const title = `${callerName} is calling…`;
+  const options = {
+    body: `Incoming ${mode} call on MastiLoop`,
+    icon: payload.callerPhotoURL || '/pwa-192x192.png',
+    badge: '/favicon-32x32.png',
+    tag: INCOMING_CALL_TAG,
+    renotify: true,
+    requireInteraction: true,
+    silent: false,
+    vibrate: CALL_VIBRATE_PATTERN,
+    data: {
+      callId: payload.callId || null,
+      channelId: payload.channelId || null,
+      mode,
+      callerName,
+      url: '/',
+    },
+    actions: [
+      { action: 'answer', title: 'Answer' },
+      { action: 'decline', title: 'Decline' },
+    ],
+  };
+
+  try {
+    await self.registration.showNotification(title, options);
+  } catch {
+    // Fallback without actions if browser rejects options
+    try {
+      await self.registration.showNotification(title, {
+        body: options.body,
+        icon: options.icon,
+        badge: options.badge,
+        tag: INCOMING_CALL_TAG,
+        requireInteraction: true,
+      });
+    } catch {
+      // Notifications unavailable
+    }
+  }
+}
+
+async function closeIncomingCallOsNotifications() {
+  try {
+    const existing = await self.registration.getNotifications({ tag: INCOMING_CALL_TAG });
+    existing.forEach((n) => n.close());
+  } catch {
+    // Ignore notification cleanup errors
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'SHOW_INCOMING_CALL') {
+    event.waitUntil(showIncomingCallOsNotification(data.payload));
+    return;
+  }
+  if (data.type === 'CLOSE_INCOMING_CALL') {
+    event.waitUntil(closeIncomingCallOsNotifications());
+  }
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      payload = { callerName: event.data.text() };
+    }
+  }
+  if (payload.type === 'incoming-call' || payload.mode === 'voice' || payload.mode === 'video') {
+    event.waitUntil(showIncomingCallOsNotification(payload));
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const notification = event.notification;
+  const data = (notification && notification.data) || {};
+  const action = event.action || 'open';
+  notification.close();
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      const target = windowClients.find((client) => 'focus' in client);
+      if (target) {
+        return target.focus().then(() => {
+          target.postMessage({
+            type: 'INCOMING_CALL_ACTION',
+            action,
+            callId: data.callId || null,
+            channelId: data.channelId || null,
+          });
+        });
+      }
+      if (self.clients.openWindow) {
+        const query =
+          action === 'answer' && data.callId
+            ? `/?callAction=answer&callId=${encodeURIComponent(data.callId)}`
+            : action === 'decline' && data.callId
+              ? `/?callAction=decline&callId=${encodeURIComponent(data.callId)}`
+              : data.url || '/';
+        return self.clients.openWindow(query);
+      }
+      return undefined;
+    }),
   );
 });
 

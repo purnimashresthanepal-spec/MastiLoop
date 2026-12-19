@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  RINGTONE_OPTIONS,
   buildRingtoneWavDataUrl,
   getHapticPattern,
+  getIncomingRingtoneToneSpec,
+  getSelectedRingtoneId,
   getSoundToneSpec,
   isHapticsEnabled,
   isReactionSoundsEnabled,
@@ -12,6 +15,7 @@ import {
   resolveReactionSoundKind,
   setHapticsEnabled,
   setReactionSoundsEnabled,
+  setSelectedRingtoneId,
   setSoundEffectsEnabled,
   startRingtoneLoop,
   triggerHaptic,
@@ -41,7 +45,7 @@ test('getSoundToneSpec returns ascending subtle notes for tap, quiz-correct, con
   assert.ok(ringOut[0].gain >= 0.35);
 
   const ringIn = getSoundToneSpec('ring-incoming');
-  assert.equal(ringIn.length, 3);
+  assert.equal(ringIn.length, 6);
   assert.ok(ringIn[2].frequency > ringIn[0].frequency);
   assert.ok(ringIn[0].gain >= 0.6);
   assert.ok(ringIn[2].gain >= 0.7);
@@ -137,4 +141,17 @@ test('sound, reaction sound, and haptic preferences toggle cleanly and no-op saf
 
   const stopLoop = startRingtoneLoop('ring-outgoing');
   stopLoop();
+});
+
+test('selectable ringtones persist and synthesize audible WAV audio', () => {
+  assert.equal(RINGTONE_OPTIONS.length, 3);
+  for (const opt of RINGTONE_OPTIONS) {
+    setSelectedRingtoneId(opt.id);
+    assert.equal(getSelectedRingtoneId(), opt.id);
+    const spec = getIncomingRingtoneToneSpec(opt.id);
+    assert.ok(spec.length >= 4);
+    const wav = buildRingtoneWavDataUrl('ring-incoming', 8000, opt.id);
+    assert.ok(wav.startsWith('data:audio/wav;base64,'));
+  }
+  setSelectedRingtoneId('messenger-bright');
 });

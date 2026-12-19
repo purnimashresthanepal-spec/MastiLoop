@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Eye, Globe, Trash2, Users, X } from 'lucide-react';
 import type { ImageStatus, StatusGroup, StatusViewerEntry } from '../../types';
 import { formatRelativeTime } from '../../utils/socialFeedLogic';
+import { extractMusicTagFromCaption } from '../../utils/musicSearch';
 import { Avatar } from '../Avatar';
+import { PostMusicPill } from './PostMusicPill';
 
 interface StoryViewerModalProps {
   group: StatusGroup;
@@ -33,6 +35,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const current = group.statuses[safeIndex];
   const isOwner = Boolean(selfUid && current?.authorUid === selfUid);
   const imgLoaded = Boolean(current?.id && loadedStatusId === current.id);
+  const { label: statusMusicLabel, cleanCaption: statusCleanCaption } =
+    extractMusicTagFromCaption(current?.caption || '');
 
   useEffect(() => {
     setShowViewers(false);
@@ -205,12 +209,17 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               <ChevronRight className="h-5 w-5" />
             </button>
           )}
+          {statusMusicLabel && (
+            <div className="absolute bottom-3 left-3 right-3 flex justify-center">
+              <PostMusicPill label={statusMusicLabel} autoPlay />
+            </div>
+          )}
         </div>
 
         {/* Caption & owner viewers bar */}
         <div className="space-y-3 border-t border-white/10 bg-[#1B1726] p-4">
-          {current.caption && (
-            <p className="text-sm leading-relaxed text-white">{current.caption}</p>
+          {statusCleanCaption && (
+            <p className="text-sm leading-relaxed text-white">{statusCleanCaption}</p>
           )}
 
           {isOwner && (

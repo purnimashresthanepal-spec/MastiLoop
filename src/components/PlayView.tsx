@@ -5,6 +5,7 @@ import {
   Grid2x2,
   HelpCircle,
   Lock,
+  Smile,
   SmilePlus,
   Type,
   UserCheck,
@@ -22,6 +23,7 @@ import { WordScrambleGame } from './games/WordScrambleGame';
 import { EmojiDecodeGame } from './games/EmojiDecodeGame';
 import { MemoryMatchGame } from './games/MemoryMatchGame';
 import { WouldYouRatherGame } from './games/WouldYouRatherGame';
+import { EntertainmentHub } from './EntertainmentHub';
 
 interface PlayViewProps {
   activeGame: GameId | null;
@@ -135,6 +137,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onTwoTruthsGuess,
   onFindPlayers,
 }) => {
+  const [playSection, setPlaySection] = useState<'games' | 'fun'>('games');
   const [category, setCategory] = useState<string>('All');
   const [pickerGameId, setPickerGameId] = useState<GameId | null>(null);
   const [selectedModalFriendIds, setSelectedModalFriendIds] = useState<Set<string>>(
@@ -302,21 +305,58 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
-            Social icebreakers
+            {playSection === 'games' ? 'Social icebreakers' : 'Fun Hub'}
           </h1>
           <p className="mt-1 text-[15px] text-[#716D7D]">
-            Select one or multiple friends for animated games — or jump in solo anytime.
+            {playSection === 'games'
+              ? 'Select one or multiple friends for animated games — or jump in solo anytime.'
+              : 'Spin the wheel, drop party sound effects, vibe to chill beats, and roll dice together.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onFindPlayers}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
-        >
-          <Users className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-          Find friends
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-[14px] border border-[#E7E3F3] bg-white p-1">
+            <button
+              type="button"
+              onClick={() => setPlaySection('games')}
+              aria-pressed={playSection === 'games'}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] px-3.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                playSection === 'games'
+                  ? 'bg-[#6C4CF1] text-white'
+                  : 'text-[#524E5E] hover:bg-[#F3F0FF]'
+              }`}
+            >
+              <Gamepad2 className="h-4 w-4" aria-hidden="true" />
+              Games
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlaySection('fun')}
+              aria-pressed={playSection === 'fun'}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] px-3.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                playSection === 'fun'
+                  ? 'bg-[#6C4CF1] text-white'
+                  : 'text-[#524E5E] hover:bg-[#F3F0FF]'
+              }`}
+            >
+              <Smile className="h-4 w-4" aria-hidden="true" />
+              Fun Hub
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onFindPlayers}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] border border-[#DDD7EE] bg-white px-4 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap shrink-0"
+          >
+            <Users className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+            Find friends
+          </button>
+        </div>
       </header>
+
+      {playSection === 'fun' ? (
+        <EntertainmentHub userName={profile.displayName} />
+      ) : (
+        <>
 
       {/* Pending Friend Invites Banner */}
       {pendingGameInvites.length > 0 && (
@@ -600,6 +640,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </article>
         ))}
       </div>
+        </>
+      )}
 
       {/* Multi-Friend Picker Modal for a Chosen Game */}
       {pickerGameId && (

@@ -143,6 +143,7 @@ export interface PhotoEditState {
   stickers: PlacedSticker[];
   strokes: EditorStroke[];
   musicId: PhotoMusicId | null;
+  musicLabel?: string | null;
 }
 
 export const DEFAULT_PHOTO_EDIT_STATE: PhotoEditState = {
@@ -698,6 +699,21 @@ export function appendMusicTagToCaption(caption: string, musicId: PhotoMusicId |
   return trimmed ? `${trimmed} · ${tag}` : tag;
 }
 
+export function appendCustomMusicTagToCaption(
+  caption: string,
+  musicId: PhotoMusicId | null | undefined,
+  musicLabel?: string | null,
+): string {
+  const cleanLabel = (musicLabel || '').trim();
+  if (cleanLabel) {
+    const trimmed = caption.trim();
+    const tag = `♪ ${cleanLabel}`;
+    if (trimmed.includes(tag)) return trimmed;
+    return trimmed ? `${trimmed} · ${tag}` : tag;
+  }
+  return appendMusicTagToCaption(caption, musicId ?? null);
+}
+
 export async function renderEditedPhotoToResult(params: {
   sourceDataUrl: string;
   editState: PhotoEditState;
@@ -936,27 +952,36 @@ export async function renderEditedPhotoToResult(params: {
     ctx.restore();
   }
 
-  // Subtle music badge baked cleanly onto bottom-left corner when music attached
+  // Subtle music badge baked cleanly onto top-left corner when music attached
   const track = getMusicTrackById(editState.musicId);
-  if (track) {
+  const badgeTitle = (editState.musicLabel || '').trim() || track?.title || '';
+  if (badgeTitle) {
     ctx.save();
     const pillH = Math.max(28, Math.round(outH * 0.055));
-    const fontSize = Math.max(12, Math.round(pillH * 0.48));
+    const fontSize = Math.max(12, Math.round(pillH * 0.46));
     ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-    const label = `♪ ${track.title}`;
-    const textW = ctx.measureText(label).width;
+    const rawLabel = `♪ ${badgeTitle}`;
+    const maxBadgeW = Math.round(outW * 0.78);
     const padX = Math.round(pillH * 0.48);
+    let label = rawLabel;
+    while (label.length > 6 && ctx.measureText(label).width + padX * 2 > maxBadgeW) {
+      label = `${label.slice(0, -2)}…`;
+    }
+    const textW = ctx.measureText(label).width;
     const x = Math.round(outW * 0.04);
     const y = Math.round(outH * 0.04);
-    const w = textW + padX * 2;
-    ctx.fillStyle = 'rgba(20, 15, 38, 0.68)';
+    const w = Math.min(maxBadgeW, textW + padX * 2);
+    ctx.fillStyle = 'rgba(20, 15, 38, 0.72)';
     ctx.beginPath();
     ctx.roundRect(x, y, w, pillH, pillH / 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = Math.max(1, Math.round(pillH * 0.04));
+    ctx.stroke();
     ctx.fillStyle = '#FFFFFF';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(label, x + padX, y + pillH / 2 + 0.5);
+    ctx.fillText(label, x + padX, y + pillH / 2 + 0.5, maxBadgeW - padX * 2);
     ctx.restore();
   }
 

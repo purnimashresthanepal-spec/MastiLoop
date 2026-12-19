@@ -30,9 +30,11 @@ import {
   validateCommentText,
   validatePostCaption,
 } from '../../utils/socialFeedLogic';
-import { appendMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
+import { appendCustomMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
+import { extractMusicTagFromCaption } from '../../utils/musicSearch';
 import { Avatar } from '../Avatar';
 import { PhotoEditorModal } from '../PhotoEditorModal';
+import { PostMusicPill } from './PostMusicPill';
 
 interface SocialFeedSectionProps {
   profile: UserProfile;
@@ -89,6 +91,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const [processedImage, setProcessedImage] = useState<ProcessedImageResult | null>(null);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
   const [attachedMusicId, setAttachedMusicId] = useState<PhotoMusicId | null>(null);
+  const [attachedMusicLabel, setAttachedMusicLabel] = useState<string | null>(null);
   const [composerBusy, setComposerBusy] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
@@ -161,12 +164,17 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     try {
       await onCreatePost({
         imageResult: processedImage,
-        caption: appendMusicTagToCaption(check.normalized, attachedMusicId),
+        caption: appendCustomMusicTagToCaption(
+          check.normalized,
+          attachedMusicId,
+          attachedMusicLabel,
+        ),
         visibility,
       });
       setCaptionDraft('');
       setProcessedImage(null);
       setAttachedMusicId(null);
+      setAttachedMusicLabel(null);
       setVisibility('public');
     } catch (error) {
       setComposerError(
@@ -351,9 +359,10 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           applyLabel="Use photo"
           maxDimension={MEDIA_LIMITS.POST_MAX_DIM}
           onCancel={() => setEditorSource(null)}
-          onApply={({ image, suggestedCaption, musicId }) => {
+          onApply={({ image, suggestedCaption, musicId, musicLabel }) => {
             setProcessedImage(image);
             setAttachedMusicId(musicId ?? null);
+            setAttachedMusicLabel(musicLabel ?? null);
             if (!captionDraft.trim() && suggestedCaption) {
               setCaptionDraft(suggestedCaption.slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX));
             }
@@ -400,6 +409,9 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
               ? liveCommentsByPost[post.id] ?? commentsByPostId[post.id] ?? []
               : commentsByPostId[post.id] ?? [];
             const imageLoaded = Boolean(loadedImageIds[post.id]);
+            const { label: postMusicLabel, cleanCaption } = extractMusicTagFromCaption(
+              post.caption || '',
+            );
 
             return (
               <article
@@ -489,13 +501,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   )}
                   <img
                     src={post.imageUrl}
-                    alt={post.caption || `Photo shared by ${post.authorName}`}
+                    alt={cleanCaption || post.caption || `Photo shared by ${post.authorName}`}
                     referrerPolicy="no-referrer"
                     onLoad={() => setLoadedImageIds((prev) => ({ ...prev, [post.id]: true }))}
                     className={`max-h-[480px] w-full object-cover transition-opacity duration-200 ${
                       imageLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
                     }`}
                   />
+                  {postMusicLabel && (
+                    <div className="absolute bottom-3 left-3 right-3 flex justify-start">
+                      <PostMusicPill label={postMusicLabel} />
+                    </div>
+                  )}
                 </div>
 
                 {/* Caption or Inline Edit */}
@@ -557,10 +574,11 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       </div>
                     </div>
                   ) : (
+                    (cleanCaption || !postMusicLabel) &&
                     post.caption && (
                       <div className="flex items-baseline justify-between gap-3">
                         <p className="text-[15px] leading-relaxed text-[#201C2B]">
-                          {post.caption}
+                          {cleanCaption || post.caption}
                         </p>
                         <span className="shrink-0 text-xs text-[#716D7D] whitespace-nowrap">
                           {formatRelativeTime(post.createdAtMs)}

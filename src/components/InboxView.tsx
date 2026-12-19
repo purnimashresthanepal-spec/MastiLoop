@@ -56,7 +56,7 @@ import {
   uploadVoiceNoteToStorage,
   type ProcessedImageResult,
 } from '../services/storageMediaService';
-import { appendMusicTagToCaption } from '../utils/photoEditorLogic';
+import { appendCustomMusicTagToCaption } from '../utils/photoEditorLogic';
 import { Avatar } from './Avatar';
 import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
 import { PhotoEditorModal } from './PhotoEditorModal';
@@ -1977,12 +1977,16 @@ export const InboxView: React.FC<InboxViewProps> = ({
           applyLabel="Send photo"
           maxDimension={1280}
           onCancel={() => setChatPhotoEditor(null)}
-          onApply={async ({ image, suggestedCaption, musicId }) => {
+          onApply={async ({ image, suggestedCaption, musicId, musicLabel }) => {
             const targetConversationId = chatPhotoEditor.conversationId;
             setChatPhotoEditor(null);
             setUploadingMedia('image');
             setMediaError(null);
-            const label = appendMusicTagToCaption(suggestedCaption || 'Photo', musicId ?? null);
+            const label = appendCustomMusicTagToCaption(
+              suggestedCaption || 'Photo',
+              musicId ?? null,
+              musicLabel ?? null,
+            );
             try {
               if (!isLiveMode) {
                 onSendMessage(targetConversationId, label || 'Photo', false, undefined, {

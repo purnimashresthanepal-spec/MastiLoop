@@ -98,14 +98,18 @@
   }
 
   /* Surfaces (skip .keep-light-surface such as Draw & Guess canvas) */
-  .bg-\[\#F8F7FC\] {
+  .bg-\[\#F8F7FC\],
+  .bg-\[\#F8F7FC\]\/70,
+  .bg-\[\#F8F7FC\]\/80 {
     background-color: #0f0d18 !important;
   }
   .bg-white:not(.keep-light-surface),
   .lg\:bg-white:not(.keep-light-surface) {
     background-color: #181524 !important;
   }
-  .bg-\[\#FAF9FE\] {
+  .bg-\[\#FAF9FE\],
+  .bg-\[\#FAF9FE\]\/70,
+  .bg-\[\#FAF9FE\]\/80 {
     background-color: #1e1a2e !important;
   }
   .bg-white\/95 {
@@ -126,8 +130,12 @@
     background-color: #221e33 !important;
   }
   .bg-\[\#F3F0FF\]\/55,
-  .bg-\[\#F3F0FF\]\/50 {
-    background-color: rgba(34, 30, 51, 0.72) !important;
+  .bg-\[\#F3F0FF\]\/50,
+  .bg-\[\#F3F0FF\]\/60,
+  .bg-\[\#F3F0FF\]\/65,
+  .bg-\[\#F3F0FF\]\/70,
+  .bg-\[\#F3F0FF\]\/80 {
+    background-color: rgba(34, 30, 51, 0.88) !important;
   }
   .bg-\[\#E7E3F3\],
   .bg-\[\#F1EEF8\],
@@ -169,6 +177,9 @@
   /* Hover & focus surface overrides */
   .hover\:bg-\[\#F3F0FF\]:hover,
   .hover\:bg-\[\#F3F0FF\]\/50:hover,
+  .hover\:bg-\[\#F3F0FF\]\/60:hover,
+  .hover\:bg-\[\#F3F0FF\]\/70:hover,
+  .hover\:bg-\[\#F3F0FF\]\/80:hover,
   .hover\:bg-\[\#E8E2FF\]:hover {
     background-color: #2a2440 !important;
   }
@@ -558,6 +569,95 @@
 
 .game-glow-burst {
   animation: game-glow-burst 480ms ease-out both;
+}
+
+@keyframes call-radar-ring {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes call-answer-bounce {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.07);
+  }
+}
+
+@keyframes fun-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes fun-dice-tumble {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(120deg) scale(1.12);
+  }
+  50% {
+    transform: rotate(220deg) scale(0.96);
+  }
+  75% {
+    transform: rotate(310deg) scale(1.08);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes fun-coin-flip {
+  0% {
+    transform: perspective(600px) rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: perspective(600px) rotateY(540deg) translateY(-18px) scale(1.12);
+  }
+  100% {
+    transform: perspective(600px) rotateY(1080deg) scale(1);
+  }
+}
+
+.call-radar-ring {
+  animation: call-radar-ring 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.call-radar-ring-delay {
+  animation-delay: 0.85s;
+}
+
+.call-answer-bounce {
+  animation: call-answer-bounce 1.25s ease-in-out infinite;
+  will-change: transform;
+}
+
+.fun-eq-bar {
+  transform-origin: bottom;
+  animation: fun-eq-bar 0.72s ease-in-out infinite;
+  will-change: transform;
+}
+
+.fun-dice-tumble {
+  animation: fun-dice-tumble 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.fun-coin-flip {
+  animation: fun-coin-flip 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

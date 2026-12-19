@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
+  BellRing,
   Calendar,
   Camera,
   Check,
@@ -9,6 +10,7 @@ import {
   ImagePlus,
   Lock,
   LogOut,
+  Play,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -38,6 +40,8 @@ import {
 import { clampCoverPositionY, validateImageFileCandidate, type CropPreset } from '../utils/mediaUploadLogic';
 import { validateUsername } from '../utils/profileSyncLogic';
 import {
+  RINGTONE_OPTIONS,
+  getSelectedRingtoneId,
   isHapticsEnabled,
   isHapticsSupported,
   isReactionSoundsEnabled,
@@ -45,11 +49,20 @@ import {
   playComboUpSound,
   playReactionFeedback,
   playTapSound,
+  previewRingtone,
   setHapticsEnabled,
   setReactionSoundsEnabled,
+  setSelectedRingtoneId,
   setSoundEffectsEnabled,
   triggerHaptic,
+  type RingtoneId,
 } from '../utils/soundEffects';
+import {
+  getCallNotificationPermission,
+  isCallAlertsEnabled,
+  requestCallNotificationPermission,
+  setCallAlertsEnabled,
+} from '../utils/callNotification';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
 
@@ -116,6 +129,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   );
   const [hapticsEnabled, setHapticsEnabledState] = useState(() => isHapticsEnabled());
   const hapticsSupported = isHapticsSupported();
+  const [callAlertsEnabled, setCallAlertsEnabledState] = useState(() => isCallAlertsEnabled());
+  const [notifPermission, setNotifPermission] = useState(() =>
+    getCallNotificationPermission(),
+  );
+  const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtoneId());
 
   useEffect(() => {
     setDisplayName(profile.displayName);
@@ -1012,6 +1030,126 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         className="h-5 w-5 accent-[#6C4CF1]"
                       />
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#201C2B]">
+                    Incoming Calls &amp; Ringtone
+                  </h3>
+                  <p className="text-xs text-[#716D7D]">
+                    Get Messenger-style call banners, vibration, and ringtones in your installed app.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E7E3F3] bg-white p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="set-call-alerts"
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5"
+                    >
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E9FBF8] text-[#0E9A8E]">
+                        <BellRing className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          System call alerts
+                        </span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Show Answer &amp; Decline notification banners when the app is in the background.
+                        </span>
+                      </span>
+                    </label>
+                    <input
+                      id="set-call-alerts"
+                      type="checkbox"
+                      checked={callAlertsEnabled}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setCallAlertsEnabledState(next);
+                        setCallAlertsEnabled(next);
+                        if (next && notifPermission === 'default') {
+                          const perm = await requestCallNotificationPermission();
+                          setNotifPermission(perm);
+                        }
+                      }}
+                      className="h-5 w-5 accent-[#6C4CF1]"
+                    />
+                  </div>
+
+                  {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F3F0FF] px-3 py-2.5">
+                      <span className="text-xs text-[#4B3A99]">
+                        {notifPermission === 'denied'
+                          ? 'Notifications are blocked in browser settings.'
+                          : 'Allow notifications for incoming call alerts.'}
+                      </span>
+                      {notifPermission === 'default' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const perm = await requestCallNotificationPermission();
+                            setNotifPermission(perm);
+                            if (perm === 'granted') {
+                              setCallAlertsEnabledState(true);
+                              setCallAlertsEnabled(true);
+                            }
+                          }}
+                          className="min-h-[34px] rounded-lg bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB]"
+                        >
+                          Enable
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="border-t border-[#F1EEF8] pt-3 space-y-2">
+                    <p className="text-xs font-semibold text-[#201C2B]">Choose ringtone</p>
+                    <div className="space-y-1.5">
+                      {RINGTONE_OPTIONS.map((opt) => {
+                        const active = ringtoneId === opt.id;
+                        return (
+                          <div
+                            key={opt.id}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition-colors ${
+                              active
+                                ? 'border-[#6C4CF1] bg-[#F3F0FF]'
+                                : 'border-[#E7E3F3] bg-[#FAF9FE]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRingtoneId(opt.id);
+                                setSelectedRingtoneId(opt.id);
+                                previewRingtone(opt.id);
+                              }}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <span className="block text-sm font-semibold text-[#201C2B]">
+                                {opt.label}
+                              </span>
+                              <span className="block text-xs text-[#716D7D]">
+                                {opt.description}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Preview ${opt.label} ringtone`}
+                              onClick={() => previewRingtone(opt.id)}
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DDD7EE] bg-white text-[#6C4CF1] hover:bg-[#F3F0FF]"
+                            >
+                              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="pt-1 text-[11px] leading-relaxed text-[#8E899B]">
+                      Tip: Keep MastiLoop installed on your home screen. Fully closed mobile apps still need native VoIP push to wake up from lockscreen.
+                    </p>
                   </div>
                 </div>
               </div>

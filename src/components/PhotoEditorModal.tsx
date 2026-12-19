@@ -30,7 +30,6 @@ import {
   FEATURED_BADGE_STICKERS,
   FULL_CROP_RECT,
   PHOTO_FILTERS,
-  PHOTO_MUSIC_TRACKS,
   PHOTO_TEXT_FONTS,
   QUICK_LOOK_PRESETS,
   STICKER_CATEGORY_TABS,
@@ -58,6 +57,14 @@ import {
   type StickerCategoryId,
 } from '../utils/photoEditorLogic';
 import { playAmbientMusic, stopAmbientMusic } from '../utils/ambientMusicPlayer';
+import {
+  cacheResolvedSongPreview,
+  formatSongBadgeLabel,
+  playExternalSongPreview,
+  stopExternalSongPreview,
+  type ExternalSongTrack,
+} from '../utils/musicSearch';
+import { ViralMusicPicker } from './photo/ViralMusicPicker';
 import { playPopSound, playTapSound } from '../utils/soundEffects';
 
 type EditorTab = 'filters' | 'ai' | 'music' | 'adjust' | 'text' | 'stickers' | 'draw' | 'crop';
@@ -72,6 +79,7 @@ interface PhotoEditorModalProps {
     image: ProcessedImageResult;
     suggestedCaption?: string;
     musicId?: PhotoMusicId | null;
+    musicLabel?: string | null;
   }) => void;
 }
 
@@ -99,6 +107,8 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
   const [tab, setTab] = useState<EditorTab>('filters');
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
   const [playingMusicId, setPlayingMusicId] = useState<PhotoMusicId | null>(null);
+  const [selectedExternalSong, setSelectedExternalSong] = useState<ExternalSongTrack | null>(null);
+  const [playingExternalId, setPlayingExternalId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
 
   // AI Edit state
@@ -233,6 +243,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
     return () => {
       document.body.style.overflow = prevOverflow;
       stopAmbientMusic();
+      stopExternalSongPreview();
     };
   }, []);
 
@@ -440,17 +451,44 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
     textResizeHandleRef.current = null;
   };
 
+  const stopAllMusicPreviews = () => {
+    stopAmbientMusic();
+    stopExternalSongPreview();
+    setPlayingMusicId(null);
+    setPlayingExternalId(null);
+  };
+
   const handleToggleMusicPreview = (musicId: PhotoMusicId) => {
     if (playingMusicId === musicId) {
-      stopAmbientMusic();
-      setPlayingMusicId(null);
+      stopAllMusicPreviews();
       return;
     }
+    stopExternalSongPreview();
+    setPlayingExternalId(null);
+    setSelectedExternalSong(null);
     const ok = playAmbientMusic(musicId);
     if (ok) {
       setPlayingMusicId(musicId);
     }
-    setEdit((prev) => ({ ...prev, musicId }));
+    setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
+  };
+
+  const handleToggleExternalSongPreview = (track: ExternalSongTrack) => {
+    if (playingExternalId === track.id) {
+      stopAllMusicPreviews();
+      return;
+    }
+    stopAmbientMusic();
+    setPlayingMusicId(null);
+    const label = formatSongBadgeLabel(track.title, track.artist);
+    cacheResolvedSongPreview(label, track);
+    setSelectedExternalSong(track);
+    setEdit((prev) => ({ ...prev, musicId: null, musicLabel: label }));
+    const started = playExternalSongPreview(track.previewUrl, {
+      onEnded: () => setPlayingExternalId(null),
+      onError: () => setPlayingExternalId(null),
+    });
+    setPlayingExternalId(started ? track.id : null);
   };
 
   const handleRunAiEnhance = async () => {
@@ -768,8 +806,10 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
 
   const handleDone = async () => {
     setApplying(true);
-    stopAmbientMusic();
-    setPlayingMusicId(null);
+    stopAllMusicPreviews();
+    const resolvedMusicLabel = selectedExternalSong
+      ? formatSongBadgeLabel(selectedExternalSong.title, selectedExternalSong.artist)
+      : null;
     try {
       if (edit.overlayText.trim() && typeof document !== 'undefined' && document.fonts?.ready) {
         await Promise.race([
@@ -779,19 +819,21 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
       }
       const rendered = await renderEditedPhotoToResult({
         sourceDataUrl: sourceImage.previewDataUrl,
-        editState: edit,
+        editState: { ...edit, musicLabel: resolvedMusicLabel },
         maxDimension,
       });
       onApply({
         image: rendered,
         suggestedCaption: aiCaption || edit.overlayText || undefined,
-        musicId: edit.musicId,
+        musicId: resolvedMusicLabel ? null : edit.musicId,
+        musicLabel: resolvedMusicLabel,
       });
     } catch {
       onApply({
         image: sourceImage,
         suggestedCaption: aiCaption || undefined,
-        musicId: edit.musicId,
+        musicId: resolvedMusicLabel ? null : edit.musicId,
+        musicLabel: resolvedMusicLabel,
       });
     } finally {
       setApplying(false);
@@ -857,7 +899,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
         <button
           type="button"
           onClick={() => {
-            stopAmbientMusic();
+            stopAllMusicPreviews();
             onCancel();
           }}
           aria-label="Cancel photo editing"
@@ -896,8 +938,8 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
               setAiCaption(null);
               setSelectedStickerId(null);
               setShowOriginal(false);
-              stopAmbientMusic();
-              setPlayingMusicId(null);
+              stopAllMusicPreviews();
+              setSelectedExternalSong(null);
               playTapSound();
             }}
             title="Reset all edits"
@@ -1281,19 +1323,39 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           )}
 
           {/* Attached Music Pill Preview */}
-          {attachedTrack && (
+          {(selectedExternalSong || attachedTrack) && (
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => handleToggleMusicPreview(attachedTrack.id)}
-              className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm"
+              onClick={() => {
+                if (selectedExternalSong) {
+                  handleToggleExternalSongPreview(selectedExternalSong);
+                } else if (attachedTrack) {
+                  handleToggleMusicPreview(attachedTrack.id);
+                }
+              }}
+              className="absolute left-3 top-3 inline-flex max-w-[82%] items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-sm"
             >
-              {playingMusicId === attachedTrack.id ? (
-                <Pause className="h-3 w-3 text-[#22C7B8]" />
-              ) : (
-                <Play className="h-3 w-3 text-[#22C7B8]" />
+              {selectedExternalSong?.artworkUrl && (
+                <img
+                  src={selectedExternalSong.artworkUrl}
+                  alt=""
+                  className="h-4 w-4 shrink-0 rounded-full object-cover"
+                />
               )}
-              <span>♪ {attachedTrack.title}</span>
+              {(selectedExternalSong
+                ? playingExternalId === selectedExternalSong.id
+                : playingMusicId === attachedTrack?.id) ? (
+                <Pause className="h-3 w-3 shrink-0 text-[#22C7B8]" />
+              ) : (
+                <Play className="h-3 w-3 shrink-0 text-[#22C7B8]" />
+              )}
+              <span className="truncate">
+                ♪{' '}
+                {selectedExternalSong
+                  ? formatSongBadgeLabel(selectedExternalSong.title, selectedExternalSong.artist)
+                  : attachedTrack?.title}
+              </span>
             </button>
           )}
         </div>
@@ -1448,65 +1510,49 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           )}
 
           {tab === 'music' && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {PHOTO_MUSIC_TRACKS.map((track) => {
-                  const selected = edit.musicId === track.id;
-                  const playing = playingMusicId === track.id;
-                  return (
-                    <div
-                      key={track.id}
-                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
-                        selected
-                          ? 'border-[#22C7B8] bg-[#22C7B8]/15'
-                          : 'border-white/10 bg-white/5'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEdit((prev) => ({ ...prev, musicId: selected ? null : track.id }));
-                          if (selected && playing) {
-                            stopAmbientMusic();
-                            setPlayingMusicId(null);
-                          } else {
-                            playPopSound();
-                          }
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <span className="text-xl">{track.emoji}</span>
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-bold text-white">{track.title}</p>
-                          <p className="truncate text-[11px] text-white/60">{track.mood}</p>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleMusicPreview(track.id)}
-                        aria-label={playing ? `Pause ${track.title}` : `Preview ${track.title}`}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
-                      >
-                        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              {edit.musicId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEdit((prev) => ({ ...prev, musicId: null }));
-                    stopAmbientMusic();
-                    setPlayingMusicId(null);
-                  }}
-                  className="text-xs font-semibold text-[#FF9A9E] hover:underline"
-                >
-                  Remove music
-                </button>
-              )}
-            </div>
+            <ViralMusicPicker
+              selectedMusicId={edit.musicId}
+              selectedExternalSong={selectedExternalSong}
+              playingKey={playingExternalId || playingMusicId}
+              onSelectBuiltIn={(musicId) => {
+                setSelectedExternalSong(null);
+                setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
+                if (!musicId) {
+                  stopAllMusicPreviews();
+                } else {
+                  stopExternalSongPreview();
+                  setPlayingExternalId(null);
+                  playPopSound();
+                }
+              }}
+              onToggleBuiltInPreview={handleToggleMusicPreview}
+              onSelectExternal={(track) => {
+                if (!track) {
+                  setSelectedExternalSong(null);
+                  setEdit((prev) => ({ ...prev, musicLabel: null }));
+                  stopExternalSongPreview();
+                  setPlayingExternalId(null);
+                  return;
+                }
+                stopAmbientMusic();
+                setPlayingMusicId(null);
+                const label = formatSongBadgeLabel(track.title, track.artist);
+                cacheResolvedSongPreview(label, track);
+                setSelectedExternalSong(track);
+                setEdit((prev) => ({
+                  ...prev,
+                  musicId: null,
+                  musicLabel: label,
+                }));
+                playPopSound();
+              }}
+              onToggleExternalPreview={handleToggleExternalSongPreview}
+              onClearAll={() => {
+                stopAllMusicPreviews();
+                setSelectedExternalSong(null);
+                setEdit((prev) => ({ ...prev, musicId: null, musicLabel: null }));
+              }}
+            />
           )}
 
           {tab === 'adjust' && (

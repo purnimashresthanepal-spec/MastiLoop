@@ -185,6 +185,11 @@ import {
   playTapSound,
   triggerHaptic,
 } from './utils/soundEffects';
+import {
+  closeIncomingCallNotification,
+  showIncomingCallNotification,
+  subscribeToSwCallActions,
+} from './utils/callNotification';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
@@ -2846,6 +2851,41 @@ export default function App() {
       ringPeer: false,
     });
   };
+
+  const handleAcceptIncomingCallRef = useRef(handleAcceptIncomingCall);
+  handleAcceptIncomingCallRef.current = handleAcceptIncomingCall;
+  const declineIncomingCallRef = useRef(callSession.declineIncomingCall);
+  declineIncomingCallRef.current = callSession.declineIncomingCall;
+
+  // Show/dismiss Messenger-style OS/PWA incoming call notification & wake lock
+  useEffect(() => {
+    const incoming = callSession.incomingCall;
+    if (!incoming || callSession.activeCall) {
+      closeIncomingCallNotification();
+      return;
+    }
+    void showIncomingCallNotification({
+      callId: incoming.callId,
+      channelId: incoming.channelId,
+      mode: incoming.mode,
+      callerName: incoming.callerName,
+      callerPhotoURL: incoming.callerPhotoURL,
+    });
+    return () => {
+      closeIncomingCallNotification();
+    };
+  }, [callSession.incomingCall, callSession.activeCall]);
+
+  // Handle Answer / Decline tapped directly on the installed app notification banner
+  useEffect(() => {
+    return subscribeToSwCallActions((msg) => {
+      if (msg.action === 'answer') {
+        handleAcceptIncomingCallRef.current();
+      } else if (msg.action === 'decline') {
+        declineIncomingCallRef.current();
+      }
+    });
+  }, []);
 
   const activeDirectConversation =
     callSession.activeCall?.kind === 'direct'

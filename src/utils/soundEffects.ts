@@ -42,13 +42,67 @@ export interface ToneNote {
 const SOUND_PREF_KEY = 'mastiloop_sound_enabled_v1';
 const REACTION_SOUND_PREF_KEY = 'mastiloop_reaction_sounds_v1';
 const HAPTICS_PREF_KEY = 'mastiloop_haptics_enabled_v1';
+const RINGTONE_PREF_KEY = 'mastiloop_ringtone_v1';
+
+export type RingtoneId = 'messenger-bright' | 'classic-ring' | 'soft-chime';
+
+export interface RingtoneOption {
+  id: RingtoneId;
+  label: string;
+  description: string;
+}
+
+export const RINGTONE_OPTIONS: readonly RingtoneOption[] = [
+  {
+    id: 'messenger-bright',
+    label: 'Bubble Pop',
+    description: 'Bright bouncing chime inspired by modern messenger apps',
+  },
+  {
+    id: 'classic-ring',
+    label: 'Classic Ring',
+    description: 'Loud dual-bell telephone ring for noisy rooms',
+  },
+  {
+    id: 'soft-chime',
+    label: 'Warm Glow',
+    description: 'Gentle ascending melody for calm alerts',
+  },
+] as const;
 
 let sharedAudioContext: AudioContext | null = null;
 let cachedEnabled: boolean | null = null;
 let cachedReactionSoundsEnabled: boolean | null = null;
 let cachedHapticsEnabled: boolean | null = null;
+let cachedRingtoneId: RingtoneId | null = null;
 let unlockListenerInstalled = false;
-const cachedRingtoneWavUrls: Partial<Record<'ring-outgoing' | 'ring-incoming', string>> = {};
+const cachedRingtoneWavUrls: Record<string, string> = {};
+
+function isRingtoneId(value: string | null): value is RingtoneId {
+  return value === 'messenger-bright' || value === 'classic-ring' || value === 'soft-chime';
+}
+
+export function getSelectedRingtoneId(): RingtoneId {
+  if (cachedRingtoneId) return cachedRingtoneId;
+  if (typeof window === 'undefined') return 'messenger-bright';
+  try {
+    const raw = window.localStorage.getItem(RINGTONE_PREF_KEY);
+    cachedRingtoneId = isRingtoneId(raw) ? raw : 'messenger-bright';
+  } catch {
+    cachedRingtoneId = 'messenger-bright';
+  }
+  return cachedRingtoneId;
+}
+
+export function setSelectedRingtoneId(id: RingtoneId): void {
+  cachedRingtoneId = id;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(RINGTONE_PREF_KEY, id);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readStoredBoolean(key: string): boolean {
   if (typeof window === 'undefined') return true;
@@ -417,29 +471,7 @@ export function getSoundToneSpec(kind: SoundEffectKind): ToneNote[] {
   }
 
   if (kind === 'ring-incoming') {
-    return [
-      {
-        frequency: 659.25, // E5
-        delaySeconds: 0,
-        durationSeconds: 0.22,
-        gain: 0.65,
-        type: 'triangle',
-      },
-      {
-        frequency: 783.99, // G5
-        delaySeconds: 0.22,
-        durationSeconds: 0.22,
-        gain: 0.7,
-        type: 'triangle',
-      },
-      {
-        frequency: 987.77, // B5
-        delaySeconds: 0.44,
-        durationSeconds: 0.45,
-        gain: 0.75,
-        type: 'sine',
-      },
-    ];
+    return getIncomingRingtoneToneSpec(getSelectedRingtoneId());
   }
 
   return [
@@ -535,9 +567,13 @@ function renderWaveSample(type: OscillatorType, phase: number): number {
 export function buildRingtoneWavDataUrl(
   kind: 'ring-outgoing' | 'ring-incoming',
   sampleRate = 16000,
+  ringtoneId: RingtoneId = getSelectedRingtoneId(),
 ): string {
-  const notes = getSoundToneSpec(kind);
-  const totalSeconds = kind === 'ring-incoming' ? 1.85 : 2.2;
+  const notes =
+    kind === 'ring-incoming'
+      ? getIncomingRingtoneToneSpec(ringtoneId)
+      : getSoundToneSpec(kind);
+  const totalSeconds = kind === 'ring-incoming' ? 1.95 : 2.2;
   const sampleCount = Math.max(1, Math.floor(sampleRate * totalSeconds));
   const pcmDataSize = sampleCount * 2;
   const buffer = new Uint8Array(44 + pcmDataSize);
@@ -596,12 +632,90 @@ export function buildRingtoneWavDataUrl(
   return `data:audio/wav;base64,${encoded}`;
 }
 
-function getRingtoneWavUrl(kind: 'ring-outgoing' | 'ring-incoming'): string {
-  const cached = cachedRingtoneWavUrls[kind];
+export function getIncomingRingtoneToneSpec(ringtoneId: RingtoneId): ToneNote[] {
+  if (ringtoneId === 'classic-ring') {
+    return [
+      { frequency: 740, delaySeconds: 0, durationSeconds: 0.1, gain: 0.68, type: 'triangle' },
+      { frequency: 932, delaySeconds: 0.09, durationSeconds: 0.1, gain: 0.72, type: 'triangle' },
+      { frequency: 740, delaySeconds: 0.18, durationSeconds: 0.1, gain: 0.68, type: 'triangle' },
+      { frequency: 932, delaySeconds: 0.27, durationSeconds: 0.1, gain: 0.72, type: 'triangle' },
+      { frequency: 740, delaySeconds: 0.56, durationSeconds: 0.1, gain: 0.68, type: 'triangle' },
+      { frequency: 932, delaySeconds: 0.65, durationSeconds: 0.12, gain: 0.75, type: 'triangle' },
+    ];
+  }
+  if (ringtoneId === 'soft-chime') {
+    return [
+      { frequency: 523.25, delaySeconds: 0, durationSeconds: 0.24, gain: 0.62, type: 'sine' },
+      { frequency: 659.25, delaySeconds: 0.22, durationSeconds: 0.24, gain: 0.68, type: 'sine' },
+      { frequency: 783.99, delaySeconds: 0.44, durationSeconds: 0.36, gain: 0.72, type: 'sine' },
+      { frequency: 1046.5, delaySeconds: 0.66, durationSeconds: 0.42, gain: 0.7, type: 'sine' },
+    ];
+  }
+  // messenger-bright: bouncy, unmistakable rising pop chime
+  return [
+    { frequency: 659.25, delaySeconds: 0, durationSeconds: 0.13, gain: 0.66, type: 'triangle' },
+    { frequency: 783.99, delaySeconds: 0.12, durationSeconds: 0.13, gain: 0.7, type: 'triangle' },
+    { frequency: 987.77, delaySeconds: 0.24, durationSeconds: 0.16, gain: 0.74, type: 'sine' },
+    { frequency: 1318.51, delaySeconds: 0.38, durationSeconds: 0.26, gain: 0.76, type: 'sine' },
+    { frequency: 987.77, delaySeconds: 0.74, durationSeconds: 0.12, gain: 0.65, type: 'triangle' },
+    { frequency: 1318.51, delaySeconds: 0.86, durationSeconds: 0.32, gain: 0.76, type: 'sine' },
+  ];
+}
+
+function getRingtoneWavUrl(
+  kind: 'ring-outgoing' | 'ring-incoming',
+  ringtoneId: RingtoneId = getSelectedRingtoneId(),
+): string {
+  const cacheKey = kind === 'ring-incoming' ? `${kind}:${ringtoneId}` : kind;
+  const cached = cachedRingtoneWavUrls[cacheKey];
   if (cached) return cached;
-  const generated = buildRingtoneWavDataUrl(kind);
-  cachedRingtoneWavUrls[kind] = generated;
+  const generated = buildRingtoneWavDataUrl(kind, 16000, ringtoneId);
+  cachedRingtoneWavUrls[cacheKey] = generated;
   return generated;
+}
+
+export function previewRingtone(ringtoneId: RingtoneId): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (typeof Audio !== 'undefined') {
+      const audio = new Audio(getRingtoneWavUrl('ring-incoming', ringtoneId));
+      audio.volume = 0.9;
+      void audio.play().catch(() => {
+        // Fallback to Web Audio burst if blocked
+        playRingtoneBurst(ringtoneId);
+      });
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  playRingtoneBurst(ringtoneId);
+}
+
+function playRingtoneBurst(ringtoneId: RingtoneId): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const notes = getIncomingRingtoneToneSpec(ringtoneId);
+    const baseTime = ctx.currentTime;
+    for (const note of notes) {
+      const start = baseTime + note.delaySeconds;
+      const stop = start + note.durationSeconds;
+      const osc = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+      osc.type = note.type;
+      osc.frequency.setValueAtTime(note.frequency, start);
+      gainNode.gain.setValueAtTime(0.0001, start);
+      gainNode.gain.exponentialRampToValueAtTime(Math.min(0.28, note.gain * 0.3), start + 0.015);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, stop);
+      osc.connect(gainNode);
+      gainNode.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(stop + 0.02);
+    }
+  } catch {
+    // Ignore audio errors
+  }
 }
 
 export function playSoundEffect(kind: SoundEffectKind): boolean {
@@ -689,7 +803,7 @@ export function startRingtoneLoop(
       isHapticsSupported()
     ) {
       try {
-        navigator.vibrate([260, 120, 260]);
+        navigator.vibrate([420, 180, 420, 220, 620]);
       } catch {
         // Ignore browser vibration restrictions
       }
@@ -698,7 +812,7 @@ export function startRingtoneLoop(
 
   if (typeof Audio !== 'undefined' && isSoundEffectsEnabled()) {
     try {
-      audioEl = new Audio(getRingtoneWavUrl(kind));
+      audioEl = new Audio(getRingtoneWavUrl(kind, getSelectedRingtoneId()));
       audioEl.loop = true;
       audioEl.volume = 1;
       void audioEl

@@ -3,7 +3,7 @@ import { Globe, ImagePlus, Lock, Plus, Users, Wand2, X } from 'lucide-react';
 import type { PostVisibility, StatusGroup, UserProfile } from '../../types';
 import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
-import { appendMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
+import { appendCustomMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
 import { SOCIAL_LIMITS, validateStatusCaption } from '../../utils/socialFeedLogic';
 import { Avatar } from '../Avatar';
 import { PhotoEditorModal } from '../PhotoEditorModal';
@@ -36,12 +36,14 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [busy, setBusy] = useState(false);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
   const [attachedMusicId, setAttachedMusicId] = useState<PhotoMusicId | null>(null);
+  const [attachedMusicLabel, setAttachedMusicLabel] = useState<string | null>(null);
 
   const resetModal = () => {
     setComposerOpen(false);
     setProcessedImage(null);
     setEditorSource(null);
     setAttachedMusicId(null);
+    setAttachedMusicLabel(null);
     setCaption('');
     setVisibility('friends');
     setError(null);
@@ -88,7 +90,11 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     try {
       await onPublishStatus({
         imageResult: processedImage,
-        caption: appendMusicTagToCaption(captionCheck.normalized, attachedMusicId),
+        caption: appendCustomMusicTagToCaption(
+          captionCheck.normalized,
+          attachedMusicId,
+          attachedMusicLabel,
+        ),
         visibility,
       });
       resetModal();
@@ -350,9 +356,10 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           applyLabel="Use photo"
           maxDimension={MEDIA_LIMITS.STATUS_MAX_DIM}
           onCancel={() => setEditorSource(null)}
-          onApply={({ image, suggestedCaption, musicId }) => {
+          onApply={({ image, suggestedCaption, musicId, musicLabel }) => {
             setProcessedImage(image);
             setAttachedMusicId(musicId ?? null);
+            setAttachedMusicLabel(musicLabel ?? null);
             if (!caption.trim() && suggestedCaption) {
               setCaption(suggestedCaption.slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX));
             }
