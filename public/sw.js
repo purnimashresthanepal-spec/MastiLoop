@@ -1,6 +1,8 @@
-const CACHE_NAME = 'mastiloop-shell-v4';
+const CACHE_NAME = 'mastiloop-shell-v5';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
+const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
+const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -52,6 +54,7 @@ async function showIncomingCallOsNotification(payload = {}) {
     silent: false,
     vibrate: CALL_VIBRATE_PATTERN,
     data: {
+      kind: 'call',
       callId: payload.callId || null,
       channelId: payload.channelId || null,
       mode,
@@ -91,6 +94,86 @@ async function closeIncomingCallOsNotifications() {
   }
 }
 
+function formatSwMessageBody(payload = {}) {
+  const raw = typeof payload.body === 'string' && payload.body.trim()
+    ? payload.body.trim()
+    : typeof payload.text === 'string' && payload.text.trim()
+      ? payload.text.trim()
+      : '';
+  if (raw) {
+    return raw.length > 140 ? `${raw.slice(0, 137)}…` : raw;
+  }
+  if (payload.isVoiceNote) return '🎤 Sent a voice message';
+  if (payload.mediaType === 'video') return '🎥 Sent a video';
+  if (payload.mediaType === 'image') return '📷 Sent a photo';
+  return 'Sent you a message on MastiLoop';
+}
+
+async function showMessageOsNotification(payload = {}) {
+  const senderName =
+    typeof payload.senderName === 'string' && payload.senderName.trim()
+      ? payload.senderName.trim()
+      : 'New message';
+  const conversationId =
+    typeof payload.conversationId === 'string' && payload.conversationId.trim()
+      ? payload.conversationId.trim()
+      : null;
+  const tag = `${MESSAGE_TAG_PREFIX}${conversationId || 'general'}`;
+  const body = formatSwMessageBody(payload);
+  const targetUrl = conversationId
+    ? `/?conversationId=${encodeURIComponent(conversationId)}`
+    : '/?tab=inbox';
+  const options = {
+    body,
+    icon: payload.senderPhotoURL || '/pwa-192x192.png',
+    badge: '/favicon-32x32.png',
+    tag,
+    renotify: true,
+    silent: false,
+    vibrate: MESSAGE_VIBRATE_PATTERN,
+    data: {
+      kind: 'message',
+      conversationId,
+      senderName,
+      url: targetUrl,
+    },
+    actions: [{ action: 'open', title: 'Reply' }],
+  };
+
+  try {
+    await self.registration.showNotification(senderName, options);
+  } catch {
+    try {
+      await self.registration.showNotification(senderName, {
+        body: options.body,
+        icon: options.icon,
+        badge: options.badge,
+        tag,
+        data: options.data,
+      });
+    } catch {
+      // Notifications unavailable
+    }
+  }
+}
+
+async function closeMessageOsNotifications(conversationId) {
+  try {
+    const tag =
+      typeof conversationId === 'string' && conversationId.trim()
+        ? `${MESSAGE_TAG_PREFIX}${conversationId.trim()}`
+        : undefined;
+    const existing = await self.registration.getNotifications(tag ? { tag } : undefined);
+    existing.forEach((n) => {
+      if (tag || (n.tag && n.tag.startsWith(MESSAGE_TAG_PREFIX))) {
+        n.close();
+      }
+    });
+  } catch {
+    // Ignore notification cleanup errors
+  }
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
@@ -100,6 +183,14 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'CLOSE_INCOMING_CALL') {
     event.waitUntil(closeIncomingCallOsNotifications());
+    return;
+  }
+  if (data.type === 'SHOW_MESSAGE_NOTIFICATION') {
+    event.waitUntil(showMessageOsNotification(data.payload));
+    return;
+  }
+  if (data.type === 'CLOSE_MESSAGE_NOTIFICATIONS') {
+    event.waitUntil(closeMessageOsNotifications(data.conversationId));
   }
 });
 
@@ -109,11 +200,24 @@ self.addEventListener('push', (event) => {
     try {
       payload = event.data.json();
     } catch {
-      payload = { callerName: event.data.text() };
+      const text = event.data.text();
+      payload = { type: 'chat-message', senderName: 'MastiLoop', body: text };
     }
   }
-  if (payload.type === 'incoming-call' || payload.mode === 'voice' || payload.mode === 'video') {
+  const type = typeof payload.type === 'string' ? payload.type.toLowerCase() : '';
+  if (type === 'incoming-call' || payload.mode === 'voice' || payload.mode === 'video') {
     event.waitUntil(showIncomingCallOsNotification(payload));
+    return;
+  }
+  if (
+    type === 'chat-message' ||
+    type === 'message' ||
+    type === 'new-message' ||
+    payload.conversationId ||
+    payload.body ||
+    payload.text
+  ) {
+    event.waitUntil(showMessageOsNotification(payload));
   }
 });
 
@@ -121,6 +225,7 @@ self.addEventListener('notificationclick', (event) => {
   const notification = event.notification;
   const data = (notification && notification.data) || {};
   const action = event.action || 'open';
+  const isMessage = data.kind === 'message' || (Boolean(data.conversationId) && !data.callId);
   notification.close();
 
   event.waitUntil(
@@ -128,6 +233,13 @@ self.addEventListener('notificationclick', (event) => {
       const target = windowClients.find((client) => 'focus' in client);
       if (target) {
         return target.focus().then(() => {
+          if (isMessage) {
+            target.postMessage({
+              type: 'NOTIFICATION_OPEN_CONVERSATION',
+              conversationId: data.conversationId || null,
+            });
+            return;
+          }
           target.postMessage({
             type: 'INCOMING_CALL_ACTION',
             action,
@@ -137,6 +249,12 @@ self.addEventListener('notificationclick', (event) => {
         });
       }
       if (self.clients.openWindow) {
+        if (isMessage) {
+          const msgUrl = data.conversationId
+            ? `/?conversationId=${encodeURIComponent(data.conversationId)}`
+            : '/?tab=inbox';
+          return self.clients.openWindow(msgUrl);
+        }
         const query =
           action === 'answer' && data.callId
             ? `/?callAction=answer&callId=${encodeURIComponent(data.callId)}`

@@ -181,15 +181,21 @@ import {
 } from './utils/confettiLogic';
 import {
   playConfettiSound,
+  playPopSound,
   playReactionFeedback,
   playTapSound,
   triggerHaptic,
 } from './utils/soundEffects';
 import {
   closeIncomingCallNotification,
+  closeMessageNotifications,
+  setAppUnreadMessageBadge,
   showIncomingCallNotification,
+  showMessageNotification,
   subscribeToSwCallActions,
+  subscribeToSwMessageOpen,
 } from './utils/callNotification';
+import { subscribeDeviceToWebPush } from './services/pushService';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
@@ -339,6 +345,17 @@ export default function App() {
     ringPeer?: boolean;
   } | null>(null);
   const handledCallParamRef = useRef(false);
+  const handledConversationParamRef = useRef(false);
+  const activeTabRef = useRef<TabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const activeConversationIdRef = useRef<string | null>(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  const blockedRecordsRef = useRef<BlockedUserRecord[]>(blockedRecords);
+  blockedRecordsRef.current = blockedRecords;
+  const seenThreadSnapshotsRef = useRef<Map<
+    string,
+    { lastMessageAtMs: number; unread: number }
+  > | null>(null);
 
   useEffect(() => {
     try {
@@ -572,8 +589,53 @@ export default function App() {
     const unsubBlocks = subscribeToBlocks(verifiedAuthUser.uid, (blocks) => {
       setBlockedRecords(blocks);
     });
+    seenThreadSnapshotsRef.current = null;
     const unsubThreads = subscribeToDirectThreads(verifiedAuthUser.uid, (threads) => {
       setLiveThreads(threads);
+      const selfUid = verifiedAuthUser.uid;
+      const prevMap = seenThreadSnapshotsRef.current;
+      const nextMap = new Map<string, { lastMessageAtMs: number; unread: number }>();
+
+      for (const thread of threads) {
+        const isSelfA = thread.uidA === selfUid;
+        const unread = isSelfA ? thread.unreadForA : thread.unreadForB;
+        const otherUid = isSelfA ? thread.uidB : thread.uidA;
+        const senderName = isSelfA ? thread.uidBName : thread.uidAName;
+        const senderPhotoURL = isSelfA ? thread.uidBPhotoURL : thread.uidAPhotoURL;
+
+        nextMap.set(thread.id, {
+          lastMessageAtMs: thread.lastMessageAtMs,
+          unread,
+        });
+
+        if (!prevMap) continue;
+        const prev = prevMap.get(thread.id);
+        const isNewIncoming =
+          Boolean(thread.lastMessageSenderUid) &&
+          thread.lastMessageSenderUid !== selfUid &&
+          unread > 0 &&
+          (!prev || thread.lastMessageAtMs > prev.lastMessageAtMs || unread > prev.unread);
+        if (!isNewIncoming) continue;
+
+        if (blockedRecordsRef.current.some((b) => b.blockedUid === otherUid)) continue;
+
+        const isViewingThisChat =
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          activeTabRef.current === 'inbox' &&
+          activeConversationIdRef.current === thread.id;
+        if (isViewingThisChat) continue;
+
+        playPopSound();
+        void showMessageNotification({
+          conversationId: thread.id,
+          senderName: senderName || 'New message',
+          senderPhotoURL,
+          text: thread.lastMessageText,
+        });
+      }
+
+      seenThreadSnapshotsRef.current = nextMap;
     });
     const unsubPollVotes = subscribeToDailyPollVotes(setLivePollVotes);
     const unsubDailyNotes = subscribeToDailyNotes(setLiveDailyNotes);
@@ -593,6 +655,13 @@ export default function App() {
       verifiedAuthUser.uid,
       setLiveGameSessions,
     );
+
+    if (
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
+    }
 
     return () => {
       unsubUsers();
@@ -920,10 +989,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!state.onboardingComplete || handledCallParamRef.current || typeof window === 'undefined') {
+    if (!state.onboardingComplete || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const convParam = params.get('conversationId');
+    const tabParam = params.get('tab');
+    if (!handledConversationParamRef.current && (convParam || tabParam === 'inbox')) {
+      handledConversationParamRef.current = true;
+      setActiveTab('inbox');
+      if (convParam) {
+        setActiveConversationId(convParam);
+        closeMessageNotifications(convParam);
+      }
+      params.delete('conversationId');
+      params.delete('tab');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    if (handledCallParamRef.current) {
       return;
     }
-    const callParam = new URLSearchParams(window.location.search).get('call');
+    const callParam = params.get('call');
     if (!callParam) return;
     handledCallParamRef.current = true;
 
@@ -1017,6 +1104,10 @@ export default function App() {
   const unreadTotal = effectiveConversations
     .filter((c) => !effectiveBlockedIds.includes(c.personId))
     .reduce((sum, c) => sum + c.unreadCount, 0);
+
+  useEffect(() => {
+    setAppUnreadMessageBadge(unreadTotal);
+  }, [unreadTotal]);
 
   const selfLivePollVote = verifiedAuthUser
     ? livePollVotes.find((v) => v.voterUid === verifiedAuthUser.uid) ?? null
@@ -1941,6 +2032,7 @@ export default function App() {
   const handleSelectConversation = (id: string | null) => {
     setActiveConversationId(id);
     if (!id) return;
+    closeMessageNotifications(id);
     if (verifiedAuthUser) {
       const matched = liveThreads.find((t) => t.id === id);
       if (matched) {
@@ -2876,6 +2968,9 @@ export default function App() {
     };
   }, [callSession.incomingCall, callSession.activeCall]);
 
+  const handleSelectConversationRef = useRef(handleSelectConversation);
+  handleSelectConversationRef.current = handleSelectConversation;
+
   // Handle Answer / Decline tapped directly on the installed app notification banner
   useEffect(() => {
     return subscribeToSwCallActions((msg) => {
@@ -2883,6 +2978,16 @@ export default function App() {
         handleAcceptIncomingCallRef.current();
       } else if (msg.action === 'decline') {
         declineIncomingCallRef.current();
+      }
+    });
+  }, []);
+
+  // Open the exact chat when a user taps a message notification
+  useEffect(() => {
+    return subscribeToSwMessageOpen((conversationId) => {
+      setActiveTab('inbox');
+      if (conversationId) {
+        handleSelectConversationRef.current(conversationId);
       }
     });
   }, []);

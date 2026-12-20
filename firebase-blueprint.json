@@ -410,6 +410,62 @@
       },
       "required": ["blockedUid", "blockedName", "createdAt"]
     },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push (VAPID) subscription stored at /users/{userId}/pushSubscriptions/{subId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic subscription hash ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID matching parent userId."
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1024,
+          "pattern": "^https://",
+          "description": "Browser Web Push service endpoint URL."
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 256,
+          "description": "Base64URL-encoded ECDH P-256 public key."
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Base64URL-encoded Web Push auth secret."
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 180,
+          "description": "Short truncated browser/device label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when subscription was registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest subscription sync."
+        }
+      },
+      "required": ["id", "ownerUid", "endpoint", "p256dh", "auth", "userAgent", "createdAt", "updatedAt"]
+    },
     "DirectCall": {
       "title": "DirectCall",
       "description": "Cross-server 1-to-1 WebRTC voice/video call session stored at /calls/{callId}.",
@@ -2038,6 +2094,10 @@
     "/friendRequests/{requestId}": {
       "schema": "FriendRequest",
       "description": "Pending, accepted, or rejected friend requests between two users."
+    },
+    "/users/{userId}/pushSubscriptions/{subId}": {
+      "schema": "PushSubscription",
+      "description": "Device Web Push (VAPID) subscriptions for closed-app call and message alerts."
     },
     "/friendships/{friendshipId}": {
       "schema": "Friendship",

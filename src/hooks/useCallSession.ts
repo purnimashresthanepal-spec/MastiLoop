@@ -23,6 +23,7 @@ import {
   updateFirestoreRoomCallMedia,
   type LiveDirectCallRecord,
 } from '../services/callSignalingService';
+import { sendServerWebPush } from '../services/pushService';
 import {
   buildRtcConfiguration,
   computeRelayVideoDimensions,
@@ -2454,6 +2455,14 @@ export function useCallSession(
               offerSdp,
               callerAudio: audioOn,
               callerVideo: videoOn,
+            });
+            void sendServerWebPush(remoteUid, {
+              type: 'incoming-call',
+              callId,
+              channelId: options.channelId,
+              mode: options.mode,
+              callerName: profile.displayName || 'Someone',
+              callerPhotoURL: profile.photoURL,
             });
             outgoingIceBuffer.markReadyAndFlush(dispatchDirectCandidate);
             joinRelayChannel(callId);

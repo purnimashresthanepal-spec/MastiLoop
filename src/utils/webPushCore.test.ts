@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  checkPushRateLimit,
+  getVapidConfig,
+  handlePushRequest,
+  parseFirestoreSubscriptionDoc,
+  sanitizePushRequest,
+} from '../server/webPushCore.mjs';
+
+test('getVapidConfig reports unconfigured when keys are missing and never leaks private key on GET', async () => {
+  const missing = getVapidConfig({});
+  assert.equal(missing.configured, false);
+
+  const configuredRes = await handlePushRequest({
+    method: 'GET',
+    env: {
+      VAPID_PUBLIC_KEY: 'BPublicKey123',
+      VAPID_PRIVATE_KEY: 'SuperSecretPrivateKey',
+      VAPID_SUBJECT: 'mailto:test@example.com',
+    },
+    firebaseApiKey: 'test-key',
+    projectId: 'test-proj',
+    databaseId: 'test-db',
+  });
+  assert.equal(configuredRes.status, 200);
+  assert.deepEqual(configuredRes.json, {
+    configured: true,
+    publicKey: 'BPublicKey123',
+  });
+  assert.equal('privateKey' in (configuredRes.json || {}), false);
+
+  const postMissing = await handlePushRequest({
+    method: 'POST',
+    env: {},
+    body: { targetUid: 'user_2', payload: { type: 'chat-message', text: 'hi' } },
+    firebaseApiKey: 'test-key',
+    projectId: 'test-proj',
+    databaseId: 'test-db',
+  });
+  assert.equal(postMissing.status, 503);
+  assert.equal(postMissing.json?.configured, false);
+});
+
+test('sanitizePushRequest enforces valid types, IDs, HTTPS photo URLs, and length caps', () => {
+  const callRes = sanitizePushRequest({
+    targetUid: 'friend_42',
+    payload: {
+      type: 'incoming-call',
+      callId: 'call_abc123',
+      channelId: 'dm:thread_1',
+      mode: 'video',
+      callerName: '  Maya   Shrestha  ',
+      callerPhotoURL: 'javascript:alert(1)',
+    },
+  });
+  assert.equal(callRes.ok, true);
+  assert.equal(callRes.ttl, 60);
+  assert.equal(callRes.urgency, 'high');
+  const callPayload = callRes.payload as Record<string, unknown>;
+  assert.equal(callPayload.type, 'incoming-call');
+  assert.equal(callPayload.callerName, 'Maya Shrestha');
+  assert.equal('callerPhotoURL' in callPayload, false);
+
+  const msgRes = sanitizePushRequest({
+    targetUid: 'friend_42',
+    payload: {
+      type: 'chat-message',
+      conversationId: 'a_b',
+      senderName: 'Aarav',
+      text: 'x'.repeat(250),
+      mediaType: 'image',
+    },
+  });
+  assert.equal(msgRes.ok, true);
+  const msgPayload = msgRes.payload as Record<string, unknown>;
+  assert.equal(msgPayload.type, 'chat-message');
+  assert.equal(String(msgPayload.body).length, 140);
+  assert.equal(msgPayload.mediaType, 'image');
+
+  const badType = sanitizePushRequest({
+    targetUid: 'friend_42',
+    payload: { type: 'arbitrary-spam' },
+  });
+  assert.equal(badType.ok, false);
+});
+
+test('parseFirestoreSubscriptionDoc and handlePushRequest deliver real encrypted push calls cleanly', async () => {
+  const parsed = parseFirestoreSubscriptionDoc({
+    fields: {
+      id: { stringValue: 'sub_abc' },
+      endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/token123' },
+      p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+      auth: { stringValue: 'AuthSecretVal' },
+    },
+  });
+  assert.ok(parsed);
+  assert.equal(parsed?.id, 'sub_abc');
+
+  assert.equal(
+    parseFirestoreSubscriptionDoc({
+      fields: {
+        endpoint: { stringValue: 'http://insecure.example.com/push' },
+        p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+        auth: { stringValue: 'AuthSecretVal' },
+      },
+    }),
+    null,
+  );
+
+  const sentCalls: Array<{ endpoint: string; payload: string; ttl?: number; urgency?: string }> = [];
+  const fakeFetch: typeof fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('identitytoolkit.googleapis.com')) {
+      return new Response(
+        JSON.stringify({ users: [{ localId: 'sender_1', emailVerified: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        documents: [
+          {
+            fields: {
+              id: { stringValue: 'sub_1' },
+              endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/dev1' },
+              p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+              auth: { stringValue: 'AuthSecretVal' },
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  const fakeWebPush = {
+    setVapidDetails: () => {},
+    sendNotification: async (
+      sub: { endpoint: string },
+      payload: string,
+      opts?: { TTL?: number; urgency?: string },
+    ) => {
+      sentCalls.push({
+        endpoint: sub.endpoint,
+        payload,
+        ttl: opts?.TTL,
+        urgency: opts?.urgency,
+      });
+      return {} as never;
+    },
+  };
+
+  const res = await handlePushRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-id-token' },
+    body: {
+      targetUid: 'receiver_2',
+      payload: {
+        type: 'incoming-call',
+        callId: 'call_999',
+        mode: 'video',
+        callerName: 'Sita',
+      },
+    },
+    env: {
+      VAPID_PUBLIC_KEY: 'BPublicKey123',
+      VAPID_PRIVATE_KEY: 'PrivateKey456',
+      VAPID_SUBJECT: 'mailto:admin@example.com',
+    },
+    firebaseApiKey: 'fb-key',
+    projectId: 'proj-1',
+    databaseId: 'db-1',
+    fetchImpl: fakeFetch,
+    webPushLib: fakeWebPush as never,
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.json?.sent, 1);
+  assert.equal(sentCalls.length, 1);
+  assert.equal(sentCalls[0].ttl, 60);
+  assert.equal(sentCalls[0].urgency, 'high');
+  assert.ok(checkPushRateLimit('fresh_user_rate_test', 1000));
+});

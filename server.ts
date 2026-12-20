@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import { createTurnService } from './src/server/turnServer.ts';
 import { handleUploadRequest } from './src/server/mediaUploadCore.mjs';
 import { handlePhotoAiRequest } from './src/server/photoAiCore.mjs';
+import { handlePushRequest } from './src/server/webPushCore.mjs';
 
 dotenv.config();
 
@@ -65,15 +66,27 @@ async function startServer() {
   const app = express();
 
   let firebaseApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
-  if (!firebaseApiKey) {
+  let firebaseProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  let firestoreDatabaseId = (process.env.FIRESTORE_DATABASE_ID || process.env.VITE_FIRESTORE_DATABASE_ID || '').trim();
+  if (!firebaseApiKey || !firebaseProjectId || !firestoreDatabaseId) {
     try {
       const cfgRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-      const cfgJson = JSON.parse(cfgRaw) as { apiKey?: unknown };
-      if (typeof cfgJson.apiKey === 'string') {
+      const cfgJson = JSON.parse(cfgRaw) as {
+        apiKey?: unknown;
+        projectId?: unknown;
+        firestoreDatabaseId?: unknown;
+      };
+      if (!firebaseApiKey && typeof cfgJson.apiKey === 'string') {
         firebaseApiKey = cfgJson.apiKey.trim();
       }
+      if (!firebaseProjectId && typeof cfgJson.projectId === 'string') {
+        firebaseProjectId = cfgJson.projectId.trim();
+      }
+      if (!firestoreDatabaseId && typeof cfgJson.firestoreDatabaseId === 'string') {
+        firestoreDatabaseId = cfgJson.firestoreDatabaseId.trim();
+      }
     } catch {
-      firebaseApiKey = '';
+      // Keep env values if config file is unavailable
     }
   }
 
@@ -115,6 +128,29 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '64kb' }));
+
+  app.all('/api/push', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await handlePushRequest({
+        method: req.method,
+        headers: req.headers,
+        body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
+        env: process.env,
+        firebaseApiKey,
+        projectId: firebaseProjectId,
+        databaseId: firestoreDatabaseId,
+      });
+      const status = typeof result.status === 'number' ? result.status : 200;
+      if (result.json === null) {
+        res.status(status).end();
+        return;
+      }
+      res.status(status).json(result.json);
+    } catch {
+      res.status(500).json({ error: 'Could not send push notification right now.' });
+    }
+  });
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });

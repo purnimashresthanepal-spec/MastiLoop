@@ -10,6 +10,7 @@ import {
   ImagePlus,
   Lock,
   LogOut,
+  MessageCircle,
   Play,
   ShieldCheck,
   Sparkles,
@@ -60,9 +61,21 @@ import {
 import {
   getCallNotificationPermission,
   isCallAlertsEnabled,
+  isMessageAlertsEnabled,
   requestCallNotificationPermission,
   setCallAlertsEnabled,
+  setMessageAlertsEnabled,
+  showIncomingCallNotification,
+  showMessageNotification,
+  closeIncomingCallNotification,
 } from '../utils/callNotification';
+import {
+  fetchPushServerConfig,
+  isCurrentDevicePushSubscribed,
+  subscribeDeviceToWebPush,
+  unsubscribeDeviceFromWebPush,
+  type PushServerConfig,
+} from '../services/pushService';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
 
@@ -130,10 +143,30 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [hapticsEnabled, setHapticsEnabledState] = useState(() => isHapticsEnabled());
   const hapticsSupported = isHapticsSupported();
   const [callAlertsEnabled, setCallAlertsEnabledState] = useState(() => isCallAlertsEnabled());
+  const [messageAlertsEnabled, setMessageAlertsEnabledState] = useState(() =>
+    isMessageAlertsEnabled(),
+  );
   const [notifPermission, setNotifPermission] = useState(() =>
     getCallNotificationPermission(),
   );
+  const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
+  const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtoneId());
+
+  useEffect(() => {
+    let active = true;
+    void fetchPushServerConfig().then((cfg) => {
+      if (active) setPushConfig(cfg);
+    });
+    void isCurrentDevicePushSubscribed().then((sub) => {
+      if (active) setPushSubscribed(sub);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUser?.uid]);
 
   useEffect(() => {
     setDisplayName(profile.displayName);
@@ -1037,10 +1070,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
                 <div>
                   <h3 className="text-sm font-semibold text-[#201C2B]">
-                    Incoming Calls &amp; Ringtone
+                    Calls &amp; Message Notifications
                   </h3>
                   <p className="text-xs text-[#716D7D]">
-                    Get Messenger-style call banners, vibration, and ringtones in your installed app.
+                    Get Messenger-style call &amp; chat banners, vibration, and ringtones in your installed app.
                   </p>
                 </div>
 
@@ -1055,10 +1088,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       </span>
                       <span className="min-w-0">
                         <span className="block text-sm font-semibold text-[#201C2B]">
-                          System call alerts
+                          Voice &amp; video call alerts
                         </span>
                         <span className="block text-xs text-[#716D7D]">
-                          Show Answer &amp; Decline notification banners when the app is in the background.
+                          Show Answer &amp; Decline notification banners when a call comes in.
                         </span>
                       </span>
                     </label>
@@ -1079,12 +1112,46 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     />
                   </div>
 
+                  <div className="flex items-center justify-between gap-3 border-t border-[#F1EEF8] pt-3">
+                    <label
+                      htmlFor="set-message-alerts"
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5"
+                    >
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F3F0FF] text-[#6C4CF1]">
+                        <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          Message notifications
+                        </span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Notify you when a new chat message arrives outside the open chat.
+                        </span>
+                      </span>
+                    </label>
+                    <input
+                      id="set-message-alerts"
+                      type="checkbox"
+                      checked={messageAlertsEnabled}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setMessageAlertsEnabledState(next);
+                        setMessageAlertsEnabled(next);
+                        if (next && notifPermission === 'default') {
+                          const perm = await requestCallNotificationPermission();
+                          setNotifPermission(perm);
+                        }
+                      }}
+                      className="h-5 w-5 accent-[#6C4CF1]"
+                    />
+                  </div>
+
                   {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F3F0FF] px-3 py-2.5">
                       <span className="text-xs text-[#4B3A99]">
                         {notifPermission === 'denied'
-                          ? 'Notifications are blocked in browser settings.'
-                          : 'Allow notifications for incoming call alerts.'}
+                          ? 'Notifications are blocked in browser/phone settings.'
+                          : 'Allow notifications for incoming call and message alerts.'}
                       </span>
                       {notifPermission === 'default' && (
                         <button
@@ -1095,12 +1162,67 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                             if (perm === 'granted') {
                               setCallAlertsEnabledState(true);
                               setCallAlertsEnabled(true);
+                              setMessageAlertsEnabledState(true);
+                              setMessageAlertsEnabled(true);
+                              if (authUser?.uid && authUser.emailVerified) {
+                                setPushBusy(true);
+                                const res = await subscribeDeviceToWebPush(authUser.uid);
+                                setPushSubscribed(res.ok);
+                                setPushBusy(false);
+                              }
                             }
                           }}
                           className="min-h-[34px] rounded-lg bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB]"
                         >
-                          Enable
+                          Enable notifications
                         </button>
+                      )}
+                    </div>
+                  )}
+
+                  {notifPermission === 'granted' && (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#F1EEF8] pt-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await showMessageNotification({
+                            conversationId: 'test-preview',
+                            senderName: 'MastiLoop Test',
+                            text: 'Chat message notification is working!',
+                          });
+                          setTestAlertStatus(
+                            ok ? 'Test message notification sent.' : 'Enable message alerts first.',
+                          );
+                          window.setTimeout(() => setTestAlertStatus(null), 3000);
+                        }}
+                        className="min-h-[34px] rounded-lg border border-[#DDD7EE] bg-[#FAF9FE] px-3 text-xs font-semibold text-[#4B3A99] hover:bg-[#F3F0FF]"
+                      >
+                        Test message alert
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await showIncomingCallNotification({
+                            callId: 'test-call-preview',
+                            mode: 'video',
+                            callerName: 'MastiLoop Test',
+                          });
+                          setTestAlertStatus(
+                            ok ? 'Test video call alert sent.' : 'Enable call alerts first.',
+                          );
+                          window.setTimeout(() => {
+                            closeIncomingCallNotification();
+                            setTestAlertStatus(null);
+                          }, 4500);
+                        }}
+                        className="min-h-[34px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-3 text-xs font-semibold text-[#175B40] hover:bg-[#E1F7EC]"
+                      >
+                        Test call alert
+                      </button>
+                      {testAlertStatus && (
+                        <span className="text-[11px] font-medium text-[#0E9A8E]">
+                          {testAlertStatus}
+                        </span>
                       )}
                     </div>
                   )}
@@ -1147,9 +1269,55 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         );
                       })}
                     </div>
-                    <p className="pt-1 text-[11px] leading-relaxed text-[#8E899B]">
-                      Tip: Keep MastiLoop installed on your home screen. Fully closed mobile apps still need native VoIP push to wake up from lockscreen.
-                    </p>
+                    <div className="mt-2 rounded-xl border border-[#E7E3F3] bg-[#FAF9FE] p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#201C2B]">
+                          Closed-app Web Push (VAPID)
+                        </span>
+                        {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={async () => {
+                              setPushBusy(true);
+                              if (pushSubscribed) {
+                                await unsubscribeDeviceFromWebPush(authUser.uid);
+                                setPushSubscribed(false);
+                                setTestAlertStatus('Device push unregistered.');
+                              } else {
+                                const res = await subscribeDeviceToWebPush(authUser.uid);
+                                setPushSubscribed(res.ok);
+                                setTestAlertStatus(
+                                  res.ok
+                                    ? 'Closed-app push enabled on this device!'
+                                    : 'Could not enable push on this browser.',
+                                );
+                              }
+                              setPushBusy(false);
+                              window.setTimeout(() => setTestAlertStatus(null), 3500);
+                            }}
+                            className="min-h-[30px] rounded-lg border border-[#DDD7EE] bg-white px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#F3F0FF] disabled:opacity-60"
+                          >
+                            {pushBusy
+                              ? 'Syncing…'
+                              : pushSubscribed
+                                ? 'Disable on device'
+                                : 'Activate on device'}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[#716D7D]">
+                        {pushConfig === null
+                          ? 'Checking server push configuration…'
+                          : !pushConfig.configured
+                            ? 'Backend push route (/api/push) is ready. Add VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT in server secrets to wake completely closed apps.'
+                            : !authUser?.emailVerified
+                              ? 'Sign in with a verified account to register this device for closed-app call and message push alerts.'
+                              : pushSubscribed
+                                ? 'Active on this device. Incoming calls and messages will wake the app even when closed.'
+                                : 'Server push is ready. Enable notifications above or tap Activate on device.'}
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>

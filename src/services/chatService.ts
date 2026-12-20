@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { deleteStorageObjectByPathOrUrl } from './storageMediaService';
+import { sendServerWebPush } from './pushService';
 import type { UserProfile } from '../types';
 import {
   buildParticipantMetadataForThread,
@@ -321,6 +322,15 @@ export async function sendDirectMessageToFirestore(params: {
     }
 
     await batch.commit();
+    void sendServerWebPush(peer.uid, {
+      type: 'chat-message',
+      conversationId: threadId,
+      senderName: selfProfile.displayName || 'New message',
+      senderPhotoURL: selfProfile.photoURL,
+      text: isVoiceNote || mediaType ? '' : previewText,
+      isVoiceNote,
+      mediaType,
+    });
     return threadId;
   } catch (error) {
     if (

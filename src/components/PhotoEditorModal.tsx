@@ -5,6 +5,7 @@ import {
   Crop,
   Eye,
   FlipHorizontal2,
+  Globe,
   Loader2,
   Maximize2,
   Music,
@@ -19,9 +20,11 @@ import {
   Trash2,
   Type,
   Undo2,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
+import type { PostVisibility } from '../types';
 import type { ProcessedImageResult } from '../services/storageMediaService';
 import {
   AI_PROMPT_SUGGESTIONS,
@@ -74,6 +77,12 @@ interface PhotoEditorModalProps {
   title?: string;
   applyLabel?: string;
   maxDimension?: number;
+  shareBar?: {
+    visibility: PostVisibility;
+    onChangeVisibility: (next: PostVisibility) => void;
+    shareLabel: string;
+    initialTab?: EditorTab;
+  };
   onCancel: () => void;
   onApply: (result: {
     image: ProcessedImageResult;
@@ -101,10 +110,11 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
   title = 'Edit photo',
   applyLabel = 'Done',
   maxDimension = 1280,
+  shareBar,
   onCancel,
   onApply,
 }) => {
-  const [tab, setTab] = useState<EditorTab>('filters');
+  const [tab, setTab] = useState<EditorTab>(shareBar?.initialTab || 'filters');
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
   const [playingMusicId, setPlayingMusicId] = useState<PhotoMusicId | null>(null);
   const [selectedExternalSong, setSelectedExternalSong] = useState<ExternalSongTrack | null>(null);
@@ -950,16 +960,20 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={applying}
-          onClick={() => void handleDone()}
-          data-testid="photo-editor-done"
-          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6C4CF1] px-4 text-sm font-bold text-white hover:bg-[#5738DB] disabled:opacity-60"
-        >
-          {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-          {applying ? 'Saving…' : applyLabel}
-        </button>
+        {!shareBar ? (
+          <button
+            type="button"
+            disabled={applying}
+            onClick={() => void handleDone()}
+            data-testid="photo-editor-done"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6C4CF1] px-4 text-sm font-bold text-white hover:bg-[#5738DB] disabled:opacity-60"
+          >
+            {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            {applying ? 'Saving…' : applyLabel}
+          </button>
+        ) : (
+          <span className="w-10" aria-hidden="true" />
+        )}
       </header>
 
       {/* Main Live Preview Canvas */}
@@ -1322,41 +1336,59 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
             </div>
           )}
 
-          {/* Attached Music Pill Preview */}
+          {/* Attached Music Pill Preview (FB-style removable pill) */}
           {(selectedExternalSong || attachedTrack) && (
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => {
-                if (selectedExternalSong) {
-                  handleToggleExternalSongPreview(selectedExternalSong);
-                } else if (attachedTrack) {
-                  handleToggleMusicPreview(attachedTrack.id);
-                }
-              }}
-              className="absolute left-3 top-3 inline-flex max-w-[82%] items-center gap-1.5 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-sm"
-            >
-              {selectedExternalSong?.artworkUrl && (
-                <img
-                  src={selectedExternalSong.artworkUrl}
-                  alt=""
-                  className="h-4 w-4 shrink-0 rounded-full object-cover"
-                />
-              )}
-              {(selectedExternalSong
-                ? playingExternalId === selectedExternalSong.id
-                : playingMusicId === attachedTrack?.id) ? (
-                <Pause className="h-3 w-3 shrink-0 text-[#22C7B8]" />
-              ) : (
-                <Play className="h-3 w-3 shrink-0 text-[#22C7B8]" />
-              )}
-              <span className="truncate">
-                ♪{' '}
-                {selectedExternalSong
-                  ? formatSongBadgeLabel(selectedExternalSong.title, selectedExternalSong.artist)
-                  : attachedTrack?.title}
-              </span>
-            </button>
+            <div className="absolute left-1/2 top-3 z-20 flex max-w-[90%] -translate-x-1/2 items-center gap-1 rounded-full border border-white/25 bg-black/75 py-1 pl-1.5 pr-1 text-white shadow-lg backdrop-blur-md">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  if (selectedExternalSong) {
+                    handleToggleExternalSongPreview(selectedExternalSong);
+                  } else if (attachedTrack) {
+                    handleToggleMusicPreview(attachedTrack.id);
+                  }
+                }}
+                className="inline-flex min-w-0 items-center gap-2 pr-1 text-left text-xs font-semibold text-white"
+              >
+                {selectedExternalSong?.artworkUrl ? (
+                  <img
+                    src={selectedExternalSong.artworkUrl}
+                    alt=""
+                    className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-white/30"
+                  />
+                ) : (
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#6C4CF1]">
+                    <Music className="h-3 w-3 text-white" />
+                  </span>
+                )}
+                {(selectedExternalSong
+                  ? playingExternalId === selectedExternalSong.id
+                  : playingMusicId === attachedTrack?.id) ? (
+                  <Pause className="h-3.5 w-3.5 shrink-0 text-[#22C7B8]" />
+                ) : (
+                  <Play className="h-3.5 w-3.5 shrink-0 text-[#22C7B8]" />
+                )}
+                <span className="truncate">
+                  {selectedExternalSong
+                    ? formatSongBadgeLabel(selectedExternalSong.title, selectedExternalSong.artist)
+                    : attachedTrack?.title}
+                </span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  stopAllMusicPreviews();
+                  setSelectedExternalSong(null);
+                  setEdit((prev) => ({ ...prev, musicId: null, musicLabel: null }));
+                }}
+                aria-label="Remove attached song"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/30"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -2071,14 +2103,39 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           )}
         </div>
 
-        {/* Bottom Tool Selector Tabs */}
+        {/* Bottom Tool Selector Tabs (FB-style circular icons in shareBar mode) */}
         <nav
           aria-label="Photo editing tools"
-          className="flex gap-1.5 overflow-x-auto border-t border-white/10 pt-2.5 pb-0.5"
+          className="flex gap-2 overflow-x-auto border-t border-white/10 pt-2.5 pb-0.5"
         >
           {TABS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
+            if (shareBar) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(item.id);
+                    playTapSound();
+                  }}
+                  aria-pressed={active}
+                  className="flex min-w-[58px] shrink-0 flex-col items-center gap-1 text-[11px] font-semibold transition-transform active:scale-95"
+                >
+                  <span
+                    className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors ${
+                      active
+                        ? 'border-[#22C7B8] bg-[#6C4CF1] text-white shadow-md'
+                        : 'border-white/15 bg-white/12 text-white/90 hover:bg-white/20'
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span className={active ? 'text-white' : 'text-white/75'}>{item.label}</span>
+                </button>
+              );
+            }
             return (
               <button
                 key={item.id}
@@ -2100,6 +2157,50 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
             );
           })}
         </nav>
+
+        {/* FB-style bottom Share bar when creating a Story directly */}
+        {shareBar && (
+          <div className="flex items-center justify-between gap-3 border-t border-white/10 pt-2.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => shareBar.onChangeVisibility('public')}
+                aria-pressed={shareBar.visibility === 'public'}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  shareBar.visibility === 'public'
+                    ? 'border-white/40 bg-white/20 text-white'
+                    : 'border-white/15 bg-white/5 text-white/70 hover:bg-white/10'
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                Public
+              </button>
+              <button
+                type="button"
+                onClick={() => shareBar.onChangeVisibility('friends')}
+                aria-pressed={shareBar.visibility === 'friends'}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  shareBar.visibility === 'friends'
+                    ? 'border-white/40 bg-white/20 text-white'
+                    : 'border-white/15 bg-white/5 text-white/70 hover:bg-white/10'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                Friends
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={applying}
+              onClick={() => void handleDone()}
+              data-testid="photo-editor-done"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#1877F2] px-6 text-sm font-bold text-white shadow-lg hover:bg-[#1567D3] disabled:opacity-60 whitespace-nowrap"
+            >
+              {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {applying ? 'Sharing…' : shareBar.shareLabel}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

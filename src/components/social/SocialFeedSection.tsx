@@ -7,7 +7,6 @@ import {
   Heart,
   ImagePlus,
   MessageCircle,
-  Send,
   Share2,
   Trash2,
   Users,
@@ -27,7 +26,6 @@ import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploa
 import {
   formatRelativeTime,
   SOCIAL_LIMITS,
-  validateCommentText,
   validatePostCaption,
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption, type PhotoMusicId } from '../../utils/photoEditorLogic';
@@ -35,6 +33,7 @@ import { extractMusicTagFromCaption } from '../../utils/musicSearch';
 import { Avatar } from '../Avatar';
 import { PhotoEditorModal } from '../PhotoEditorModal';
 import { PostMusicPill } from './PostMusicPill';
+import { FullPageCommentsSheet } from './FullPageCommentsSheet';
 
 interface SocialFeedSectionProps {
   profile: UserProfile;
@@ -201,20 +200,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     }
   };
 
-  const handleSubmitComment = async (event: React.FormEvent, postId: string) => {
-    event.preventDefault();
-    const raw = commentDrafts[postId] || '';
-    const check = validateCommentText(raw);
-    if (!check.valid) return;
-    setCommentBusyPostId(postId);
-    try {
-      await onAddComment(postId, check.normalized);
-      setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
-    } finally {
-      setCommentBusyPostId(null);
-    }
-  };
-
   const resolveIsOwner = (postAuthorUid: string) =>
     Boolean((selfUid && postAuthorUid === selfUid) || (!selfUid && postAuthorUid === (profile.uid || 'local-self')));
 
@@ -263,7 +248,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/*"
             onChange={(e) => void handleSelectPostImage(e)}
             className="hidden"
             aria-label="Upload post photo"
@@ -405,9 +390,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             const isOwner = resolveIsOwner(post.authorUid);
             const isLiked = likedSet.has(post.id);
             const commentsOpen = openCommentsPostId === post.id;
-            const comments = isLiveMode
-              ? liveCommentsByPost[post.id] ?? commentsByPostId[post.id] ?? []
-              : commentsByPostId[post.id] ?? [];
             const imageLoaded = Boolean(loadedImageIds[post.id]);
             const { label: postMusicLabel, cleanCaption } = extractMusicTagFromCaption(
               post.caption || '',
@@ -420,8 +402,8 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                 className="overflow-hidden rounded-[20px] border border-[#E7E3F3] bg-white shadow-xs"
               >
                 {/* Header */}
-                <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
-                  <div className="flex min-w-0 items-center gap-3">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-3 sm:gap-3 sm:px-5 sm:py-3.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
                     <Avatar
                       initials={post.authorInitials}
                       color={post.avatarColor}
@@ -430,8 +412,8 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       shape="circle"
                       alt={post.authorName}
                     />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="truncate text-[15px] font-semibold text-[#201C2B]">
                           {post.authorName}
                         </span>
@@ -441,16 +423,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="flex items-center gap-1.5 text-xs text-[#716D7D]">
-                        <span>{post.regionLabel}</span>
-                        <span>·</span>
-                        <span>{formatRelativeTime(post.createdAtMs)}</span>
-                        <span>·</span>
-                        <span className="inline-flex items-center gap-1">
+                      <p className="flex flex-nowrap items-center gap-1 text-[11px] sm:gap-1.5 sm:text-xs text-[#716D7D] whitespace-nowrap overflow-hidden">
+                        <span className="truncate min-w-0">{post.regionLabel}</span>
+                        <span className="shrink-0" aria-hidden="true">·</span>
+                        <span className="shrink-0 whitespace-nowrap">
+                          {formatRelativeTime(post.createdAtMs)}
+                        </span>
+                        <span className="shrink-0" aria-hidden="true">·</span>
+                        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
                           {post.visibility === 'public' ? (
-                            <Globe className="h-3 w-3" aria-hidden="true" />
+                            <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
                           ) : (
-                            <Users className="h-3 w-3" aria-hidden="true" />
+                            <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
                           )}
                           {post.visibility === 'public' ? 'Public' : 'Friends'}
                         </span>
@@ -458,7 +442,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                     {isOwner ? (
                       <>
                         <button
@@ -466,7 +450,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           onClick={() => startEditing(post)}
                           aria-label={`Edit post caption by ${post.authorName}`}
                           data-testid={`edit-post-${post.id}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                          className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
                         >
                           <Edit3 className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -475,7 +459,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           onClick={() => void onDeletePost(post)}
                           aria-label={`Delete post by ${post.authorName}`}
                           data-testid={`delete-post-${post.id}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                          className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
                         >
                           <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -486,7 +470,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                         onClick={() => onReportPost(post)}
                         aria-label={`Report post by ${post.authorName}`}
                         data-testid={`report-post-${post.id}`}
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                        className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
                       >
                         <Flag className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -642,102 +626,48 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Expandable comments drawer */}
-                {commentsOpen && (
-                  <div className="border-t border-[#EFEBF9] bg-[#F8F7FC] px-4 py-3.5 sm:px-5 space-y-3">
-                    {comments.length === 0 ? (
-                      <p className="text-xs text-[#716D7D]">
-                        No comments yet. Say something warm to start the conversation!
-                      </p>
-                    ) : (
-                      <div className="max-h-56 space-y-2.5 overflow-y-auto pr-1">
-                        {comments.map((cmt) => {
-                          const canDeleteComment = resolveIsOwner(cmt.authorUid);
-                          return (
-                            <div
-                              key={cmt.id}
-                              className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E7E3F3] bg-white p-2.5"
-                            >
-                              <div className="flex min-w-0 items-start gap-2.5">
-                                <Avatar
-                                  initials={cmt.authorInitials}
-                                  color={cmt.avatarColor}
-                                  photoUrl={cmt.authorPhotoURL}
-                                  size="sm"
-                                  shape="circle"
-                                  alt={cmt.authorName}
-                                />
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-[#201C2B]">
-                                    {cmt.authorName}{' '}
-                                    <span className="font-normal text-[#716D7D]">
-                                      · {formatRelativeTime(cmt.createdAtMs)}
-                                    </span>
-                                  </p>
-                                  <p className="mt-0.5 text-sm text-[#201C2B] break-words">
-                                    {cmt.text}
-                                  </p>
-                                </div>
-                              </div>
-                              {canDeleteComment && (
-                                <button
-                                  type="button"
-                                  onClick={() => void onDeleteComment(post.id, cmt.id)}
-                                  aria-label="Delete comment"
-                                  data-testid={`delete-comment-${cmt.id}`}
-                                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#716D7D] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <form
-                      onSubmit={(e) => void handleSubmitComment(e, post.id)}
-                      className="flex items-center gap-2"
-                    >
-                      <label htmlFor={`comment-input-${post.id}`} className="sr-only">
-                        Write a comment
-                      </label>
-                      <input
-                        id={`comment-input-${post.id}`}
-                        type="text"
-                        maxLength={SOCIAL_LIMITS.COMMENT_TEXT_MAX}
-                        value={commentDrafts[post.id] || ''}
-                        onChange={(e) =>
-                          setCommentDrafts((prev) => ({
-                            ...prev,
-                            [post.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Write a kind comment…"
-                        data-testid={`comment-input-${post.id}`}
-                        className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-base sm:text-sm text-[#201C2B] focus:border-[#6C4CF1] focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={
-                          commentBusyPostId === post.id ||
-                          !(commentDrafts[post.id] || '').trim()
-                        }
-                        aria-label="Send comment"
-                        data-testid={`comment-submit-${post.id}`}
-                        className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] text-white hover:bg-[#5738DB] disabled:opacity-50"
-                      >
-                        <Send className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </form>
-                  </div>
-                )}
+                {/* Comments now open in FullPageCommentsSheet */}
               </article>
             );
           })}
         </div>
       )}
+
+      {openCommentsPostId && (() => {
+        const activePost = posts.find((p) => p.id === openCommentsPostId);
+        if (!activePost) return null;
+        const activeComments = isLiveMode
+          ? liveCommentsByPost[activePost.id] ?? commentsByPostId[activePost.id] ?? []
+          : commentsByPostId[activePost.id] ?? [];
+        return (
+          <FullPageCommentsSheet
+            post={activePost}
+            profile={profile}
+            comments={activeComments}
+            draft={commentDrafts[activePost.id] || ''}
+            busy={commentBusyPostId === activePost.id}
+            isLiked={likedSet.has(activePost.id)}
+            onDraftChange={(val) =>
+              setCommentDrafts((prev) => ({
+                ...prev,
+                [activePost.id]: val,
+              }))
+            }
+            onToggleLike={onToggleLike}
+            onSubmitText={async (text) => {
+              setCommentBusyPostId(activePost.id);
+              try {
+                await onAddComment(activePost.id, text);
+              } finally {
+                setCommentBusyPostId(null);
+              }
+            }}
+            onDeleteComment={onDeleteComment}
+            resolveIsOwner={resolveIsOwner}
+            onClose={() => setOpenCommentsPostId(null)}
+          />
+        );
+      })()}
 
       {hasMorePosts && onLoadMorePosts && (
         <div className="flex justify-center">

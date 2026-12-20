@@ -196,6 +196,50 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidPushSubscription(data, userId, subId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerUid',
+        'endpoint',
+        'p256dh',
+        'auth',
+        'userAgent',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'ownerUid',
+        'endpoint',
+        'p256dh',
+        'auth',
+        'userAgent',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == subId
+      && isValidId(data.id)
+      && data.ownerUid is string
+      && isValidId(data.ownerUid)
+      && data.ownerUid == request.auth.uid
+      && data.ownerUid == userId
+      && data.endpoint is string
+      && data.endpoint.size() >= 10
+      && data.endpoint.size() <= 1024
+      && data.endpoint.matches('^https://.*')
+      && data.p256dh is string
+      && data.p256dh.size() >= 20
+      && data.p256dh.size() <= 256
+      && data.auth is string
+      && data.auth.size() >= 8
+      && data.auth.size() <= 128
+      && data.userAgent is string
+      && data.userAgent.size() <= 180
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidFriendRequest(data, requestId) {
       return data.keys().hasAll([
         'id',
@@ -1432,6 +1476,42 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId));
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(blockedUid) && isOwner(userId);
+      }
+
+      match /pushSubscriptions/{subId} {
+        allow get: if isValidId(userId) && isValidId(subId) && isVerifiedUser() && (
+          request.auth.uid == userId
+          || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+          || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+        );
+        allow list: if isVerifiedUser() && (
+          existing().ownerUid == request.auth.uid
+          || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+          || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+        );
+        allow create: if isValidId(userId)
+          && isValidId(subId)
+          && isOwner(userId)
+          && isValidPushSubscription(incoming(), userId, subId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(subId)
+          && isOwner(userId)
+          && isValidPushSubscription(incoming(), userId, subId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'endpoint',
+            'p256dh',
+            'auth',
+            'userAgent',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
       }
     }
 

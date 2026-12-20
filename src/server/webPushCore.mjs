@@ -1,0 +1,399 @@
+import * as webPush from 'web-push';
+import { verifyFirebaseIdToken } from './mediaUploadCore.mjs';
+
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_CONV_ID_PATTERN = /^[a-zA-Z0-9_-]{1,260}$/;
+const MAX_PUSHES_PER_MINUTE = 30;
+const RATE_WINDOW_MS = 60_000;
+
+/** @type {Map<string, number[]>} */
+const senderRateBuckets = new Map();
+
+/**
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function getVapidConfig(env = process.env) {
+  const publicKey = String(env.VAPID_PUBLIC_KEY || env.VITE_VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = String(env.VAPID_PRIVATE_KEY || '').trim();
+  const rawSubject = String(env.VAPID_SUBJECT || '').trim();
+  const subject = rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
+    ? rawSubject
+    : 'mailto:support@mastiloop.app';
+
+  return {
+    configured: Boolean(publicKey && privateKey),
+    publicKey,
+    privateKey,
+    subject,
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @param {number} maxLength
+ */
+function cleanText(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLength);
+}
+
+/**
+ * @param {unknown} value
+ */
+function cleanHttpsUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512) return '';
+  if (trimmed.startsWith('https://')) return trimmed;
+  return '';
+}
+
+/**
+ * @param {unknown} rawBody
+ */
+export function sanitizePushRequest(rawBody) {
+  if (!rawBody || typeof rawBody !== 'object') {
+    return { ok: false, error: 'Invalid push request body.' };
+  }
+  const body = /** @type {Record<string, unknown>} */ (rawBody);
+  const targetUid = typeof body.targetUid === 'string' ? body.targetUid.trim() : '';
+  if (!SAFE_ID_PATTERN.test(targetUid)) {
+    return { ok: false, error: 'Invalid recipient user ID.' };
+  }
+
+  const rawPayload =
+    body.payload && typeof body.payload === 'object'
+      ? /** @type {Record<string, unknown>} */ (body.payload)
+      : {};
+  const type = typeof rawPayload.type === 'string' ? rawPayload.type.trim().toLowerCase() : '';
+
+  if (type === 'incoming-call') {
+    const mode = rawPayload.mode === 'video' ? 'video' : 'voice';
+    const callId =
+      typeof rawPayload.callId === 'string' && SAFE_ID_PATTERN.test(rawPayload.callId.trim())
+        ? rawPayload.callId.trim()
+        : '';
+    const channelId =
+      typeof rawPayload.channelId === 'string' &&
+      /^[a-zA-Z0-9:_-]{2,128}$/.test(rawPayload.channelId.trim())
+        ? rawPayload.channelId.trim()
+        : '';
+    const callerName = cleanText(rawPayload.callerName, 40) || 'Someone';
+    const callerPhotoURL = cleanHttpsUrl(rawPayload.callerPhotoURL);
+    return {
+      ok: true,
+      targetUid,
+      payload: {
+        type: 'incoming-call',
+        callId,
+        channelId,
+        mode,
+        callerName,
+        ...(callerPhotoURL ? { callerPhotoURL } : {}),
+      },
+      ttl: 60,
+      urgency: 'high',
+    };
+  }
+
+  if (type === 'chat-message') {
+    const conversationId =
+      typeof rawPayload.conversationId === 'string' &&
+      SAFE_CONV_ID_PATTERN.test(rawPayload.conversationId.trim())
+        ? rawPayload.conversationId.trim()
+        : '';
+    const senderName = cleanText(rawPayload.senderName, 40) || 'New message';
+    const senderPhotoURL = cleanHttpsUrl(rawPayload.senderPhotoURL);
+    const text = cleanText(rawPayload.text ?? rawPayload.body, 140);
+    const isVoiceNote = rawPayload.isVoiceNote === true;
+    const mediaType =
+      rawPayload.mediaType === 'image' || rawPayload.mediaType === 'video'
+        ? rawPayload.mediaType
+        : undefined;
+    return {
+      ok: true,
+      targetUid,
+      payload: {
+        type: 'chat-message',
+        conversationId,
+        senderName,
+        body: text,
+        ...(senderPhotoURL ? { senderPhotoURL } : {}),
+        ...(isVoiceNote ? { isVoiceNote: true } : {}),
+        ...(mediaType ? { mediaType } : {}),
+      },
+      ttl: 86_400,
+      urgency: 'normal',
+    };
+  }
+
+  return { ok: false, error: 'Unsupported push notification type.' };
+}
+
+/**
+ * @param {string} senderUid
+ * @param {number} [nowMs]
+ */
+export function checkPushRateLimit(senderUid, nowMs = Date.now()) {
+  const existing = senderRateBuckets.get(senderUid) || [];
+  const recent = existing.filter((ts) => nowMs - ts < RATE_WINDOW_MS);
+  if (recent.length >= MAX_PUSHES_PER_MINUTE) {
+    senderRateBuckets.set(senderUid, recent);
+    return false;
+  }
+  recent.push(nowMs);
+  senderRateBuckets.set(senderUid, recent);
+  return true;
+}
+
+/**
+ * @param {unknown} rawDoc
+ */
+export function parseFirestoreSubscriptionDoc(rawDoc) {
+  if (!rawDoc || typeof rawDoc !== 'object') return null;
+  const doc = /** @type {{ name?: string; fields?: Record<string, { stringValue?: string }> }} */ (
+    rawDoc
+  );
+  const fields = doc.fields;
+  if (!fields || typeof fields !== 'object') return null;
+  const endpoint = typeof fields.endpoint?.stringValue === 'string'
+    ? fields.endpoint.stringValue.trim()
+    : '';
+  const p256dh = typeof fields.p256dh?.stringValue === 'string'
+    ? fields.p256dh.stringValue.trim()
+    : '';
+  const auth = typeof fields.auth?.stringValue === 'string'
+    ? fields.auth.stringValue.trim()
+    : '';
+  const id = typeof fields.id?.stringValue === 'string'
+    ? fields.id.stringValue.trim()
+    : '';
+  if (!endpoint.startsWith('https://') || !p256dh || !auth) return null;
+  return {
+    id,
+    endpoint,
+    keys: { p256dh, auth },
+  };
+}
+
+/**
+ * Reads recipient push subscriptions via Firestore REST using the caller's verified ID token,
+ * so Firestore security rules enforce friend/thread permissions with zero IAM secrets.
+ * @param {{
+ *   targetUid: string;
+ *   idToken: string;
+ *   projectId: string;
+ *   databaseId: string;
+ *   fetchImpl?: typeof fetch;
+ * }} params
+ */
+export async function fetchTargetPushSubscriptions({
+  targetUid,
+  idToken,
+  projectId,
+  databaseId,
+  fetchImpl = fetch,
+}) {
+  if (!projectId || !databaseId) {
+    return { ok: false, status: 503, subscriptions: [], error: 'Firestore config missing.' };
+  }
+  const url =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/${encodeURIComponent(databaseId)}` +
+    `/documents/users/${encodeURIComponent(targetUid)}/pushSubscriptions?pageSize=10`;
+
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return { ok: false, status: 502, subscriptions: [], error: 'Could not reach Firestore.' };
+  }
+
+  if (res.status === 403 || res.status === 401) {
+    return {
+      ok: false,
+      status: 403,
+      subscriptions: [],
+      error: 'Not allowed to send push alerts to this user.',
+    };
+  }
+  if (res.status === 404) {
+    return { ok: true, status: 200, subscriptions: [] };
+  }
+  if (!res.ok) {
+    return { ok: false, status: 502, subscriptions: [], error: 'Failed to load push targets.' };
+  }
+
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    return { ok: false, status: 502, subscriptions: [], error: 'Invalid Firestore response.' };
+  }
+
+  const docs = Array.isArray(data?.documents) ? data.documents : [];
+  const subscriptions = docs.map(parseFirestoreSubscriptionDoc).filter(Boolean);
+  return { ok: true, status: 200, subscriptions };
+}
+
+/**
+ * @param {string | undefined} authHeader
+ */
+function extractBearerToken(authHeader) {
+  if (!authHeader || typeof authHeader !== 'string') return '';
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  return match ? match[1].trim() : '';
+}
+
+/**
+ * @param {{
+ *   method?: string;
+ *   headers?: Record<string, string | string[] | undefined>;
+ *   body?: Record<string, unknown>;
+ *   env?: Record<string, string | undefined>;
+ *   firebaseApiKey: string;
+ *   projectId: string;
+ *   databaseId: string;
+ *   fetchImpl?: typeof fetch;
+ *   webPushLib?: typeof webPush;
+ * }} params
+ */
+export async function handlePushRequest({
+  method,
+  headers = {},
+  body = {},
+  env = process.env,
+  firebaseApiKey,
+  projectId,
+  databaseId,
+  fetchImpl = fetch,
+  webPushLib = webPush,
+}) {
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (upperMethod === 'OPTIONS') {
+    return { status: 204, json: null };
+  }
+
+  const vapid = getVapidConfig(env);
+
+  if (upperMethod === 'GET') {
+    return {
+      status: 200,
+      json: {
+        configured: vapid.configured,
+        publicKey: vapid.configured ? vapid.publicKey : null,
+      },
+    };
+  }
+
+  if (upperMethod !== 'POST') {
+    return { status: 405, json: { error: 'Method not allowed.' } };
+  }
+
+  if (!vapid.configured) {
+    return {
+      status: 503,
+      json: {
+        configured: false,
+        sent: 0,
+        error: 'Web Push VAPID keys are not configured on the server yet.',
+      },
+    };
+  }
+
+  const rawAuth = headers.authorization ?? headers.Authorization;
+  const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+  const verified = await verifyFirebaseIdToken(authHeader, firebaseApiKey, fetchImpl);
+  if (!verified.ok) {
+    return { status: verified.status, json: { error: verified.error } };
+  }
+
+  const idToken = extractBearerToken(authHeader);
+  if (!checkPushRateLimit(verified.uid)) {
+    return { status: 429, json: { error: 'Too many push notifications sent. Try again shortly.' } };
+  }
+
+  const sanitized = sanitizePushRequest(body);
+  if (!sanitized.ok) {
+    return { status: 400, json: { error: sanitized.error } };
+  }
+  if (sanitized.targetUid === verified.uid) {
+    return { status: 200, json: { configured: true, sent: 0, failed: 0 } };
+  }
+
+  const lookup = await fetchTargetPushSubscriptions({
+    targetUid: sanitized.targetUid,
+    idToken,
+    projectId,
+    databaseId,
+    fetchImpl,
+  });
+  if (!lookup.ok) {
+    return { status: lookup.status, json: { error: lookup.error } };
+  }
+  if (lookup.subscriptions.length === 0) {
+    return { status: 200, json: { configured: true, sent: 0, failed: 0 } };
+  }
+
+  try {
+    webPushLib.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+  } catch {
+    return {
+      status: 503,
+      json: {
+        configured: false,
+        sent: 0,
+        error: 'Server VAPID keys are invalid. Check VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY.',
+      },
+    };
+  }
+
+  const jsonPayload = JSON.stringify(sanitized.payload);
+  let sent = 0;
+  let failed = 0;
+  const expiredSubIds = [];
+
+  await Promise.all(
+    lookup.subscriptions.map(async (sub) => {
+      try {
+        await webPushLib.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: sub.keys,
+          },
+          jsonPayload,
+          {
+            TTL: sanitized.ttl,
+            urgency: sanitized.urgency,
+          },
+        );
+        sent += 1;
+      } catch (err) {
+        failed += 1;
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode)
+            : 0;
+        if ((statusCode === 404 || statusCode === 410) && sub.id) {
+          expiredSubIds.push(sub.id);
+        }
+      }
+    }),
+  );
+
+  return {
+    status: 200,
+    json: {
+      configured: true,
+      sent,
+      failed,
+      expiredSubIds,
+    },
+  };
+}
