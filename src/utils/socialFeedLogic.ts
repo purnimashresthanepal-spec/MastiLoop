@@ -23,6 +23,19 @@ export const SOCIAL_LIMITS = {
   COMMENTS_PAGE_SIZE: 30,
 } as const;
 
+export const MAX_POST_VIDEO_BYTES = 3 * 1024 * 1024;
+
+export function isVideoPostMedia(url?: string | null, storagePath?: string | null): boolean {
+  const path = (storagePath ?? '').toLowerCase();
+  if (path.includes('chat_videos/')) return true;
+  const src = (url ?? '').trim();
+  if (!src) return false;
+  if (/^data:video\//i.test(src)) return true;
+  if (src.toLowerCase().includes('/video/upload/')) return true;
+  return /\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(src);
+}
+
+
 export function clampSocialText(raw: string | undefined | null, maxLength: number): string {
   return (raw ?? '').trim().slice(0, maxLength);
 }
@@ -229,3 +242,60 @@ export function buildPostShareChatMessage(post: Pick<SocialPost, 'authorName' | 
 export function sortPostComments(comments: PostComment[]): PostComment[] {
   return [...comments].sort((a, b) => a.createdAtMs - b.createdAtMs);
 }
+
+export const SAVED_POSTS_STORAGE_KEY = 'mastiloop_saved_posts_v1';
+export const STORY_AUTO_ADVANCE_MS = 6000;
+export const STORY_QUICK_REACTIONS = ['❤️', '🔥', '😂', '😍', '👏', '😮'] as const;
+
+export function parseSavedPostIds(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const unique = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.trim()) {
+        unique.add(item.trim());
+      }
+    }
+    return Array.from(unique).slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+
+export function toggleSavedPostId(currentIds: string[], postId: string): string[] {
+  const clean = postId.trim();
+  if (!clean) return currentIds;
+  if (currentIds.includes(clean)) {
+    return currentIds.filter((id) => id !== clean);
+  }
+  return [clean, ...currentIds].slice(0, 200);
+}
+
+export function buildStoryReplyChatMessage(params: {
+  text: string;
+  isReaction?: boolean;
+}): string {
+  const clean = params.text.trim();
+  if (!clean) return '';
+  const message = params.isReaction
+    ? `Reacted ${clean} to your story`
+    : `Replied to your story: "${clean.slice(0, 320)}"`;
+  return message.slice(0, 400);
+}
+
+export function filterReelPosts(posts: SocialPost[]): SocialPost[] {
+  return [...posts]
+    .filter((post) => isVideoPostMedia(post.imageUrl, post.storagePath))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export function buildReelShareChatMessage(post: Pick<SocialPost, 'authorName' | 'caption'>): string {
+  const snippet = post.caption.trim();
+  const base = snippet
+    ? `Shared a Reel from ${post.authorName}: "${snippet.slice(0, 140)}${snippet.length > 140 ? '…' : ''}"`
+    : `Shared a Reel from ${post.authorName} on MastiLoop`;
+  return base.slice(0, 400);
+}
+

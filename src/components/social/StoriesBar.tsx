@@ -169,6 +169,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           onChangeVisibility={setVisibility}
           onCancel={() => setEditorSource(null)}
           onShare={async ({ image, suggestedCaption, musicId, musicLabel }) => {
+            if (!image) return;
             setEditorSource(null);
             setBusy(true);
             setError(null);

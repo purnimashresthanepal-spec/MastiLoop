@@ -667,6 +667,39 @@ export function clampTextPosition(x: number, y: number): { x: number; y: number 
   };
 }
 
+export const TEXT_SIZE_MIN = 12;
+export const TEXT_SIZE_MAX = 96;
+export const STICKER_SIZE_MIN = 16;
+export const STICKER_SIZE_MAX = 140;
+
+export function getPointerDistance(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+export function isTapGesture(dx: number, dy: number, thresholdPx = 8): boolean {
+  return Math.hypot(dx, dy) <= thresholdPx;
+}
+
+export function clampPinchSize(
+  initialSize: number,
+  initialDistance: number,
+  currentDistance: number,
+  min = TEXT_SIZE_MIN,
+  max = TEXT_SIZE_MAX,
+): number {
+  if (!Number.isFinite(initialSize) || !Number.isFinite(initialDistance) || initialDistance <= 0) {
+    return Math.max(min, Math.min(max, Math.round(Number.isFinite(initialSize) ? initialSize : min)));
+  }
+  if (!Number.isFinite(currentDistance) || currentDistance <= 0) {
+    return Math.max(min, Math.min(max, Math.round(initialSize)));
+  }
+  const scaled = Math.round(initialSize * (currentDistance / initialDistance));
+  return Math.max(min, Math.min(max, scaled));
+}
+
 export function getMusicTrackById(id: PhotoMusicId | null | undefined): PhotoMusicTrack | null {
   if (!id) return null;
   return PHOTO_MUSIC_TRACKS.find((t) => t.id === id) || null;

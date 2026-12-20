@@ -311,7 +311,11 @@ export async function handlePushRequest({
   const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
   const verified = await verifyFirebaseIdToken(authHeader, firebaseApiKey, fetchImpl);
   if (!verified.ok) {
-    return { status: verified.status, json: { error: verified.error } };
+    const pushError = String(verified.error || 'Authentication required.').replace(
+      /uploading photos/gi,
+      'sending push notifications',
+    );
+    return { status: verified.status, json: { error: pushError } };
   }
 
   const idToken = extractBearerToken(authHeader);

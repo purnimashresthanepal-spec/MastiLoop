@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   Compass,
+  Film,
   Gamepad2,
   Home,
   LogIn,
@@ -99,6 +100,7 @@ import {
   subscribeToTwoTruthsCards,
 } from './services/communityService';
 import {
+  uploadChatVideoToStorage,
   uploadCompressedImageToStorage,
   type ProcessedImageResult,
 } from './services/storageMediaService';
@@ -119,8 +121,10 @@ import {
 } from './services/socialService';
 import {
   buildPostShareChatMessage,
+  buildReelShareChatMessage,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
+  isVideoPostMedia,
   STATUS_LIFETIME_MS,
 } from './utils/socialFeedLogic';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
@@ -164,6 +168,7 @@ import { Avatar } from './components/Avatar';
 import { AuthView } from './components/AuthView';
 import { OnboardingView } from './components/OnboardingView';
 import { HomeView } from './components/HomeView';
+import { ReelsView } from './components/social/ReelsView';
 import { ExploreView } from './components/ExploreView';
 import { PlayView } from './components/PlayView';
 import { RoomsView } from './components/RoomsView';
@@ -196,6 +201,7 @@ import {
   subscribeToSwMessageOpen,
 } from './utils/callNotification';
 import { subscribeDeviceToWebPush } from './services/pushService';
+import { NotificationOptInBanner } from './components/NotificationOptInBanner';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
 import { CallStageModal } from './components/calls/CallStageModal';
@@ -219,6 +225,7 @@ const STORAGE_KEY = 'mastiloop_state_v1';
 
 const NAV_ITEMS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }[] = [
   { id: 'home', label: 'Home', Icon: Home },
+  { id: 'reels', label: 'Reels', Icon: Film },
   { id: 'explore', label: 'Explore', Icon: Compass },
   { id: 'play', label: 'Play', Icon: Gamepad2 },
   { id: 'rooms', label: 'Rooms', Icon: Users },
@@ -663,7 +670,19 @@ export default function App() {
       void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
     }
 
+    const handleVisibilitySync = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilitySync);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilitySync);
       unsubUsers();
       unsubRequests();
       unsubFriendships();
@@ -2348,18 +2367,27 @@ export default function App() {
   };
 
   const handleCreatePost = async (params: {
-    imageResult: ProcessedImageResult;
+    imageResult?: ProcessedImageResult;
+    videoFile?: File;
+    videoPreviewUrl?: string;
     caption: string;
     visibility: PostVisibility;
   }) => {
+    const isVideo = Boolean(params.videoFile);
+    if (!params.videoFile && !params.imageResult) {
+      throw new Error('Please choose a photo or video to share.');
+    }
+
     if (verifiedAuthUser) {
       const docId = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const uploaded = await uploadCompressedImageToStorage({
-        blob: params.imageResult.blob,
-        folder: 'posts',
-        uid: verifiedAuthUser.uid,
-        docId,
-      });
+      const uploaded = params.videoFile
+        ? await uploadChatVideoToStorage({ file: params.videoFile, docId })
+        : await uploadCompressedImageToStorage({
+            blob: params.imageResult!.blob,
+            folder: 'posts',
+            uid: verifiedAuthUser.uid,
+            docId,
+          });
       const created = await createSocialPostInFirestore({
         authorUid: verifiedAuthUser.uid,
         profile: state.profile,
@@ -2373,7 +2401,7 @@ export default function App() {
         ...prev,
         profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       }));
-      showToast('Your photo post is live!');
+      showToast(isVideo ? 'Your video post is live!' : 'Your photo post is live!');
       return;
     }
 
@@ -2386,7 +2414,10 @@ export default function App() {
       avatarColor: state.profile.avatarColor,
       authorPhotoURL: state.profile.photoURL,
       regionLabel: state.profile.country,
-      imageUrl: params.imageResult.previewDataUrl,
+      imageUrl: params.videoFile
+        ? params.videoPreviewUrl || URL.createObjectURL(params.videoFile)
+        : params.imageResult!.previewDataUrl,
+      storagePath: params.videoFile ? 'local/chat_videos/guest' : undefined,
       caption: params.caption,
       visibility: params.visibility,
       likesCount: 0,
@@ -2398,7 +2429,7 @@ export default function App() {
       profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       socialPosts: [newPost, ...(prev.socialPosts ?? [])],
     }));
-    showToast('Your photo post is live!');
+    showToast(isVideo ? 'Your video post is live!' : 'Your photo post is live!');
   };
 
   const handleUpdatePost = async (
@@ -2545,8 +2576,76 @@ export default function App() {
     showToast('Comment removed.', 'info');
   };
 
+  const handleReplyToStatus = async (status: ImageStatus, messageText: string) => {
+    const cleanText = messageText.trim();
+    if (!cleanText) return;
+    if (verifiedAuthUser) {
+      await sendDirectMessageToFirestore({
+        selfUid: verifiedAuthUser.uid,
+        selfProfile: state.profile,
+        peer: {
+          uid: status.authorUid,
+          name: status.authorName,
+          initials: status.authorInitials,
+          avatarColor: status.avatarColor,
+          photoURL: status.authorPhotoURL,
+          regionLabel: 'MastiLoop',
+          language: 'Global',
+        },
+        text: cleanText,
+        isVoiceNote: false,
+        areFriends: true,
+      });
+      return;
+    }
+
+    setState((prev) => {
+      const existing = prev.conversations.find((c) => c.personId === status.authorUid);
+      const nextMsg = {
+        id: `m-${Date.now()}`,
+        sender: 'self' as const,
+        text: cleanText,
+        timestamp: 'Now',
+      };
+      if (existing) {
+        return {
+          ...prev,
+          conversations: prev.conversations.map((c) =>
+            c.id === existing.id
+              ? { ...c, lastActivityMinutes: 0, messages: [...c.messages, nextMsg] }
+              : c,
+          ),
+        };
+      }
+      return {
+        ...prev,
+        conversations: [
+          {
+            id: `c-${Date.now()}`,
+            personId: status.authorUid,
+            personName: status.authorName,
+            personInitials: status.authorInitials,
+            avatarColor: status.avatarColor,
+            photoURL: status.authorPhotoURL,
+            regionLabel: 'MastiLoop',
+            language: 'Global',
+            status: 'online' as const,
+            lastActivityMinutes: 0,
+            unreadCount: 0,
+            isRequest: false,
+            messages: [nextMsg],
+          },
+          ...prev.conversations,
+        ],
+      };
+    });
+  };
+
   const handleSharePostToPerson = async (post: SocialPost, person: Person) => {
-    const shareText = buildPostShareChatMessage(post);
+    const isReel = isVideoPostMedia(post.imageUrl, post.storagePath);
+    const shareText = isReel
+      ? buildReelShareChatMessage(post)
+      : buildPostShareChatMessage(post);
     if (verifiedAuthUser) {
       const targetUid = person.uid || person.id;
       await sendDirectMessageToFirestore({
@@ -2565,7 +2664,11 @@ export default function App() {
         isVoiceNote: false,
         areFriends: true,
       });
-      showToast(`Shared post with ${person.name} in Inbox.`);
+      showToast(
+        isReel
+          ? `Shared Reel with ${person.name} in Inbox.`
+          : `Shared post with ${person.name} in Inbox.`,
+      );
       return;
     }
 
@@ -2607,7 +2710,11 @@ export default function App() {
         ],
       };
     });
-    showToast(`Shared post with ${person.name} in Inbox.`);
+    showToast(
+      isReel
+        ? `Shared Reel with ${person.name} in Inbox.`
+        : `Shared post with ${person.name} in Inbox.`,
+    );
   };
 
   const handlePublishStatus = async (params: {
@@ -3204,12 +3311,48 @@ export default function App() {
         </header>
 
         <main
-          className={`mx-auto w-full min-w-0 max-w-6xl flex-1 lg:px-10 lg:py-8 lg:pb-10 ${
-            activeTab === 'inbox' && activeConversationId
-              ? 'p-0'
-              : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))]'
+          className={`mx-auto w-full min-w-0 max-w-6xl flex-1 ${
+            activeTab === 'reels'
+              ? 'p-0 lg:px-8 lg:py-6'
+              : activeTab === 'inbox' && activeConversationId
+                ? 'p-0 lg:px-10 lg:py-8 lg:pb-10'
+                : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10'
           }`}
         >
+          {!(activeTab === 'inbox' && activeConversationId) && activeTab !== 'reels' && (
+            <NotificationOptInBanner
+              uid={verifiedAuthUser?.uid}
+              onEnabled={() => showToast('Call & message alerts turned on!')}
+            />
+          )}
+          {activeTab === 'reels' && (
+            <ReelsView
+              profile={state.profile}
+              posts={effectiveSocialPosts}
+              likedPostIds={effectiveLikedPostIds}
+              commentsByPostId={state.commentsByPostId ?? {}}
+              friends={effectivePeople.filter(
+                (p) =>
+                  (p.isFriend || liveFriendUids.includes(p.uid ?? p.id)) &&
+                  !effectiveBlockedIds.includes(p.uid ?? p.id),
+              )}
+              selfUid={verifiedAuthUser?.uid}
+              isLiveMode={Boolean(verifiedAuthUser)}
+              loadingPosts={Boolean(verifiedAuthUser) && loadingLivePosts}
+              hasMorePosts={Boolean(verifiedAuthUser) && hasMoreLivePosts}
+              loadingMorePosts={loadingMoreLivePosts}
+              onLoadMorePosts={() => void handleLoadMorePosts()}
+              onCreatePost={handleCreatePost}
+              onDeletePost={handleDeletePost}
+              onToggleLike={handleToggleLikePost}
+              onAddComment={handleAddPostComment}
+              onDeleteComment={handleDeletePostComment}
+              onSharePostToPerson={handleSharePostToPerson}
+              onReportPost={(post) =>
+                setReportTarget({ type: 'post', id: post.id, name: `${post.authorName}’s reel` })
+              }
+            />
+          )}
           {activeTab === 'home' && (
             <HomeView
               profile={state.profile}
@@ -3249,6 +3392,7 @@ export default function App() {
               onRecordStatusView={handleRecordStatusView}
               onDeleteStatus={handleDeleteStatus}
               onLoadStatusViewers={handleLoadStatusViewers}
+              onReplyToStatus={handleReplyToStatus}
               onRefreshPeople={() => void loadRemoteDirectory()}
               onSendFriendRequest={handleSendFriendRequest}
               onAcceptFriendRequest={handleAcceptFriendRequest}
@@ -3421,7 +3565,7 @@ export default function App() {
           activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
         }`}
       >
-        <div className="grid h-16 grid-cols-5 items-center px-1">
+        <div className="grid h-16 grid-cols-6 items-center px-0.5">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
             return (

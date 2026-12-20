@@ -2,10 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   BellRing,
+  Bookmark,
   Calendar,
   Camera,
   Check,
+  ChevronRight,
   Cloud,
+  Compass,
+  Download,
+  Eye,
+  Film,
   Flame,
   ImagePlus,
   Lock,
@@ -13,8 +19,10 @@ import {
   MessageCircle,
   Play,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  Type,
   UserRound,
   Users,
   Vibrate,
@@ -76,6 +84,18 @@ import {
   unsubscribeDeviceFromWebPush,
   type PushServerConfig,
 } from '../services/pushService';
+import {
+  parseSavedPostIds,
+  SAVED_POSTS_STORAGE_KEY,
+} from '../utils/socialFeedLogic';
+import {
+  buildAccountDataExport,
+  loadUserAppSettings,
+  subscribeUserAppSettings,
+  updateUserAppSettings,
+  type AppTextSize,
+  type UserAppSettings,
+} from '../utils/userSettings';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
 
@@ -88,8 +108,10 @@ interface ProfileSafetyDrawerProps {
   blockedIds: string[];
   blockedRecords?: BlockedUserRecord[];
   friendsCount?: number;
+  incomingRequestsCount?: number;
   reports: SafetyReport[];
   onClose: () => void;
+  onOpenExplore?: () => void;
   onGoogleSignIn: () => Promise<void>;
   onOpenAuthPage?: () => void;
   onSignOut: () => Promise<void>;
@@ -106,8 +128,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   blockedIds,
   blockedRecords = [],
   friendsCount,
+  incomingRequestsCount = 0,
   reports,
   onClose,
+  onOpenExplore,
   onGoogleSignIn,
   onOpenAuthPage,
   onSignOut,
@@ -115,7 +139,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   onUnblockPerson,
   onResetApp,
 }) => {
-  const [section, setSection] = useState<'profile' | 'privacy' | 'safety'>('profile');
+  const [section, setSection] = useState<'profile' | 'settings' | 'privacy' | 'safety'>('profile');
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [username, setUsername] = useState(profile.username || 'alex_orbit');
   const [usernameError, setUsernameError] = useState<string | null>(null);
@@ -154,6 +178,56 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtoneId());
+  const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
+  const [savedPostIds, setSavedPostIds] = useState<string[]>(() => {
+    try {
+      return parseSavedPostIds(window.localStorage.getItem(SAVED_POSTS_STORAGE_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const [dataActionNote, setDataActionNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeUserAppSettings((next) => setAppSettings(next));
+  }, []);
+
+  const patchAppSettings = (patch: Partial<UserAppSettings>) => {
+    const updated = updateUserAppSettings(patch);
+    setAppSettings(updated);
+  };
+
+  const handleClearSaved = () => {
+    try {
+      window.localStorage.removeItem(SAVED_POSTS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setSavedPostIds([]);
+    setDataActionNote('Cleared saved posts and Reels.');
+    window.setTimeout(() => setDataActionNote(null), 2800);
+  };
+
+  const handleDownloadData = () => {
+    const json = buildAccountDataExport({
+      profile,
+      settings: appSettings,
+      savedPostIds,
+      blockedCount: blockedEntries.length,
+      reportsCount: reports.length,
+    });
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mastiloop-data-${(profile.username || 'profile').replace(/[^a-z0-9_-]/gi, '')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setDataActionNote('Downloaded your profile & settings file.');
+    window.setTimeout(() => setDataActionNote(null), 2800);
+  };
 
   useEffect(() => {
     let active = true;
@@ -437,23 +511,29 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
           </button>
         </div>
 
-        <div className="flex gap-1 border-b border-[#EFEBF9] bg-[#F8F7FC] px-4 py-2">
+        <div className="grid grid-cols-4 gap-1 border-b border-[#EFEBF9] bg-[#F8F7FC] px-3 py-2">
           {[
             { id: 'profile' as const, label: 'Profile', Icon: UserRound },
+            { id: 'settings' as const, label: 'Settings', Icon: SlidersHorizontal },
             { id: 'privacy' as const, label: 'Privacy', Icon: Lock },
-            { id: 'safety' as const, label: 'Safety Center', Icon: ShieldCheck },
+            { id: 'safety' as const, label: 'Safety', Icon: ShieldCheck },
           ].map(({ id, label, Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => setSection(id)}
               aria-pressed={section === id}
-              className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`relative inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:text-sm sm:gap-1.5 ${
                 section === id ? 'bg-white text-[#6C4CF1] shadow-xs' : 'text-[#524E5E] hover:text-[#201C2B]'
               }`}
             >
-              <Icon className="h-4 w-4" aria-hidden="true" />
-              {label}
+              <Icon className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>{label}</span>
+              {id === 'settings' && incomingRequestsCount > 0 && (
+                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {incomingRequestsCount}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -609,6 +689,39 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   )}
                 </div>
               </div>
+
+              {onOpenExplore && (
+                <button
+                  type="button"
+                  onClick={onOpenExplore}
+                  data-testid="profile-open-explore"
+                  className="flex min-h-[60px] w-full items-center justify-between gap-3 rounded-2xl border border-[#E4DDF8] bg-[#F3F0FF] px-4 py-3 text-left transition-colors hover:bg-[#EAE4FF]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#6C4CF1] shadow-2xs">
+                      <Compass className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-[#201C2B]">
+                        Explore people &amp; communities
+                      </p>
+                      <p className="truncate text-xs text-[#524E5E]">
+                        {incomingRequestsCount > 0
+                          ? `${incomingRequestsCount} pending friend ${incomingRequestsCount === 1 ? 'request' : 'requests'}`
+                          : 'Discover friends, circles, and nearby people'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {incomingRequestsCount > 0 && (
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#6C4CF1] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                        {incomingRequestsCount}
+                      </span>
+                    )}
+                    <ChevronRight className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                  </div>
+                </button>
+              )}
 
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -849,6 +962,271 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
             </form>
           )}
 
+          {section === 'settings' && (
+            <div className="space-y-5">
+              {/* Discovery & Explore */}
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#201C2B]">Discovery &amp; Social</h3>
+                  <p className="text-xs text-[#716D7D]">
+                    Find new friends, join communities, and choose your default sharing audience.
+                  </p>
+                </div>
+
+                {onOpenExplore && (
+                  <button
+                    type="button"
+                    onClick={onOpenExplore}
+                    data-testid="settings-open-explore"
+                    className="flex min-h-[56px] w-full items-center justify-between gap-3 rounded-xl border border-[#DDD7EE] bg-white px-3.5 py-2.5 text-left transition-colors hover:bg-[#F3F0FF]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#F3F0FF] text-[#6C4CF1]">
+                        <Compass className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <span className="block text-sm font-semibold text-[#201C2B]">
+                          Explore
+                        </span>
+                        <span className="block truncate text-xs text-[#716D7D]">
+                          {incomingRequestsCount > 0
+                            ? `${incomingRequestsCount} friend ${incomingRequestsCount === 1 ? 'request' : 'requests'} waiting`
+                            : 'Meet people, communities & friend requests'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {incomingRequestsCount > 0 && (
+                        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#6C4CF1] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                          {incomingRequestsCount}
+                        </span>
+                      )}
+                      <ChevronRight className="h-4 w-4 text-[#716D7D]" aria-hidden="true" />
+                    </div>
+                  </button>
+                )}
+
+                <div className="rounded-xl border border-[#E7E3F3] bg-white p-3.5 space-y-2">
+                  <label htmlFor="set-default-audience" className="block text-sm font-semibold text-[#201C2B]">
+                    Default audience for new posts &amp; Reels
+                  </label>
+                  <select
+                    id="set-default-audience"
+                    value={appSettings.defaultPostVisibility}
+                    onChange={(e) =>
+                      patchAppSettings({
+                        defaultPostVisibility: e.target.value as 'public' | 'friends',
+                      })
+                    }
+                    className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
+                  >
+                    <option value="public">Public (everyone on MastiLoop)</option>
+                    <option value="friends">Friends only</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Posts, Reels & Media */}
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#201C2B]">Posts, Reels &amp; Media</h3>
+                  <p className="text-xs text-[#716D7D]">
+                    Facebook &amp; Instagram style playback and interaction controls.
+                  </p>
+                </div>
+
+                <div className="divide-y divide-[#E7E3F3] rounded-xl border border-[#E7E3F3] bg-white">
+                  <label className="flex min-h-[54px] cursor-pointer items-center justify-between gap-3 p-3.5">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF0F0] text-[#D94A4F]">
+                        <Film className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span>
+                        <span className="block text-sm font-semibold text-[#201C2B]">Autoplay Reels</span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Play videos automatically while scrolling Reels.
+                        </span>
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appSettings.reelsAutoplay}
+                      onChange={(e) => patchAppSettings({ reelsAutoplay: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-[#6C4CF1]"
+                    />
+                  </label>
+
+                  <label className="flex min-h-[54px] cursor-pointer items-center justify-between gap-3 p-3.5">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F3F0FF] text-[#6C4CF1]">
+                        <Volume2 className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span>
+                        <span className="block text-sm font-semibold text-[#201C2B]">Start Reels muted</span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Begin playback without sound until you tap unmute.
+                        </span>
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appSettings.reelsStartMuted}
+                      onChange={(e) => patchAppSettings({ reelsStartMuted: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-[#6C4CF1]"
+                    />
+                  </label>
+
+                  <label className="flex min-h-[54px] cursor-pointer items-center justify-between gap-3 p-3.5">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF1F2] text-[#E11D48]">
+                        <Sparkles className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span>
+                        <span className="block text-sm font-semibold text-[#201C2B]">Double-tap to like</span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Quickly like photos and Reels with a double tap.
+                        </span>
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appSettings.doubleTapToLike}
+                      onChange={(e) => patchAppSettings({ doubleTapToLike: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-[#6C4CF1]"
+                    />
+                  </label>
+
+                  <label className="flex min-h-[54px] cursor-pointer items-center justify-between gap-3 p-3.5">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E9FBF8] text-[#0E9A8E]">
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span>
+                        <span className="block text-sm font-semibold text-[#201C2B]">Data saver mode</span>
+                        <span className="block text-xs text-[#716D7D]">
+                          Wait to load feed videos until you press play.
+                        </span>
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appSettings.dataSaver}
+                      onChange={(e) => patchAppSettings({ dataSaver: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-[#6C4CF1]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Appearance & Accessibility */}
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#201C2B]">Appearance &amp; Accessibility</h3>
+                  <p className="text-xs text-[#716D7D]">
+                    Theme automatically follows your phone or computer Light/Dark setting.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E7E3F3] bg-white p-3.5 space-y-3">
+                  <div className="space-y-2">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-[#201C2B]">
+                      <Type className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                      Text size
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F8F7FC] p-1">
+                      {(
+                        [
+                          { id: 'compact', label: 'Compact' },
+                          { id: 'normal', label: 'Default' },
+                          { id: 'large', label: 'Large' },
+                        ] as { id: AppTextSize; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => patchAppSettings({ textSize: opt.id })}
+                          aria-pressed={appSettings.textSize === opt.id}
+                          className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                            appSettings.textSize === opt.id
+                              ? 'bg-white text-[#6C4CF1] shadow-2xs'
+                              : 'text-[#524E5E] hover:text-[#201C2B]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex min-h-[48px] cursor-pointer items-center justify-between gap-3 border-t border-[#F1EEF8] pt-3">
+                    <span>
+                      <span className="block text-sm font-semibold text-[#201C2B]">Reduce animations</span>
+                      <span className="block text-xs text-[#716D7D]">
+                        Use calmer transitions across feeds, badges, and buttons.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appSettings.reducedMotion}
+                      onChange={(e) => patchAppSettings({ reducedMotion: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-[#6C4CF1]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Your Activity & Data */}
+              <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#201C2B]">Your Activity &amp; Data</h3>
+                  <p className="text-xs text-[#716D7D]">
+                    Manage saved bookmarks or download a copy of your profile and preferences.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E7E3F3] bg-white p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF6DC] text-[#9A6B00]">
+                        <Bookmark className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <p className="text-sm font-semibold text-[#201C2B]">Saved posts &amp; Reels</p>
+                        <p className="text-xs text-[#716D7D] tabular-nums">
+                          {savedPostIds.length} {savedPostIds.length === 1 ? 'item' : 'items'} bookmarked
+                        </p>
+                      </div>
+                    </div>
+                    {savedPostIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearSaved}
+                        className="min-h-[36px] rounded-lg border border-[#DDD7EE] px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadData}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                  >
+                    <Download className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                    Download your information (JSON)
+                  </button>
+
+                  {dataActionNote && (
+                    <p className="text-center text-xs font-medium text-[#175B40]">
+                      {dataActionNote}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {section === 'privacy' && (
             <div className="space-y-4">
               <p className="text-sm leading-relaxed text-[#716D7D]">
@@ -916,6 +1294,23 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   type="checkbox"
                   checked={profile.privacy.showActivityStatus}
                   onChange={(e) => updatePrivacy({ showActivityStatus: e.target.checked })}
+                  className="h-5 w-5 accent-[#6C4CF1]"
+                />
+              </label>
+
+              <label className="flex min-h-[56px] cursor-pointer items-center justify-between gap-4 rounded-2xl border border-[#E7E3F3] p-4">
+                <div>
+                  <span className="block text-sm font-semibold text-[#201C2B]">
+                    Read receipts
+                  </span>
+                  <span className="block text-sm text-[#716D7D]">
+                    Let friends see when you’ve viewed messages.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={appSettings.showReadReceipts}
+                  onChange={(e) => patchAppSettings({ showReadReceipts: e.target.checked })}
                   className="h-5 w-5 accent-[#6C4CF1]"
                 />
               </label>
@@ -1103,9 +1498,17 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         const next = e.target.checked;
                         setCallAlertsEnabledState(next);
                         setCallAlertsEnabled(next);
-                        if (next && notifPermission === 'default') {
-                          const perm = await requestCallNotificationPermission();
+                        if (!next) return;
+                        let perm = notifPermission;
+                        if (perm === 'default') {
+                          perm = await requestCallNotificationPermission();
                           setNotifPermission(perm);
+                        }
+                        if (perm === 'granted' && authUser?.uid && authUser.emailVerified) {
+                          setPushBusy(true);
+                          const res = await subscribeDeviceToWebPush(authUser.uid);
+                          setPushSubscribed(res.ok);
+                          setPushBusy(false);
                         }
                       }}
                       className="h-5 w-5 accent-[#6C4CF1]"
@@ -1137,9 +1540,17 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         const next = e.target.checked;
                         setMessageAlertsEnabledState(next);
                         setMessageAlertsEnabled(next);
-                        if (next && notifPermission === 'default') {
-                          const perm = await requestCallNotificationPermission();
+                        if (!next) return;
+                        let perm = notifPermission;
+                        if (perm === 'default') {
+                          perm = await requestCallNotificationPermission();
                           setNotifPermission(perm);
+                        }
+                        if (perm === 'granted' && authUser?.uid && authUser.emailVerified) {
+                          setPushBusy(true);
+                          const res = await subscribeDeviceToWebPush(authUser.uid);
+                          setPushSubscribed(res.ok);
+                          setPushBusy(false);
                         }
                       }}
                       className="h-5 w-5 accent-[#6C4CF1]"
@@ -1272,7 +1683,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     <div className="mt-2 rounded-xl border border-[#E7E3F3] bg-[#FAF9FE] p-3 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-[#201C2B]">
-                          Closed-app Web Push (VAPID)
+                          Background &amp; closed-app alerts
                         </span>
                         {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
                           <button
@@ -1283,14 +1694,14 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                               if (pushSubscribed) {
                                 await unsubscribeDeviceFromWebPush(authUser.uid);
                                 setPushSubscribed(false);
-                                setTestAlertStatus('Device push unregistered.');
+                                setTestAlertStatus('Turned off on this device.');
                               } else {
                                 const res = await subscribeDeviceToWebPush(authUser.uid);
                                 setPushSubscribed(res.ok);
                                 setTestAlertStatus(
                                   res.ok
-                                    ? 'Closed-app push enabled on this device!'
-                                    : 'Could not enable push on this browser.',
+                                    ? 'Background alerts active on this device!'
+                                    : 'Could not enable alerts on this browser.',
                                 );
                               }
                               setPushBusy(false);
@@ -1301,21 +1712,21 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                             {pushBusy
                               ? 'Syncing…'
                               : pushSubscribed
-                                ? 'Disable on device'
-                                : 'Activate on device'}
+                                ? 'Turn off'
+                                : 'Turn on'}
                           </button>
                         )}
                       </div>
                       <p className="text-[11px] leading-relaxed text-[#716D7D]">
                         {pushConfig === null
-                          ? 'Checking server push configuration…'
+                          ? 'Checking notification status…'
                           : !pushConfig.configured
-                            ? 'Backend push route (/api/push) is ready. Add VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT in server secrets to wake completely closed apps.'
+                            ? 'Background alerts are not enabled on this server yet.'
                             : !authUser?.emailVerified
-                              ? 'Sign in with a verified account to register this device for closed-app call and message push alerts.'
+                              ? 'Sign in to automatically get call and message alerts when the app is closed.'
                               : pushSubscribed
-                                ? 'Active on this device. Incoming calls and messages will wake the app even when closed.'
-                                : 'Server push is ready. Enable notifications above or tap Activate on device.'}
+                                ? 'On automatically. You will receive call and message alerts even when the app is closed.'
+                                : 'Tap Allow on the alert banner or Enable notifications above to turn on automatically.'}
                       </p>
                     </div>
                   </div>

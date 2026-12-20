@@ -566,3 +566,42 @@ test('evaluateEarLockFromSensors locks voice calls at ear and wakes with hystere
     false,
   );
 });
+
+import { clampFloatingCallPosition } from './callLogic';
+
+test('clampFloatingCallPosition keeps minimized call bubble inside safe screen margins', () => {
+  assert.deepEqual(
+    clampFloatingCallPosition({
+      x: 999,
+      y: 999,
+      width: 140,
+      height: 190,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    { x: 240, y: 570 },
+  );
+  assert.deepEqual(
+    clampFloatingCallPosition({
+      x: -50,
+      y: -20,
+      width: 140,
+      height: 190,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    { x: 10, y: 64 },
+  );
+  assert.deepEqual(
+    clampFloatingCallPosition({
+      x: 120,
+      y: 250,
+      width: 140,
+      height: 190,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    { x: 120, y: 250 },
+  );
+});
+

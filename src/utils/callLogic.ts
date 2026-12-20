@@ -725,3 +725,26 @@ export function evaluateEarLockFromSensors(params: {
   return params.currentlyLocked;
 }
 
+export function clampFloatingCallPosition(params: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  marginX?: number;
+  marginTop?: number;
+  marginBottom?: number;
+}): { x: number; y: number } {
+  const marginX = params.marginX ?? 10;
+  const marginTop = params.marginTop ?? 64;
+  const marginBottom = params.marginBottom ?? 84;
+  const maxX = Math.max(marginX, params.viewportWidth - params.width - marginX);
+  const maxY = Math.max(marginTop, params.viewportHeight - params.height - marginBottom);
+  return {
+    x: Math.round(Math.max(marginX, Math.min(maxX, Number.isFinite(params.x) ? params.x : maxX))),
+    y: Math.round(Math.max(marginTop, Math.min(maxY, Number.isFinite(params.y) ? params.y : maxY))),
+  };
+}
+
+

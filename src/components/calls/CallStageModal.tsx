@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Copy,
   Lock,
+  Maximize2,
   Mic,
   MicOff,
   PhoneOff,
+  PictureInPicture2,
   ShieldAlert,
   SwitchCamera,
   Video,
@@ -15,6 +18,7 @@ import {
 import type { ActiveCallSession } from '../../hooks/useCallSession';
 import type { CallParticipant, CameraFacingMode } from '../../utils/callLogic';
 import {
+  clampFloatingCallPosition,
   evaluateEarLockFromSensors,
   formatCallDuration,
   hasLiveTrackOfKind,
@@ -61,6 +65,7 @@ const RemoteStreamView: React.FC<{
   speakerOn: boolean;
   showVideo: boolean;
   unlockSignal: number;
+  videoElRef?: React.MutableRefObject<HTMLVideoElement | null>;
   onAudioAutoplayBlocked: (blocked: boolean) => void;
   onVideoFrameReady: (ready: boolean) => void;
 }> = ({
@@ -68,13 +73,25 @@ const RemoteStreamView: React.FC<{
   speakerOn,
   showVideo,
   unlockSignal,
+  videoElRef,
   onAudioAutoplayBlocked,
   onVideoFrameReady,
 }) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const internalVideoRef = useRef<HTMLVideoElement | null>(null);
+  const videoRef = videoElRef ?? internalVideoRef;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoTrackKeyRef = useRef<string>('');
   const audioTrackKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    try {
+      videoEl.setAttribute('autopictureinpicture', '');
+    } catch {
+      // Ignore if attribute unsupported
+    }
+  }, [videoRef]);
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -208,9 +225,34 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   onCopyInvite,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const miniCardRef = useRef<HTMLDivElement | null>(null);
   const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const [remoteVideoFrameReady, setRemoteVideoFrameReady] = useState(false);
   const [unlockSignal, setUnlockSignal] = useState(0);
+
+  // Minimize & multitasking state (Back button minimizes instead of hanging up!)
+  const [minimized, setMinimized] = useState(false);
+  const [isInPip, setIsInPip] = useState(false);
+  const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
+  const minimizedRef = useRef(false);
+  minimizedRef.current = minimized;
+  const pushedHistoryRef = useRef(false);
+  const ignoringPopRef = useRef(false);
+  const miniDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+  } | null>(null);
+
+  const supportsPip =
+    typeof document !== 'undefined' &&
+    Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
 
   // Voice-call Ear Proximity / Screen Off Shield
   const isVoiceCall = session.mode === 'voice' && !videoEnabled;
@@ -233,17 +275,192 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
     onUnlockAudio?.();
   }, [onUnlockAudio]);
 
-  // Clear ear lock if video gets turned on
+  const handleMinimize = useCallback(() => {
+    setManualEarHold(false);
+    setEarLocked(false);
+    setMinimized(true);
+    if (typeof window !== 'undefined' && pushedHistoryRef.current) {
+      pushedHistoryRef.current = false;
+      if ((window.history.state as { mastiloopCallOpen?: boolean } | null)?.mastiloopCallOpen) {
+        ignoringPopRef.current = true;
+        window.history.back();
+      }
+    }
+  }, []);
+
+  const handleExpand = useCallback(() => {
+    setMinimized(false);
+  }, []);
+
+  // Keep browser/Android Back button minimizing the call instead of closing/cutting it
   useEffect(() => {
-    if (!isVoiceCall) {
+    if (typeof window === 'undefined' || minimized) return;
+    if (!(window.history.state as { mastiloopCallOpen?: boolean } | null)?.mastiloopCallOpen) {
+      window.history.pushState({ mastiloopCallOpen: true }, '');
+      pushedHistoryRef.current = true;
+    }
+  }, [minimized]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (ignoringPopRef.current) {
+        ignoringPopRef.current = false;
+        return;
+      }
+      if (!minimizedRef.current) {
+        pushedHistoryRef.current = false;
+        setManualEarHold(false);
+        setEarLocked(false);
+        setMinimized(true);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (
+        pushedHistoryRef.current &&
+        (window.history.state as { mastiloopCallOpen?: boolean } | null)?.mastiloopCallOpen
+      ) {
+        window.history.replaceState(null, '');
+        pushedHistoryRef.current = false;
+      }
+    };
+  }, []);
+
+  // Keep minimized floating bubble clamped inside screen on resize/orientation change
+  useEffect(() => {
+    if (typeof window === 'undefined' || !minimized || !miniPos) return;
+    const onResize = () => {
+      const rect = miniCardRef.current?.getBoundingClientRect();
+      setMiniPos((prev) => {
+        if (!prev) return prev;
+        return clampFloatingCallPosition({
+          x: prev.x,
+          y: prev.y,
+          width: rect?.width ?? 140,
+          height: rect?.height ?? 60,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        });
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [minimized, miniPos]);
+
+  // Publish active call info to OS MediaSession when available (helps when app is minimized)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      const mediaSession = navigator.mediaSession;
+      if (typeof MediaMetadata !== 'undefined') {
+        mediaSession.metadata = new MediaMetadata({
+          title: peerName,
+          artist: session.mode === 'video' ? 'MastiLoop Video Call' : 'MastiLoop Voice Call',
+          album: 'Ongoing call',
+        });
+      }
+      return () => {
+        try {
+          mediaSession.metadata = null;
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
+    } catch {
+      return undefined;
+    }
+  }, [peerName, session.mode]);
+
+  // Track native OS Picture-in-Picture state for video calls
+  useEffect(() => {
+    const videoEl = remoteVideoRef.current;
+    if (!videoEl) return;
+    const onEnterPip = () => setIsInPip(true);
+    const onLeavePip = () => setIsInPip(false);
+    videoEl.addEventListener('enterpictureinpicture', onEnterPip);
+    videoEl.addEventListener('leavepictureinpicture', onLeavePip);
+    return () => {
+      videoEl.removeEventListener('enterpictureinpicture', onEnterPip);
+      videoEl.removeEventListener('leavepictureinpicture', onLeavePip);
+    };
+  }, [remoteVideoFrameReady]);
+
+  const handleTogglePip = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      const videoEl = remoteVideoRef.current;
+      if (videoEl && typeof videoEl.requestPictureInPicture === 'function') {
+        await videoEl.requestPictureInPicture();
+      }
+    } catch {
+      // Browser declined PiP (e.g. no video frame yet or user gesture restriction)
+    }
+  }, []);
+
+  const handleMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!minimized || !miniCardRef.current) return;
+    const rect = miniCardRef.current.getBoundingClientRect();
+    miniDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      width: rect.width,
+      height: rect.height,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleMiniPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || typeof window === 'undefined') return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) > 8) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      setMiniPos(
+        clampFloatingCallPosition({
+          x: drag.originX + dx,
+          y: drag.originY + dy,
+          width: drag.width,
+          height: drag.height,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        }),
+      );
+    }
+  };
+
+  const handleMiniPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    miniDragRef.current = null;
+    if (!drag.moved && e.type === 'pointerup') {
+      handleExpand();
+    }
+  };
+
+  // Clear ear lock if video gets turned on or call is minimized
+  useEffect(() => {
+    if (!isVoiceCall || minimized) {
       setEarLocked(false);
       setManualEarHold(false);
     }
-  }, [isVoiceCall]);
+  }, [isVoiceCall, minimized]);
 
   // Auto ear-proximity detection via DeviceOrientation + AmbientLightSensor during voice calls
   useEffect(() => {
-    if (!isVoiceCall || typeof window === 'undefined') return;
+    if (!isVoiceCall || minimized || typeof window === 'undefined') return;
 
     const evaluateWithDebounce = () => {
       if (manualEarHoldRef.current) return;
@@ -324,7 +541,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
         }
       }
     };
-  }, [isVoiceCall, session.mode]);
+  }, [isVoiceCall, minimized, session.mode]);
 
   const handleEnableEarLock = useCallback(async () => {
     const devOrientation = typeof DeviceOrientationEvent !== 'undefined'
@@ -400,73 +617,135 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const statusTone =
     session.phase === 'connected' ? 'text-[#34D399]' : 'text-[#FFC857]';
 
+  const showMiniVideoCard = minimized && (showNativeVideo || showRelayVideo);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-gradient-to-br from-[#1C1630] via-[#241B42] to-[#13292D] text-white"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="active-call-title"
-      onPointerDown={() => {
+      ref={miniCardRef}
+      style={
+        minimized && miniPos
+          ? { left: `${miniPos.x}px`, top: `${miniPos.y}px` }
+          : undefined
+      }
+      className={
+        minimized
+          ? `fixed z-[9995] touch-none select-none overflow-hidden border border-white/25 bg-[#19132B]/95 text-white shadow-2xl backdrop-blur-xl ${
+              miniPos ? '' : 'right-3 bottom-[88px] sm:right-5 sm:bottom-6'
+            } ${
+              showMiniVideoCard
+                ? 'h-[188px] w-[134px] rounded-2xl sm:h-[214px] sm:w-[154px]'
+                : 'flex h-[58px] max-w-[260px] items-center gap-2 rounded-full pl-2 pr-2'
+            }`
+          : 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-gradient-to-br from-[#1C1630] via-[#241B42] to-[#13292D] text-white'
+      }
+      role={minimized ? 'region' : 'dialog'}
+      aria-modal={minimized ? undefined : 'true'}
+      aria-label={minimized ? `Ongoing call with ${peerName}. Tap to open.` : undefined}
+      aria-labelledby={minimized ? undefined : 'active-call-title'}
+      data-testid={minimized ? 'minimized-call-bubble' : 'active-call-stage'}
+      onPointerDown={(e) => {
         if ((audioAutoplayBlocked || relayAudioBlocked) && speakerOn) {
           handleUnlockAudio();
         }
         if (session.phase === 'ringing' && ringtoneBlocked) {
           onUnlockRingtone?.();
         }
+        if (minimized) {
+          handleMiniPointerDown(e);
+        }
       }}
+      onPointerMove={minimized ? handleMiniPointerMove : undefined}
+      onPointerUp={minimized ? handleMiniPointerEnd : undefined}
+      onPointerCancel={minimized ? handleMiniPointerEnd : undefined}
     >
-      {/* Top Call Bar */}
-      <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 pt-[max(1rem,env(safe-area-inset-top))] pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
-        <div className="flex items-center gap-3 min-w-0">
-          <Avatar
-            initials={peerInitials}
-            color={peerColor}
-            photoUrl={peerPhotoURL}
-            size="sm"
-            alt={peerName}
-          />
-          <div className="min-w-0">
-            <p className={`text-xs font-semibold tabular-nums flex items-center gap-1.5 ${statusTone}`}>
-              <span
-                className={`inline-block h-2 w-2 rounded-full ${
-                  session.phase === 'connected'
-                    ? 'bg-[#34D399]'
-                    : 'bg-[#FFC857] animate-pulse'
-                }`}
-              />
-              {phaseLabel} · {session.mode === 'video' ? 'Video call' : 'Voice call'} ·{' '}
-              {formatCallDuration(elapsedSeconds)}
-            </p>
-            <h2 id="active-call-title" className="truncate font-display text-lg sm:text-xl font-semibold text-white">
-              {peerName}
-            </h2>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {session.transport === 'ws' && (
+      {/* Top Call Bar (expanded only) */}
+      {!minimized && (
+        <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 pt-[max(1rem,env(safe-area-inset-top))] pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => onCopyInvite(shareUrl)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 backdrop-blur-xs"
+              onClick={handleMinimize}
+              aria-label="Minimize call"
+              title="Minimize call and keep talking"
+              data-testid="minimize-call-button"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 backdrop-blur-xs"
             >
-              <Copy className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
-              Copy call link
+              <ChevronDown className="h-5 w-5" aria-hidden="true" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onReportAndEnd}
-            aria-label={`Report ${peerName} and end call`}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#FF8C90] hover:bg-[#D93D43]/25"
-          >
-            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+            <Avatar
+              initials={peerInitials}
+              color={peerColor}
+              photoUrl={peerPhotoURL}
+              size="sm"
+              alt={peerName}
+            />
+            <div className="min-w-0">
+              <p className={`text-xs font-semibold tabular-nums flex items-center gap-1.5 ${statusTone}`}>
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    session.phase === 'connected'
+                      ? 'bg-[#34D399]'
+                      : 'bg-[#FFC857] animate-pulse'
+                  }`}
+                />
+                {phaseLabel} · {session.mode === 'video' ? 'Video call' : 'Voice call'} ·{' '}
+                {formatCallDuration(elapsedSeconds)}
+              </p>
+              <h2 id="active-call-title" className="truncate font-display text-lg sm:text-xl font-semibold text-white">
+                {peerName}
+              </h2>
+            </div>
+          </div>
 
-      {/* Main Full-Screen Stage */}
-      <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+          <div className="flex items-center gap-2 shrink-0">
+            {supportsPip && showNativeVideo && (
+              <button
+                type="button"
+                onClick={() => void handleTogglePip()}
+                aria-label={isInPip ? 'Exit picture-in-picture' : 'Open floating video window'}
+                title="Floating video (Picture-in-Picture)"
+                data-testid="call-pip-button"
+                className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border backdrop-blur-xs transition-colors ${
+                  isInPip
+                    ? 'border-[#22C7B8] bg-[#22C7B8]/25 text-[#22C7B8]'
+                    : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+            {session.transport === 'ws' && (
+              <button
+                type="button"
+                onClick={() => onCopyInvite(shareUrl)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 backdrop-blur-xs"
+              >
+                <Copy className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
+                Copy call link
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onReportAndEnd}
+              aria-label={`Report ${peerName} and end call`}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#FF8C90] hover:bg-[#D93D43]/25"
+            >
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Main Stage (stays mounted even when minimized so audio & video never drop!) */}
+      <div
+        className={
+          minimized
+            ? showMiniVideoCard
+              ? 'relative h-full w-full overflow-hidden'
+              : 'sr-only'
+            : 'relative flex-1 flex items-center justify-center overflow-hidden'
+        }
+      >
         {remoteStreamEntry && (
           <div className="absolute inset-0 z-0">
             <RemoteStreamView
@@ -474,6 +753,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
               speakerOn={speakerOn}
               showVideo={shouldShowRemoteVideo}
               unlockSignal={unlockSignal}
+              videoElRef={remoteVideoRef}
               onAudioAutoplayBlocked={setAudioAutoplayBlocked}
               onVideoFrameReady={setRemoteVideoFrameReady}
             />
@@ -490,7 +770,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {!showNativeVideo && !showRelayVideo && (
+        {!minimized && !showNativeVideo && !showRelayVideo && (
           <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center space-y-5">
             <div className="relative flex items-center justify-center">
               <span
@@ -544,7 +824,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {(audioAutoplayBlocked || relayAudioBlocked) && speakerOn && (
+        {!minimized && (audioAutoplayBlocked || relayAudioBlocked) && speakerOn && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30">
             <button
               type="button"
@@ -557,7 +837,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {session.phase === 'ringing' && ringtoneBlocked && onUnlockRingtone && (
+        {!minimized && session.phase === 'ringing' && ringtoneBlocked && onUnlockRingtone && (
           <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30">
             <button
               type="button"
@@ -571,8 +851,8 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {/* Local Camera Picture-in-Picture */}
-        {(videoEnabled || session.mode === 'video') && (
+        {/* Local Camera Picture-in-Picture (expanded only) */}
+        {!minimized && (videoEnabled || session.mode === 'video') && (
           <div className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 z-20 overflow-hidden rounded-2xl border-2 border-white/30 bg-[#141022] shadow-2xl w-28 h-40 sm:w-36 sm:h-48 flex items-center justify-center">
             {videoEnabled && localStream ? (
               <>
@@ -606,10 +886,136 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             )}
           </div>
         )}
+
+        {/* Compact video overlays when minimized */}
+        {showMiniVideoCard && (
+          <>
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-2 pt-2 pb-4">
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-bold tabular-nums text-white backdrop-blur-xs">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    session.phase === 'connected' ? 'bg-[#34D399]' : 'bg-[#FFC857] animate-pulse'
+                  }`}
+                />
+                {formatCallDuration(elapsedSeconds)}
+              </span>
+            </div>
+            <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-1 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pb-1.5 pt-4">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleAudio();
+                }}
+                aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
+                  audioEnabled ? 'bg-white/20 text-white' : 'bg-[#FFC857] text-[#201C2B]'
+                }`}
+              >
+                {audioEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleExpand();
+                }}
+                aria-label="Expand call"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEndCall();
+                }}
+                aria-label="End call"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#D93D43] text-white"
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
+      {/* Minimized floating pill for voice calls / camera-off calls */}
+      {minimized && !showMiniVideoCard && (
+        <>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Avatar
+              initials={peerInitials}
+              color={peerColor}
+              photoUrl={peerPhotoURL}
+              size="sm"
+              alt={peerName}
+            />
+            <div className="min-w-0 flex-1 pr-1">
+              <p className="truncate text-xs font-bold leading-tight text-white">{peerName}</p>
+              <p className="flex items-center gap-1 text-[10px] font-semibold tabular-nums text-[#34D399]">
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    session.phase === 'connected' ? 'bg-[#34D399]' : 'bg-[#FFC857] animate-pulse'
+                  }`}
+                />
+                {session.phase === 'connected'
+                  ? formatCallDuration(elapsedSeconds)
+                  : session.phase === 'connecting'
+                    ? 'Connecting…'
+                    : 'Ringing…'}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleAudio();
+              }}
+              aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
+                audioEnabled ? 'bg-white/15 text-white' : 'bg-[#FFC857] text-[#201C2B]'
+              }`}
+            >
+              {audioEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleExpand();
+              }}
+              aria-label="Expand call"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onEndCall();
+              }}
+              aria-label="End call"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#D93D43] text-white"
+            >
+              <PhoneOff className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </>
+      )}
+
       {/* Media Notice Banner if permissions declined or connection/TURN diagnostics */}
-      {mediaNotice && (
+      {!minimized && mediaNotice && (
         <div className="relative z-20 mx-auto mb-2 max-w-xl px-4">
           <div className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-[#FFC857]/40 bg-[#2C2414]/90 px-4 py-2 text-center text-xs sm:text-sm text-[#FFE29D]">
             <p className="flex-1 min-w-[200px]">{mediaNotice}</p>
@@ -627,6 +1033,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       )}
 
       {/* Bottom Safe-Area Call Controls */}
+      {!minimized && (
       <footer className="relative z-20 px-4 pb-6 pt-3 sm:pb-8 bg-gradient-to-t from-[#120E1F]/90 to-transparent">
         <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
           <button
@@ -719,6 +1126,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </button>
         </div>
       </footer>
+      )}
 
       {/* Pure-Black Ear Proximity Touch Lock Shield */}
       {earLocked && (

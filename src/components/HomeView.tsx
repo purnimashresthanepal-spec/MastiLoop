@@ -69,7 +69,9 @@ interface HomeViewProps {
   loadingMorePosts?: boolean;
   onLoadMorePosts?: () => void;
   onCreatePost?: (params: {
-    imageResult: ProcessedImageResult;
+    imageResult?: ProcessedImageResult;
+    videoFile?: File;
+    videoPreviewUrl?: string;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;
@@ -88,6 +90,7 @@ interface HomeViewProps {
   onRecordStatusView?: (status: ImageStatus) => void;
   onDeleteStatus?: (status: ImageStatus) => Promise<void>;
   onLoadStatusViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
+  onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
   onRefreshPeople?: () => void;
   onSendFriendRequest?: (personId: string) => void;
   onAcceptFriendRequest?: (request: FriendRequestItem) => void;
@@ -140,6 +143,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onRecordStatusView,
   onDeleteStatus,
   onLoadStatusViewers,
+  onReplyToStatus,
   onRefreshPeople,
   onSendFriendRequest,
   onAcceptFriendRequest,
@@ -240,6 +244,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onDeleteComment={onDeleteComment}
           onSharePostToPerson={onSharePostToPerson}
           onReportPost={onReportPost}
+          onOpenReels={() => onNavigate('reels')}
         />
       )}
 
@@ -804,6 +809,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onRecordView={onRecordStatusView}
           onDeleteStatus={onDeleteStatus}
           onLoadViewers={onLoadStatusViewers}
+          onReplyToStatus={onReplyToStatus}
         />
       )}
     </div>

@@ -11,18 +11,23 @@ import {
   QUICK_LOOK_PRESETS,
   STICKER_EMOJI_CATEGORIES,
   TEXT_GRADIENTS,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   TEXT_STYLE_MODES,
   appendMusicTagToCaption,
   buildCssFilterString,
   clampCropRect,
+  clampPinchSize,
   clampTextPosition,
   computeAspectCropRect,
   getBadgeVisualTokens,
   getMusicTrackById,
+  getPointerDistance,
   getTextFontById,
   getTextGradientById,
   isCropModified,
   isDarkHexColor,
+  isTapGesture,
 } from './photoEditorLogic';
 
 test('buildCssFilterString combines preset filter and manual adjustments cleanly', () => {
@@ -94,3 +99,16 @@ test('modern text gradients, style modes, and AI look presets are configured cle
   assert.equal(isDarkHexColor('#16121F'), true);
   assert.equal(isDarkHexColor('#FFFFFF'), false);
 });
+
+test('two-finger pinch resize and tap-vs-drag helpers clamp accurately', () => {
+  assert.equal(getPointerDistance({ x: 0, y: 0 }, { x: 30, y: 40 }), 50);
+  assert.equal(isTapGesture(3, 4), true);
+  assert.equal(isTapGesture(10, 0), false);
+
+  assert.equal(clampPinchSize(28, 100, 150), 42);
+  assert.equal(clampPinchSize(28, 100, 50), 14);
+  assert.equal(clampPinchSize(28, 100, 999), TEXT_SIZE_MAX);
+  assert.equal(clampPinchSize(28, 100, 10), TEXT_SIZE_MIN);
+  assert.equal(clampPinchSize(28, 0, 120), 28);
+});
+

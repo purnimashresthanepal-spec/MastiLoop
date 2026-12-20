@@ -3,11 +3,20 @@ import assert from 'node:assert/strict';
 import type { ImageStatus, SocialPost } from '../types';
 import {
   buildPostShareChatMessage,
+  buildReelShareChatMessage,
+  buildStoryReplyChatMessage,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
+  filterReelPosts,
   formatRelativeTime,
   isStatusExpired,
+  isVideoPostMedia,
+  MAX_POST_VIDEO_BYTES,
+  parseSavedPostIds,
   SOCIAL_LIMITS,
+  STORY_AUTO_ADVANCE_MS,
+  STORY_QUICK_REACTIONS,
+  toggleSavedPostId,
   validateCommentText,
   validatePostCaption,
   validateStatusCaption,
@@ -180,3 +189,97 @@ test('formatRelativeTime and buildPostShareChatMessage produce clean labels', ()
     /Maya.*Mountain sunrise/,
   );
 });
+
+test('isVideoPostMedia detects uploaded videos cleanly without flagging photos', () => {
+  assert.equal(MAX_POST_VIDEO_BYTES, 3 * 1024 * 1024);
+  assert.equal(isVideoPostMedia('https://res.cloudinary.com/demo/video/upload/v1/chat_videos/a.mp4'), true);
+  assert.equal(isVideoPostMedia('https://example.com/clip.webm?token=1', null), true);
+  assert.equal(isVideoPostMedia('data:video/mp4;base64,AAAA', null), true);
+  assert.equal(isVideoPostMedia('blob:https://app.local/123', 'local/chat_videos/guest'), true);
+  assert.equal(isVideoPostMedia('https://res.cloudinary.com/demo/image/upload/v1/posts/a.webp', 'posts/u1/a.webp'), false);
+  assert.equal(isVideoPostMedia('data:image/jpeg;base64,AAAA', null), false);
+  assert.equal(isVideoPostMedia('', ''), false);
+});
+
+test('saved post helpers and story reply formatters behave cleanly', () => {
+  assert.equal(STORY_AUTO_ADVANCE_MS, 6000);
+  assert.ok(STORY_QUICK_REACTIONS.includes('❤️'));
+  assert.deepEqual(parseSavedPostIds('["p1","p2","p1","",123]'), ['p1', 'p2']);
+  assert.deepEqual(parseSavedPostIds('{bad-json'), []);
+  assert.deepEqual(toggleSavedPostId(['p1'], 'p2'), ['p2', 'p1']);
+  assert.deepEqual(toggleSavedPostId(['p2', 'p1'], 'p2'), ['p1']);
+  assert.equal(
+    buildStoryReplyChatMessage({ text: '🔥', isReaction: true }),
+    'Reacted 🔥 to your story',
+  );
+  assert.equal(
+    buildStoryReplyChatMessage({ text: 'Amazing sunset!' }),
+    'Replied to your story: "Amazing sunset!"',
+  );
+});
+
+test('filterReelPosts selects only video posts sorted newest first and formats Reel shares', () => {
+  const samplePosts: SocialPost[] = [
+    {
+      id: 'photo-1',
+      authorUid: 'u1',
+      authorName: 'Maya',
+      authorInitials: 'MA',
+      avatarColor: '#6C4CF1',
+      regionLabel: 'Nepal',
+      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/posts/a.webp',
+      storagePath: 'posts/u1/a.webp',
+      caption: 'Photo',
+      visibility: 'public',
+      likesCount: 0,
+      commentsCount: 0,
+      createdAtMs: 5000,
+    },
+    {
+      id: 'reel-old',
+      authorUid: 'u1',
+      authorName: 'Maya',
+      authorInitials: 'MA',
+      avatarColor: '#6C4CF1',
+      regionLabel: 'Nepal',
+      imageUrl: 'https://res.cloudinary.com/demo/video/upload/v1/chat_videos/old.mp4',
+      storagePath: 'chat_videos/old.mp4',
+      caption: 'Old clip',
+      visibility: 'public',
+      likesCount: 1,
+      commentsCount: 0,
+      createdAtMs: 1000,
+    },
+    {
+      id: 'reel-new',
+      authorUid: 'u2',
+      authorName: 'Aarav',
+      authorInitials: 'AA',
+      avatarColor: '#22C7B8',
+      regionLabel: 'Nepal',
+      imageUrl: 'blob:https://app.local/reel-new',
+      storagePath: 'local/chat_videos/guest',
+      caption: 'Dance reel!',
+      visibility: 'public',
+      likesCount: 4,
+      commentsCount: 2,
+      createdAtMs: 4000,
+    },
+  ];
+
+  const reels = filterReelPosts(samplePosts);
+  assert.deepEqual(
+    reels.map((r) => r.id),
+    ['reel-new', 'reel-old'],
+  );
+  assert.equal(
+    buildReelShareChatMessage({ authorName: 'Aarav', caption: 'Dance reel!' }),
+    'Shared a Reel from Aarav: "Dance reel!"',
+  );
+  assert.equal(
+    buildReelShareChatMessage({ authorName: 'Aarav', caption: '   ' }),
+    'Shared a Reel from Aarav on MastiLoop',
+  );
+});
+
+

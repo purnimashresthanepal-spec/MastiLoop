@@ -1,4 +1,4 @@
-export type TabId = 'home' | 'explore' | 'play' | 'rooms' | 'inbox';
+export type TabId = 'home' | 'reels' | 'explore' | 'play' | 'rooms' | 'inbox';
 
 export type GameId =
   | 'world-quiz'

@@ -1,8 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, Globe, Trash2, Users, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Globe,
+  Pause,
+  Play,
+  Send,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import type { ImageStatus, StatusGroup, StatusViewerEntry } from '../../types';
-import { formatRelativeTime } from '../../utils/socialFeedLogic';
+import {
+  buildStoryReplyChatMessage,
+  formatRelativeTime,
+  STORY_AUTO_ADVANCE_MS,
+  STORY_QUICK_REACTIONS,
+} from '../../utils/socialFeedLogic';
 import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import { playPopSound } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
 import { PostMusicPill } from './PostMusicPill';
 
@@ -13,6 +30,7 @@ interface StoryViewerModalProps {
   onRecordView: (status: ImageStatus) => void;
   onDeleteStatus: (status: ImageStatus) => Promise<void>;
   onLoadViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
+  onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
 }
 
 export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
@@ -22,6 +40,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onRecordView,
   onDeleteStatus,
   onLoadViewers,
+  onReplyToStatus,
 }) => {
   const [index, setIndex] = useState(0);
   const [loadedStatusId, setLoadedStatusId] = useState<string | null>(null);
@@ -31,6 +50,21 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [loadingViewers, setLoadingViewers] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // IG/FB story playback controls
+  const [progress, setProgress] = useState(0);
+  const [manualPaused, setManualPaused] = useState(false);
+  const [holdingPause, setHoldingPause] = useState(false);
+  const [replyFocused, setReplyFocused] = useState(false);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [sentFeedback, setSentFeedback] = useState<string | null>(null);
+  const [floatingEmoji, setFloatingEmoji] = useState<{ emoji: string; key: number } | null>(null);
+
+  const holdTimerRef = useRef<number | null>(null);
+  const didHoldRef = useRef(false);
+  const lastTickRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
   const safeIndex = Math.max(0, Math.min(group.statuses.length - 1, index));
   const current = group.statuses[safeIndex];
   const isOwner = Boolean(selfUid && current?.authorUid === selfUid);
@@ -38,9 +72,36 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const { label: statusMusicLabel, cleanCaption: statusCleanCaption } =
     extractMusicTagFromCaption(current?.caption || '');
 
+  const isPaused =
+    manualPaused ||
+    holdingPause ||
+    showViewers ||
+    replyFocused ||
+    Boolean(replyDraft.trim()) ||
+    !imgLoaded;
+
+  const goNext = useCallback(() => {
+    if (safeIndex < group.statuses.length - 1) {
+      setIndex((i) => Math.min(group.statuses.length - 1, i + 1));
+    } else {
+      onClose();
+    }
+  }, [group.statuses.length, onClose, safeIndex]);
+
+  const goPrev = useCallback(() => {
+    if (safeIndex > 0) {
+      setIndex((i) => Math.max(0, i - 1));
+    } else {
+      setProgress(0);
+    }
+  }, [safeIndex]);
+
   useEffect(() => {
     setShowViewers(false);
     setViewers([]);
+    setProgress(0);
+    setManualPaused(false);
+    lastTickRef.current = null;
     const img = statusImgRef.current;
     if (current?.id && img && img.complete && img.naturalWidth > 0) {
       setLoadedStatusId(current.id);
@@ -50,21 +111,74 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   }, [current?.id, selfUid]);
 
+  // Smooth auto-advance timer (pauses cleanly when holding, typing, or viewing list)
+  useEffect(() => {
+    if (!current || isPaused) {
+      lastTickRef.current = null;
+      return;
+    }
+    let rafId = 0;
+    const step = (now: number) => {
+      if (lastTickRef.current === null) {
+        lastTickRef.current = now;
+      }
+      const delta = Math.max(0, now - lastTickRef.current);
+      lastTickRef.current = now;
+      setProgress((prev) => {
+        const next = prev + delta / STORY_AUTO_ADVANCE_MS;
+        if (next >= 1) {
+          window.setTimeout(goNext, 0);
+          return 1;
+        }
+        return next;
+      });
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [current, goNext, isPaused]);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
+      if (replyFocused) {
+        if (event.key === 'Escape') {
+          setReplyFocused(false);
+        }
+        return;
+      }
       if (event.key === 'Escape') {
         onClose();
-      } else if (event.key === 'ArrowRight' && safeIndex < group.statuses.length - 1) {
-        setIndex((i) => i + 1);
-      } else if (event.key === 'ArrowLeft' && safeIndex > 0) {
-        setIndex((i) => i - 1);
+      } else if (event.key === 'ArrowRight') {
+        goNext();
+      } else if (event.key === 'ArrowLeft') {
+        goPrev();
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        setManualPaused((p) => !p);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [group.statuses.length, onClose, safeIndex]);
+  }, [goNext, goPrev, onClose, replyFocused]);
 
   if (!current) return null;
+
+  const flashFeedback = (msg: string) => {
+    setSentFeedback(msg);
+    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setSentFeedback(null);
+    }, 1800);
+  };
 
   const handleToggleViewers = async () => {
     const next = !showViewers;
@@ -94,6 +208,74 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   };
 
+  const handleQuickReaction = async (emoji: string) => {
+    if (!onReplyToStatus || sendingReply) return;
+    setFloatingEmoji({ emoji, key: Date.now() });
+    playPopSound();
+    const text = buildStoryReplyChatMessage({ text: emoji, isReaction: true });
+    setSendingReply(true);
+    try {
+      await onReplyToStatus(current, text);
+      flashFeedback(`Sent ${emoji}`);
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleReplySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onReplyToStatus || sendingReply || !replyDraft.trim()) return;
+    const text = buildStoryReplyChatMessage({ text: replyDraft });
+    setSendingReply(true);
+    try {
+      await onReplyToStatus(current, text);
+      setReplyDraft('');
+      setReplyFocused(false);
+      playPopSound();
+      flashFeedback('Reply sent');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleStagePointerDown = () => {
+    didHoldRef.current = false;
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      didHoldRef.current = true;
+      setHoldingPause(true);
+    }, 180);
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (holdingPause || didHoldRef.current) {
+      setHoldingPause(false);
+      didHoldRef.current = false;
+      return;
+    }
+    if (showViewers || replyFocused) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+    if (ratio < 0.3) {
+      goPrev();
+    } else {
+      goNext();
+    }
+  };
+
+  const handleStagePointerCancel = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldingPause(false);
+    didHoldRef.current = false;
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black p-0 sm:bg-[#0E0B16]/90 sm:p-6 sm:backdrop-blur-sm"
@@ -104,7 +286,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     >
       <div className="relative h-dvh w-screen overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[840px] sm:w-full sm:max-w-[440px] sm:rounded-[24px] sm:border sm:border-white/15 sm:shadow-2xl">
         {/* Full-size background image */}
-        <div className="absolute inset-0 bg-black">
+        <div
+          onPointerDown={handleStagePointerDown}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerCancel}
+          onPointerLeave={handleStagePointerCancel}
+          className="absolute inset-0 bg-black select-none touch-manipulation"
+        >
           {!imgLoaded && (
             <div className="absolute inset-0 animate-pulse bg-white/10" />
           )}
@@ -113,12 +301,24 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             src={current.imageUrl}
             alt={statusCleanCaption || current.caption || `${group.authorName} status`}
             referrerPolicy="no-referrer"
+            draggable={false}
             onLoad={() => setLoadedStatusId(current.id)}
             className={`h-full w-full object-cover object-center transition-opacity duration-200 ${
               imgLoaded ? 'opacity-100' : 'opacity-0'
             }`}
           />
         </div>
+
+        {/* Floating emoji burst when reacting to a story */}
+        {floatingEmoji && (
+          <div
+            key={floatingEmoji.key}
+            aria-hidden="true"
+            className="story-emoji-float pointer-events-none fixed left-1/2 top-1/2 z-40 text-6xl drop-shadow-2xl sm:absolute"
+          >
+            {floatingEmoji.emoji}
+          </div>
+        )}
 
         {/* Readability gradients */}
         <div
@@ -127,24 +327,27 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/85 via-black/45 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/85 via-black/45 to-transparent"
         />
 
-        {/* Top overlay: progress segments + header */}
+        {/* Top overlay: animated progress segments + header */}
         <div className="absolute inset-x-0 top-0 z-20 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex gap-1.5 px-3 sm:px-4">
-            {group.statuses.map((st, i) => (
-              <div
-                key={st.id}
-                className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
-              >
+            {group.statuses.map((st, i) => {
+              const fillWidth =
+                i < safeIndex ? 100 : i === safeIndex ? Math.min(100, progress * 100) : 0;
+              return (
                 <div
-                  className={`h-full rounded-full transition-all ${
-                    i <= safeIndex ? 'w-full bg-white' : 'w-0 bg-white/40'
-                  }`}
-                />
-              </div>
-            ))}
+                  key={st.id}
+                  className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
+                >
+                  <div
+                    style={{ width: `${fillWidth}%` }}
+                    className="h-full rounded-full bg-white transition-[width] duration-75 ease-linear"
+                  />
+                </div>
+              );
+            })}
           </div>
 
           <div className="flex items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
@@ -177,6 +380,19 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setManualPaused((p) => !p)}
+                aria-label={manualPaused ? 'Play story' : 'Pause story'}
+                data-testid="toggle-story-pause"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-xs hover:bg-black/65"
+              >
+                {manualPaused ? (
+                  <Play className="h-4 w-4 fill-white" />
+                ) : (
+                  <Pause className="h-4 w-4" />
+                )}
+              </button>
               {isOwner && (
                 <button
                   type="button"
@@ -201,13 +417,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           </div>
         </div>
 
-        {/* Prev / Next arrows */}
+        {/* Desktop Prev / Next arrows */}
         {safeIndex > 0 && (
           <button
             type="button"
-            onClick={() => setIndex((i) => Math.max(0, i - 1))}
+            onClick={goPrev}
             aria-label="Previous status"
-            className="absolute left-2 top-1/2 z-20 -translate-y-1/2 inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xs hover:bg-black/70"
+            className="hidden sm:inline-flex absolute left-2 top-1/2 z-20 -translate-y-1/2 h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xs hover:bg-black/70"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -215,15 +431,22 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         {safeIndex < group.statuses.length - 1 && (
           <button
             type="button"
-            onClick={() => setIndex((i) => Math.min(group.statuses.length - 1, i + 1))}
+            onClick={goNext}
             aria-label="Next status"
-            className="absolute right-2 top-1/2 z-20 -translate-y-1/2 inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xs hover:bg-black/70"
+            className="hidden sm:inline-flex absolute right-2 top-1/2 z-20 -translate-y-1/2 h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xs hover:bg-black/70"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
         )}
 
-        {/* Bottom overlay: music pill, caption & viewers bar */}
+        {/* Sent feedback pill */}
+        {sentFeedback && (
+          <div className="pointer-events-none absolute left-1/2 bottom-36 z-30 -translate-x-1/2 rounded-full bg-white/95 px-4 py-1.5 text-xs font-bold text-[#201C2B] shadow-lg">
+            {sentFeedback}
+          </div>
+        )}
+
+        {/* Bottom overlay: music pill, caption, viewers bar OR IG/FB reply & reactions */}
         <div className="absolute inset-x-0 bottom-0 z-20 space-y-2.5 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {statusMusicLabel && (
             <div className="flex justify-center">
@@ -237,7 +460,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             </p>
           )}
 
-          {isOwner && (
+          {isOwner ? (
             <div className="space-y-2">
               <button
                 type="button"
@@ -285,6 +508,53 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 </div>
               )}
             </div>
+          ) : (
+            onReplyToStatus && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-1 px-1">
+                  {STORY_QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      disabled={sendingReply}
+                      onClick={() => void handleQuickReaction(emoji)}
+                      aria-label={`React ${emoji} to story`}
+                      data-testid={`story-react-${emoji}`}
+                      className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/35 text-xl backdrop-blur-xs transition-transform hover:scale-125 active:scale-95 disabled:opacity-50"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => void handleReplySubmit(e)}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={replyDraft}
+                    onChange={(e) => setReplyDraft(e.target.value)}
+                    onFocus={() => setReplyFocused(true)}
+                    onBlur={() => setReplyFocused(false)}
+                    maxLength={240}
+                    placeholder={`Reply to ${group.authorName}…`}
+                    data-testid="story-reply-input"
+                    className="min-h-[42px] min-w-0 flex-1 rounded-full border border-white/35 bg-black/45 px-4 text-sm text-white placeholder:text-white/70 backdrop-blur-md focus:border-white focus:outline-none"
+                  />
+                  {replyDraft.trim() && (
+                    <button
+                      type="submit"
+                      disabled={sendingReply}
+                      aria-label="Send story reply"
+                      data-testid="story-reply-send"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-white shadow-lg hover:bg-[#1567D3] disabled:opacity-60"
+                    >
+                      <Send className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </form>
+              </div>
+            )
           )}
         </div>
       </div>

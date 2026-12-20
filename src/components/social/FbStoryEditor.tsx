@@ -6,6 +6,7 @@ import {
   Crop,
   Globe,
   Loader2,
+  MessageSquareText,
   MoreHorizontal,
   Music,
   Pause,
@@ -18,6 +19,8 @@ import {
   Trash2,
   Type,
   Users,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
@@ -31,16 +34,23 @@ import {
   QUICK_LOOK_PRESETS,
   STICKER_CATEGORY_TABS,
   STICKER_EMOJI_CATEGORIES,
+  STICKER_SIZE_MAX,
+  STICKER_SIZE_MIN,
   TEXT_COLOR_SWATCHES,
   TEXT_GRADIENTS,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   buildCssFilterString,
+  clampPinchSize,
   clampTextPosition,
   formatStickerBadgeLabel,
   getBadgeVisualTokens,
   getMusicTrackById,
+  getPointerDistance,
   getTextFontById,
   getTextGradientById,
   isDarkHexColor,
+  isTapGesture,
   renderEditedPhotoToResult,
   type PhotoEditState,
   type PhotoMusicId,
@@ -57,16 +67,29 @@ import {
 } from '../../utils/musicSearch';
 import { ViralMusicPicker } from '../photo/ViralMusicPicker';
 import { playPopSound, playTapSound } from '../../utils/soundEffects';
+import { SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
 
-type StoryTool = 'music' | 'stickers' | 'text' | 'effects' | 'ai' | 'adjust' | 'rotate';
+type StoryTool =
+  | 'music'
+  | 'caption'
+  | 'stickers'
+  | 'text'
+  | 'effects'
+  | 'ai'
+  | 'adjust'
+  | 'rotate';
 
 interface FbStoryEditorProps {
-  sourceImage: ProcessedImageResult;
+  mode?: 'story' | 'post';
+  sourceImage?: ProcessedImageResult | null;
+  videoSource?: { file: File; previewUrl: string } | null;
+  initialCaption?: string;
   visibility: PostVisibility;
   onChangeVisibility: (next: PostVisibility) => void;
   onCancel: () => void;
   onShare: (result: {
-    image: ProcessedImageResult;
+    image?: ProcessedImageResult;
+    videoFile?: File;
     suggestedCaption?: string;
     musicId?: PhotoMusicId | null;
     musicLabel?: string | null;
@@ -83,17 +106,49 @@ const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: 
   { id: 'rotate', label: 'Rotate', icon: Crop },
 ];
 
+const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
+  [
+    { id: 'music', label: 'Music', icon: Music },
+    { id: 'caption', label: 'Caption', icon: MessageSquareText },
+    { id: 'stickers', label: 'Stickers', icon: Smile },
+    { id: 'text', label: 'Text', icon: Type },
+    { id: 'effects', label: 'Effects', icon: Sparkles },
+    { id: 'ai', label: 'AI Edit', icon: Wand2 },
+    { id: 'adjust', label: 'Adjust', icon: SlidersHorizontal },
+    { id: 'rotate', label: 'Rotate', icon: Crop },
+  ];
+
+const POST_VIDEO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
+  [
+    { id: 'music', label: 'Music', icon: Music },
+    { id: 'caption', label: 'Caption', icon: MessageSquareText },
+  ];
+
 export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
-  sourceImage,
+  mode = 'story',
+  sourceImage = null,
+  videoSource = null,
+  initialCaption = '',
   visibility,
   onChangeVisibility,
   onCancel,
   onShare,
 }) => {
+  const isPostMode = mode === 'post';
+  const isVideoMode = Boolean(videoSource);
+  const availableTools = isVideoMode
+    ? POST_VIDEO_TOOLS
+    : isPostMode
+      ? POST_PHOTO_TOOLS
+      : STORY_TOOLS;
+
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
+  const [captionText, setCaptionText] = useState(initialCaption);
+  const [videoMuted, setVideoMuted] = useState(false);
   const [activeTool, setActiveTool] = useState<StoryTool | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
 
   // Music state
   const [playingMusicId, setPlayingMusicId] = useState<PhotoMusicId | null>(null);
@@ -110,10 +165,27 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiCaption, setAiCaption] = useState<string | null>(null);
 
-  // Drag refs
+  // Drag & multi-touch pinch refs
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const draggingTextRef = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const textGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    moved: boolean;
+    pinched: boolean;
+  } | null>(null);
+  const pinchRef = useRef<{
+    target: 'text' | 'sticker';
+    stickerId: string | null;
+    startDist: number;
+    startSize: number;
+  } | null>(null);
   const draggingStickerRef = useRef<{ id: string } | null>(null);
+  const [isTextActive, setIsTextActive] = useState(false);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -143,6 +215,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     const ok = playAmbientMusic(musicId);
     setPlayingMusicId(ok ? musicId : null);
     setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
+    if (isVideoMode && ok) setVideoMuted(true);
   };
 
   const handleToggleExternal = (track: ExternalSongTrack) => {
@@ -162,6 +235,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       onError: () => setPlayingExternalId(null),
     });
     setPlayingExternalId(started ? track.id : null);
+    if (isVideoMode && started) setVideoMuted(true);
   };
 
   const handleAddEmojiSticker = (emoji: string) => {
@@ -201,6 +275,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   };
 
   const handleRunAi = async () => {
+    if (!sourceImage) return;
     setAiLoading(true);
     setAiError(null);
     try {
@@ -244,39 +319,195 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     return clampTextPosition((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height);
   };
 
+  const handlePointerToRawNormalized = (clientX: number, clientY: number) => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: (clientX - rect.left) / rect.width,
+      y: (clientY - rect.top) / rect.height,
+    };
+  };
+
+  const startPinchIfPossible = () => {
+    if (isVideoMode) return;
+    const pts = Array.from(stagePointersRef.current.values());
+    if (pts.length < 2) return;
+    const dist = getPointerDistance(pts[0], pts[1]);
+    if (dist <= 0) return;
+
+    draggingStickerRef.current = null;
+    if (textGestureRef.current) {
+      textGestureRef.current.pinched = true;
+    }
+
+    if (selectedStickerId) {
+      const stk = edit.stickers.find((item) => item.id === selectedStickerId);
+      if (stk) {
+        pinchRef.current = {
+          target: 'sticker',
+          stickerId: stk.id,
+          startDist: dist,
+          startSize: stk.size,
+        };
+        return;
+      }
+    }
+
+    if (edit.overlayText.trim()) {
+      pinchRef.current = {
+        target: 'text',
+        stickerId: null,
+        startDist: dist,
+        startSize: edit.textSize,
+      };
+      setIsTextActive(true);
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    stagePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (stagePointersRef.current.size >= 2) {
+      startPinchIfPossible();
+    }
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stagePointersRef.current.has(e.pointerId)) {
+      stagePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (stagePointersRef.current.size >= 2 && pinchRef.current) {
+      const pts = Array.from(stagePointersRef.current.values());
+      const dist = getPointerDistance(pts[0], pts[1]);
+      const activePinch = pinchRef.current;
+      if (activePinch.target === 'sticker' && activePinch.stickerId) {
+        const nextSize = clampPinchSize(
+          activePinch.startSize,
+          activePinch.startDist,
+          dist,
+          STICKER_SIZE_MIN,
+          STICKER_SIZE_MAX,
+        );
+        setEdit((prev) => ({
+          ...prev,
+          stickers: prev.stickers.map((item) =>
+            item.id === activePinch.stickerId ? { ...item, size: nextSize } : item,
+          ),
+        }));
+      } else {
+        const nextSize = clampPinchSize(
+          activePinch.startSize,
+          activePinch.startDist,
+          dist,
+          TEXT_SIZE_MIN,
+          TEXT_SIZE_MAX,
+        );
+        setEdit((prev) => ({ ...prev, textSize: nextSize }));
+      }
+      return;
+    }
+
+    const textGesture = textGestureRef.current;
+    if (
+      stagePointersRef.current.size === 1 &&
+      textGesture &&
+      textGesture.pointerId === e.pointerId &&
+      !textGesture.pinched
+    ) {
+      const dx = e.clientX - textGesture.startX;
+      const dy = e.clientY - textGesture.startY;
+      if (!textGesture.moved && !isTapGesture(dx, dy, 8)) {
+        textGesture.moved = true;
+        setIsTextActive(true);
+      }
+      if (textGesture.moved) {
+        const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
+        if (!raw) return;
+        const clamped = clampTextPosition(raw.x + textGesture.offsetX, raw.y + textGesture.offsetY);
+        setEdit((prev) => ({ ...prev, textX: clamped.x, textY: clamped.y }));
+      }
+    }
+  };
+
+  const handleStagePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const hadPointer = stagePointersRef.current.delete(e.pointerId);
+    if (stagePointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+
+    if (draggingStickerRef.current && stagePointersRef.current.size === 0) {
+      draggingStickerRef.current = null;
+    }
+
+    const textGesture = textGestureRef.current;
+    if (hadPointer && textGesture && textGesture.pointerId === e.pointerId) {
+      if (!textGesture.moved && !textGesture.pinched && e.type === 'pointerup') {
+        setActiveTool('text');
+        playTapSound();
+      }
+      textGestureRef.current = null;
+    }
+
+    if (stagePointersRef.current.size === 0) {
+      setIsTextActive(false);
+    }
+  };
+
   const handleShareClick = async () => {
     if (sharing) return;
+    if (!videoSource && !sourceImage) return;
     setSharing(true);
+    setShareError(null);
     stopAllMusic();
     const resolvedMusicLabel = selectedExternalSong
       ? formatSongBadgeLabel(selectedExternalSong.title, selectedExternalSong.artist)
       : null;
+    const resolvedCaption = isPostMode
+      ? captionText.trim() || aiCaption || edit.overlayText || undefined
+      : aiCaption || edit.overlayText || undefined;
+
     try {
-      const rendered = await renderEditedPhotoToResult({
-        sourceDataUrl: sourceImage.previewDataUrl,
-        editState: { ...edit, musicLabel: resolvedMusicLabel },
-        maxDimension: 1280,
-      });
+      if (videoSource) {
+        await onShare({
+          videoFile: videoSource.file,
+          suggestedCaption: resolvedCaption,
+          musicId: resolvedMusicLabel ? null : edit.musicId,
+          musicLabel: resolvedMusicLabel,
+        });
+        return;
+      }
+
+      if (!sourceImage) return;
+      let rendered = sourceImage;
+      try {
+        rendered = await renderEditedPhotoToResult({
+          sourceDataUrl: sourceImage.previewDataUrl,
+          editState: { ...edit, musicLabel: resolvedMusicLabel },
+          maxDimension: 1280,
+        });
+      } catch {
+        rendered = sourceImage;
+      }
+
       await onShare({
         image: rendered,
-        suggestedCaption: aiCaption || edit.overlayText || undefined,
+        suggestedCaption: resolvedCaption,
         musicId: resolvedMusicLabel ? null : edit.musicId,
         musicLabel: resolvedMusicLabel,
       });
-    } catch {
-      await onShare({
-        image: sourceImage,
-        suggestedCaption: aiCaption || edit.overlayText || undefined,
-        musicId: resolvedMusicLabel ? null : edit.musicId,
-        musicLabel: resolvedMusicLabel,
-      });
+    } catch (error) {
+      setShareError(
+        error instanceof Error ? error.message : 'Unable to share right now. Please try again.',
+      );
     } finally {
       setSharing(false);
     }
   };
 
+  if (!videoSource && !sourceImage) return null;
+
   const attachedTrack = getMusicTrackById(edit.musicId);
-  const cssFilter = buildCssFilterString(edit);
+  const cssFilter = isVideoMode ? undefined : buildCssFilterString(edit);
   const activeTextFont = getTextFontById(edit.textFont);
   const activeTextGradient = getTextGradientById(edit.textGradient);
   const isPlayingCurrent = selectedExternalSong
@@ -287,32 +518,48 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Create story"
-      data-testid="fb-story-editor"
+      aria-label={isPostMode ? 'Create post' : 'Create story'}
+      data-testid={isPostMode ? 'fb-post-editor' : 'fb-story-editor'}
       className="fixed inset-0 z-[9999] flex h-dvh w-screen flex-col overflow-hidden bg-black text-white"
     >
-      {/* Full-bleed Photo Canvas with rounded bottom corners like Facebook Story */}
+      {/* Full-bleed Photo/Video Canvas with rounded bottom corners like Facebook Story */}
       <div
         ref={stageRef}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerEnd}
+        onPointerCancel={handleStagePointerEnd}
         onClick={() => {
           setMenuOpen(false);
           setSelectedStickerId(null);
         }}
-        className="relative flex-1 overflow-hidden rounded-b-[26px] bg-black"
+        className="relative flex-1 touch-none overflow-hidden rounded-b-[26px] bg-black"
       >
-        <img
-          src={sourceImage.previewDataUrl}
-          alt="Story preview"
-          draggable={false}
-          style={{
-            filter: cssFilter,
-            transform: `rotate(${edit.rotationDeg}deg) scaleX(${edit.flipX ? -1 : 1})`,
-          }}
-          className="h-full w-full object-cover object-center select-none transition-[filter] duration-150"
-        />
+        {videoSource ? (
+          <video
+            ref={videoRef}
+            src={videoSource.previewUrl}
+            playsInline
+            autoPlay
+            loop
+            muted={videoMuted}
+            className="h-full w-full object-cover object-center select-none"
+          />
+        ) : (
+          <img
+            src={sourceImage!.previewDataUrl}
+            alt={isPostMode ? 'Post preview' : 'Story preview'}
+            draggable={false}
+            style={{
+              filter: cssFilter,
+              transform: `rotate(${edit.rotationDeg}deg) scaleX(${edit.flipX ? -1 : 1})`,
+            }}
+            className="h-full w-full object-cover object-center select-none transition-[filter] duration-150"
+          />
+        )}
 
-        {/* Warmth & Vignette subtle live overlays */}
-        {edit.warmth !== 0 && (
+        {/* Warmth & Vignette subtle live overlays (photo only) */}
+        {!isVideoMode && edit.warmth !== 0 && (
           <div
             aria-hidden="true"
             style={{
@@ -325,7 +572,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             className="pointer-events-none absolute inset-0"
           />
         )}
-        {edit.vignette > 0 && (
+        {!isVideoMode && edit.vignette > 0 && (
           <div
             aria-hidden="true"
             style={{
@@ -338,20 +585,18 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           />
         )}
 
-        {/* Placed stickers */}
-        {edit.stickers.map((s) => {
+        {/* Placed stickers (photo only) */}
+        {!isVideoMode && edit.stickers.map((s) => {
           const isSelected = selectedStickerId === s.id;
           return (
             <div
               key={s.id}
-              onPointerDown={(e) => {
-                e.stopPropagation();
+              onPointerDown={() => {
                 setSelectedStickerId(s.id);
                 draggingStickerRef.current = { id: s.id };
-                e.currentTarget.setPointerCapture(e.pointerId);
               }}
               onPointerMove={(e) => {
-                if (draggingStickerRef.current?.id !== s.id) return;
+                if (draggingStickerRef.current?.id !== s.id || stagePointersRef.current.size >= 2) return;
                 const pos = handlePointerToNormalized(e.clientX, e.clientY);
                 if (!pos) return;
                 setEdit((prev) => ({
@@ -416,22 +661,35 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           );
         })}
 
-        {/* Draggable overlay text */}
-        {edit.overlayText.trim() && (
+        {/* Tap-to-edit, draggable, pinch-zoomable overlay text (photo only) */}
+        {!isVideoMode && edit.overlayText.trim() && (
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Edit or move text"
+            data-testid="photo-overlay-text"
             onPointerDown={(e) => {
-              e.stopPropagation();
-              draggingTextRef.current = true;
-              e.currentTarget.setPointerCapture(e.pointerId);
+              const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
+              if (stagePointersRef.current.size === 0) {
+                textGestureRef.current = {
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  offsetX: raw ? edit.textX - raw.x : 0,
+                  offsetY: raw ? edit.textY - raw.y : 0,
+                  moved: false,
+                  pinched: false,
+                };
+              } else if (textGestureRef.current) {
+                textGestureRef.current.pinched = true;
+              }
             }}
-            onPointerMove={(e) => {
-              if (!draggingTextRef.current) return;
-              const pos = handlePointerToNormalized(e.clientX, e.clientY);
-              if (!pos) return;
-              setEdit((prev) => ({ ...prev, textX: pos.x, textY: pos.y }));
-            }}
-            onPointerUp={() => {
-              draggingTextRef.current = false;
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveTool('text');
+                playTapSound();
+              }
             }}
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -453,7 +711,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 ? '0 2px 10px rgba(255,255,255,0.45)'
                 : '0 2px 12px rgba(0,0,0,0.65)',
             }}
-            className="absolute z-10 max-w-[88%] cursor-grab touch-none select-none whitespace-nowrap text-center leading-tight active:cursor-grabbing"
+            className={`absolute z-10 max-w-[92%] cursor-grab touch-none select-none whitespace-nowrap rounded-xl px-2 py-0.5 text-center leading-tight active:cursor-grabbing ${
+              isTextActive || activeTool === 'text' ? 'ring-1 ring-dashed ring-white/75' : ''
+            }`}
           >
             {edit.overlayText}
           </div>
@@ -470,7 +730,10 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         />
 
         {/* Floating Top Bar: < back | Music Pill | ... menu */}
-        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
+        >
           <button
             type="button"
             onClick={() => {
@@ -547,7 +810,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 e.stopPropagation();
                 setMenuOpen((o) => !o);
               }}
-              aria-label="Story options"
+              aria-label={isPostMode ? 'Post options' : 'Story options'}
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/30 text-white backdrop-blur-xs hover:bg-black/50"
             >
               <MoreHorizontal className="h-5 w-5" />
@@ -564,6 +827,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                     setSelectedExternalSong(null);
                     setEdit(DEFAULT_PHOTO_EDIT_STATE);
                     setAiCaption(null);
+                    setShareError(null);
+                    if (isPostMode) setCaptionText('');
                     setMenuOpen(false);
                     playTapSound();
                   }}
@@ -577,10 +842,49 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           </div>
         </div>
 
+        {/* Floating error pill if share fails */}
+        {shareError && (
+          <div
+            role="alert"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-x-4 top-[max(4.75rem,calc(env(safe-area-inset-top)+4rem))] z-30 flex items-center justify-between gap-2 rounded-2xl border border-[#FF9A9E]/40 bg-[#3B1218]/90 px-3.5 py-2 text-xs font-medium text-[#FFD9DB] shadow-lg backdrop-blur-md"
+          >
+            <span className="min-w-0 flex-1">{shareError}</span>
+            <button
+              type="button"
+              onClick={() => setShareError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded-full p-1 hover:bg-white/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Floating subtle caption preview pill when user added a post caption */}
+        {isPostMode && captionText.trim() && !activeTool && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveTool('caption');
+              playTapSound();
+            }}
+            className="absolute inset-x-4 bottom-[5.8rem] z-20 mx-auto line-clamp-2 max-w-[90%] rounded-2xl bg-black/45 px-3.5 py-2 text-left text-xs font-medium text-white shadow backdrop-blur-sm hover:bg-black/60"
+          >
+            {captionText.trim()}
+          </button>
+        )}
+
         {/* Floating Bottom Circular Icon Row (FB exact style!) */}
         {!activeTool && (
-          <div className="absolute inset-x-0 bottom-3 z-20 flex items-center gap-3 overflow-x-auto px-3.5 pb-1">
-            {STORY_TOOLS.map((tool) => {
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute inset-x-0 bottom-3 z-20 flex touch-pan-x items-center gap-3 overflow-x-auto px-3.5 pb-1"
+          >
+            {availableTools.map((tool) => {
               const Icon = tool.icon;
               return (
                 <button
@@ -602,18 +906,44 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 </button>
               );
             })}
+
+            {isVideoMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setVideoMuted((muted) => !muted);
+                  playTapSound();
+                }}
+                aria-pressed={videoMuted}
+                className="flex min-w-[54px] shrink-0 flex-col items-center gap-1.5 text-center transition-transform active:scale-95"
+              >
+                <span className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white shadow-md backdrop-blur-sm hover:bg-black/65">
+                  {videoMuted ? (
+                    <VolumeX className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="h-5 w-5" aria-hidden="true" />
+                  )}
+                </span>
+                <span className="text-[11px] font-medium text-white drop-shadow-sm whitespace-nowrap">
+                  {videoMuted ? 'Muted' : 'Sound'}
+                </span>
+              </button>
+            )}
           </div>
         )}
 
         {/* Pop-up Tool Drawer Sheet (only visible when a tool button is tapped!) */}
         {activeTool && (
           <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerMove={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-0 z-30 flex max-h-[54%] flex-col rounded-t-[24px] border-t border-white/15 bg-[#151122]/95 px-4 pt-3 pb-4 shadow-2xl backdrop-blur-xl"
+            className="absolute inset-x-0 bottom-0 z-30 flex max-h-[54%] touch-auto flex-col rounded-t-[24px] border-t border-white/15 bg-[#151122]/95 px-4 pt-3 pb-4 shadow-2xl backdrop-blur-xl"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-white capitalize">
-                {STORY_TOOLS.find((t) => t.id === activeTool)?.label}
+                {availableTools.find((t) => t.id === activeTool)?.label}
               </span>
               <button
                 type="button"
@@ -666,7 +996,28 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 />
               )}
 
-              {activeTool === 'stickers' && (
+              {activeTool === 'caption' && (
+                <div className="space-y-2">
+                  <textarea
+                    rows={3}
+                    maxLength={SOCIAL_LIMITS.POST_CAPTION_MAX}
+                    value={captionText}
+                    onChange={(e) => setCaptionText(e.target.value)}
+                    placeholder="Write a caption for your post…"
+                    data-testid="post-editor-caption-input"
+                    autoFocus
+                    className="w-full resize-none rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/50 focus:border-[#22C7B8] focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-white/60">
+                    <span>{isVideoMode ? 'Short clip ready to share' : 'Caption appears below your photo'}</span>
+                    <span className="tabular-nums">
+                      {captionText.length}/{SOCIAL_LIMITS.POST_CAPTION_MAX}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {activeTool === 'stickers' && !isVideoMode && (
                 <div className="space-y-2.5">
                   <div className="flex gap-1.5 overflow-x-auto pb-1">
                     {STICKER_CATEGORY_TABS.map((cat) => (
@@ -746,14 +1097,28 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
               {activeTool === 'text' && (
                 <div className="space-y-3">
-                  <input
-                    type="text"
-                    value={edit.overlayText}
-                    onChange={(e) => setEdit((prev) => ({ ...prev, overlayText: e.target.value }))}
-                    placeholder="Type story text… (drag it on photo)"
-                    maxLength={80}
-                    className="w-full rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/50 focus:border-[#22C7B8] focus:outline-none"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={edit.overlayText}
+                      onChange={(e) => setEdit((prev) => ({ ...prev, overlayText: e.target.value }))}
+                      placeholder="Type text… (tap to edit, drag to move, pinch to zoom)"
+                      maxLength={80}
+                      autoFocus
+                      data-testid="photo-text-editor-input"
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/50 focus:border-[#22C7B8] focus:outline-none"
+                    />
+                    {edit.overlayText && (
+                      <button
+                        type="button"
+                        aria-label="Remove text"
+                        onClick={() => setEdit((prev) => ({ ...prev, overlayText: '' }))}
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-[#FF9A9E] hover:bg-white/20"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                     {PHOTO_TEXT_FONTS.map((f) => (
                       <button
@@ -807,19 +1172,25 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                     <span>Size</span>
                     <input
                       type="range"
-                      min={16}
-                      max={64}
+                      min={TEXT_SIZE_MIN}
+                      max={TEXT_SIZE_MAX}
                       value={edit.textSize}
                       onChange={(e) =>
                         setEdit((prev) => ({ ...prev, textSize: Number(e.target.value) }))
                       }
                       className="flex-1 accent-[#22C7B8]"
                     />
+                    <span className="w-9 text-right tabular-nums text-white/80">
+                      {edit.textSize}px
+                    </span>
                   </label>
+                  <p className="text-[11px] text-white/55">
+                    Tap text to edit · Drag to move · Pinch with 2 fingers to resize
+                  </p>
                 </div>
               )}
 
-              {activeTool === 'effects' && (
+              {activeTool === 'effects' && sourceImage && !isVideoMode && (
                 <div className="flex gap-2.5 overflow-x-auto pb-1">
                   {PHOTO_FILTERS.map((preset) => {
                     const active = edit.filterId === preset.id;
