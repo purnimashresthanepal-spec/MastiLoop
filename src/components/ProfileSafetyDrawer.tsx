@@ -14,10 +14,13 @@ import {
   Film,
   Flame,
   ImagePlus,
+  LifeBuoy,
   Lock,
   LogOut,
   MessageCircle,
   Play,
+  Send,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -96,6 +99,8 @@ import {
   type AppTextSize,
   type UserAppSettings,
 } from '../utils/userSettings';
+import { submitSupportTicket } from '../services/adminService';
+import type { SupportCategory } from '../utils/adminLogic';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
 
@@ -112,6 +117,8 @@ interface ProfileSafetyDrawerProps {
   reports: SafetyReport[];
   onClose: () => void;
   onOpenExplore?: () => void;
+  isStaffAccount?: boolean;
+  onOpenAdmin?: () => void;
   onGoogleSignIn: () => Promise<void>;
   onOpenAuthPage?: () => void;
   onSignOut: () => Promise<void>;
@@ -132,6 +139,8 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   reports,
   onClose,
   onOpenExplore,
+  isStaffAccount = false,
+  onOpenAdmin,
   onGoogleSignIn,
   onOpenAuthPage,
   onSignOut,
@@ -160,6 +169,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [supportCategory, setSupportCategory] = useState<SupportCategory>('feedback');
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportNotice, setSupportNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(() => isSoundEffectsEnabled());
   const [reactionSoundsEnabled, setReactionSoundsEnabledState] = useState(() =>
     isReactionSoundsEnabled(),
@@ -542,7 +556,13 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
           {section === 'profile' && (
             <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-5">
               <div className="rounded-2xl border border-[#E7E3F3] bg-white overflow-hidden">
-                <div className="relative h-28 sm:h-32 w-full bg-gradient-to-r from-[#6C4CF1] via-[#8368F7] to-[#22C7B8]">
+                <div className="relative aspect-[16/5] min-h-[116px] max-h-[168px] w-full bg-gradient-to-r from-[#6C4CF1] via-[#8368F7] to-[#22C7B8]">
+                  {!profile.coverPhotoURL && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(255,255,255,0.22),transparent_55%),radial-gradient(circle_at_85%_80%,rgba(255,255,255,0.18),transparent_45%)]"
+                    />
+                  )}
                   {profile.coverPhotoURL && !coverFailed && (
                     <>
                       {!coverLoaded && (
@@ -964,6 +984,30 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
           {section === 'settings' && (
             <div className="space-y-5">
+              {isStaffAccount && onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  data-testid="settings-open-admin"
+                  className="flex min-h-[60px] w-full items-center justify-between gap-3 rounded-2xl border border-[#C9C1F6] bg-[#F3F0FF] px-4 py-3 text-left transition-colors hover:bg-[#EAE4FF]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#6C4CF1] text-white">
+                      <Shield className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <span className="block text-sm font-bold text-[#201C2B]">
+                        Admin Dashboard
+                      </span>
+                      <span className="block truncate text-xs text-[#5A4B9B]">
+                        Moderation, users, analytics &amp; system controls
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#5A4B9B]" aria-hidden="true" />
+                </button>
+              )}
+
               {/* Discovery & Explore */}
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
                 <div>
@@ -1802,6 +1846,96 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       </div>
                     ))}
                   </div>
+                )}
+              </div>
+
+              <div className="border-t border-[#EFEBF9] pt-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <LifeBuoy className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold text-[#201C2B]">Support &amp; Feedback</h3>
+                </div>
+                {!authUser?.emailVerified ? (
+                  <p className="text-xs text-[#716D7D]">
+                    Sign in with a verified account to send feedback, recovery requests, or support tickets.
+                  </p>
+                ) : (
+                  <form
+                    className="space-y-2.5 rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-3.5"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const cleanMsg = supportMessage.trim();
+                      if (cleanMsg.length < 8) {
+                        setSupportNotice({ tone: 'err', text: 'Please describe your request (at least 8 characters).' });
+                        return;
+                      }
+                      setSupportBusy(true);
+                      setSupportNotice(null);
+                      try {
+                        await submitSupportTicket({
+                          userUid: authUser.uid,
+                          userName: profile.displayName || authUser.displayName || 'Member',
+                          userEmail: authUser.email || '',
+                          category: supportCategory,
+                          subject: supportSubject.trim() || `${supportCategory.replace('_', ' ')} request`,
+                          message: cleanMsg,
+                        });
+                        setSupportSubject('');
+                        setSupportMessage('');
+                        setSupportNotice({ tone: 'ok', text: 'Ticket submitted. Our team will review it soon.' });
+                      } catch {
+                        setSupportNotice({ tone: 'err', text: 'Could not submit right now. Please try again.' });
+                      } finally {
+                        setSupportBusy(false);
+                      }
+                    }}
+                  >
+                    <select
+                      aria-label="Support category"
+                      value={supportCategory}
+                      onChange={(e) => setSupportCategory(e.target.value as SupportCategory)}
+                      className="min-h-[40px] w-full rounded-xl border border-[#DDD7EE] bg-white px-3 text-sm text-[#201C2B]"
+                    >
+                      <option value="feedback">Feedback &amp; suggestion</option>
+                      <option value="support">Technical support</option>
+                      <option value="account_recovery">Account recovery</option>
+                      <option value="ban_appeal">Moderation appeal</option>
+                      <option value="contact">Contact team</option>
+                    </select>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="Short subject"
+                      value={supportSubject}
+                      onChange={(e) => setSupportSubject(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[#DDD7EE] bg-white px-3 text-sm text-[#201C2B] placeholder:text-[#9A95A8]"
+                    />
+                    <textarea
+                      rows={3}
+                      maxLength={1200}
+                      required
+                      placeholder="Describe how we can help…"
+                      value={supportMessage}
+                      onChange={(e) => setSupportMessage(e.target.value)}
+                      className="w-full rounded-xl border border-[#DDD7EE] bg-white px-3 py-2 text-sm text-[#201C2B] placeholder:text-[#9A95A8]"
+                    />
+                    {supportNotice && (
+                      <p
+                        className={`text-xs font-medium ${
+                          supportNotice.tone === 'ok' ? 'text-[#175B40]' : 'text-[#D93D43]'
+                        }`}
+                      >
+                        {supportNotice.text}
+                      </p>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={supportBusy}
+                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
+                    >
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      {supportBusy ? 'Sending…' : 'Submit request'}
+                    </button>
+                  </form>
                 )}
               </div>
 

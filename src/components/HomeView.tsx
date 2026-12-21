@@ -72,6 +72,7 @@ interface HomeViewProps {
     imageResult?: ProcessedImageResult;
     videoFile?: File;
     videoPreviewUrl?: string;
+    thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;

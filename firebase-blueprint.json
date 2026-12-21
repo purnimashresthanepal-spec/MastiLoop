@@ -147,6 +147,25 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of latest update."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "suspended", "banned", "pending_review"],
+          "description": "Optional admin-controlled account moderation status."
+        },
+        "suspendedUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional expiration timestamp for temporary suspension."
+        },
+        "moderationReason": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional admin moderation note explaining status or warning."
+        },
+        "warningCount": {
+          "type": "integer",
+          "description": "Optional count of moderation warnings issued to this user."
         }
       },
       "required": [
@@ -1422,7 +1441,7 @@
         },
         "targetType": {
           "type": "string",
-          "enum": ["person", "room", "message", "post"],
+          "enum": ["person", "room", "message", "post", "comment", "story"],
           "description": "Kind of reported target."
         },
         "targetId": {
@@ -1449,13 +1468,33 @@
         },
         "status": {
           "type": "string",
-          "enum": ["submitted"],
-          "description": "Immutable initial submission status."
+          "enum": ["submitted", "pending", "reviewing", "resolved", "rejected"],
+          "description": "Report workflow status managed by moderators."
+        },
+        "assignedModeratorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional UID of assigned moderator."
+        },
+        "decision": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional moderation decision summary."
+        },
+        "internalNotes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional internal notes visible only to moderation staff."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of report submission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp of latest moderation update."
         }
       },
       "required": [
@@ -1565,6 +1604,26 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of latest update."
+        },
+        "moderationStatus": {
+          "type": "string",
+          "enum": ["active", "removed"],
+          "description": "Optional moderation visibility status."
+        },
+        "moderatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional timestamp when post was moderated."
+        },
+        "moderatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional UID of moderator who acted on this post."
+        },
+        "moderationReason": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional reason for post removal or restoration."
         }
       },
       "required": [
@@ -1769,6 +1828,26 @@
           "type": "string",
           "format": "date-time",
           "description": "Expiration timestamp (24 hours after creation)."
+        },
+        "moderationStatus": {
+          "type": "string",
+          "enum": ["active", "removed"],
+          "description": "Optional moderation visibility status."
+        },
+        "moderatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional timestamp when story was moderated."
+        },
+        "moderatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional UID of moderator who acted on this story."
+        },
+        "moderationReason": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional reason for story removal."
         }
       },
       "required": [
@@ -2072,6 +2151,269 @@
         }
       },
       "required": ["id", "sessionId", "senderUid", "senderName", "text", "matched", "createdAt"]
+    },
+    "AdminRoleRecord": {
+      "title": "AdminRoleRecord",
+      "description": "Server/rules-verified RBAC staff role record stored at /admins/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin", "moderator", "support_agent"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "type": "array",
+          "description": "Up to 20 scoped capability keys."
+        },
+        "assignedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "permissions", "assignedByUid", "createdAt", "updatedAt"]
+    },
+    "ModerationAuditLog": {
+      "title": "ModerationAuditLog",
+      "description": "Immutable admin/moderator action log stored at /moderationActions/{actionId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "adminRole": {
+          "type": "string",
+          "enum": ["super_admin", "admin", "moderator", "support_agent"]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["user", "post", "story", "comment", "report", "support_ticket", "admin", "announcement", "settings", "session"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "result": {
+          "type": "string",
+          "enum": ["success", "failed", "warning"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "adminUid", "adminEmail", "adminRole", "action", "targetType", "targetId", "details", "result", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Support, feedback, recovery, and ban appeal ticket stored at /supportTickets/{ticketId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "category": {
+          "type": "string",
+          "enum": ["feedback", "support", "account_recovery", "ban_appeal", "contact"]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "resolved", "closed"]
+        },
+        "assignedToUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "resolutionNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userUid", "userName", "userEmail", "category", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "AdminAnnouncement": {
+      "title": "AdminAnnouncement",
+      "description": "Platform notification/announcement record stored at /adminAnnouncements/{announcementId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "audience": {
+          "type": "string",
+          "enum": ["all", "active_today", "moderators", "nepal", "worldwide"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "archived"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["info", "important", "critical"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "createdByUid", "title", "body", "audience", "status", "priority", "createdAt", "updatedAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Super-admin controlled runtime platform configuration at /systemSettings/appConfig.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["appConfig"]
+        },
+        "maintenanceMode": {
+          "type": "boolean"
+        },
+        "allowNewRegistrations": {
+          "type": "boolean"
+        },
+        "allowPublicPosts": {
+          "type": "boolean"
+        },
+        "allowStories": {
+          "type": "boolean"
+        },
+        "allowVoiceVideoCalls": {
+          "type": "boolean"
+        },
+        "reportAutoReviewThreshold": {
+          "type": "integer"
+        },
+        "supportEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "announcementBanner": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "maintenanceMode", "allowNewRegistrations", "allowPublicPosts", "allowStories", "allowVoiceVideoCalls", "reportAutoReviewThreshold", "supportEmail", "announcementBanner", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -2182,6 +2524,26 @@
     "/gameSessions/{sessionId}/guesses/{guessId}": {
       "schema": "GameGuess",
       "description": "Live Draw & Guess guesses and hints inside a friend game session."
+    },
+    "/admins/{uid}": {
+      "schema": "AdminRoleRecord",
+      "description": "RBAC staff role assignments (Super Admin managed only)."
+    },
+    "/moderationActions/{actionId}": {
+      "schema": "ModerationAuditLog",
+      "description": "Immutable admin and moderator activity audit logs."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": "SupportTicket",
+      "description": "Support requests, feedback, recovery, and ban appeal tickets."
+    },
+    "/adminAnnouncements/{announcementId}": {
+      "schema": "AdminAnnouncement",
+      "description": "Platform announcements and notifications managed by admins."
+    },
+    "/systemSettings/{docId}": {
+      "schema": "SystemSettings",
+      "description": "Global platform configuration (/systemSettings/appConfig)."
     }
   }
 }

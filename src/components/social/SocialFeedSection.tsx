@@ -26,6 +26,7 @@ import { compressImageFileToBlob, type ProcessedImageResult } from '../../servic
 import { subscribeToPostComments } from '../../services/socialService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
 import {
+  extractThumbnailFromCaption,
   formatRelativeTime,
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
@@ -36,6 +37,11 @@ import {
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import {
+  loadUserAppSettings,
+  subscribeUserAppSettings,
+  type UserAppSettings,
+} from '../../utils/userSettings';
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 import { PostMusicPill } from './PostMusicPill';
@@ -57,6 +63,7 @@ interface SocialFeedSectionProps {
     imageResult?: ProcessedImageResult;
     videoFile?: File;
     videoPreviewUrl?: string;
+    thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;
@@ -93,10 +100,21 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onOpenReels,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Composer state
+  const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
   const [captionDraft, setCaptionDraft] = useState('');
-  const [visibility, setVisibility] = useState<PostVisibility>('public');
+  const [visibility, setVisibility] = useState<PostVisibility>(
+    () => loadUserAppSettings().defaultPostVisibility,
+  );
+
+  useEffect(() => {
+    return subscribeUserAppSettings((next) => {
+      setAppSettings(next);
+      setVisibility(next.defaultPostVisibility);
+    });
+  }, []);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
@@ -179,6 +197,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   };
 
   const triggerDoubleTapLike = (post: SocialPost) => {
+    if (!appSettings.doubleTapToLike) return;
     setHeartBurst({ postId: post.id, key: Date.now() });
     if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
     burstTimerRef.current = window.setTimeout(() => setHeartBurst(null), 820);
@@ -188,6 +207,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   };
 
   const handlePhotoTap = (post: SocialPost) => {
+    if (!appSettings.doubleTapToLike) return;
     const now = Date.now();
     const prev = lastMediaTapRef.current;
     if (prev && prev.postId === post.id && now - prev.timeMs <= 320) {
@@ -336,24 +356,24 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={composerBusy}
-            aria-label="Choose a photo or video to post"
-            title="Add photo or video"
+            aria-label="Choose a photo to post"
+            title="Add photo"
             data-testid="post-image-picker"
             className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-60"
           >
             <ImagePlus className="h-5 w-5" aria-hidden="true" />
           </button>
-          {onOpenReels && (
-            <button
-              type="button"
-              onClick={onOpenReels}
-              aria-label="Open Reels"
-              title="Reels"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#D94A4F] hover:bg-[#FFF0F0]"
-            >
-              <Film className="h-5 w-5" aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => videoFileInputRef.current?.click()}
+            disabled={composerBusy}
+            aria-label="Upload video from gallery"
+            title="Upload video"
+            data-testid="post-video-picker"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#D94A4F] hover:bg-[#FFF0F0] disabled:opacity-60"
+          >
+            <Film className="h-5 w-5" aria-hidden="true" />
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -362,6 +382,15 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             className="hidden"
             aria-label="Upload post photo or video"
             data-testid="post-file-input"
+          />
+          <input
+            ref={videoFileInputRef}
+            type="file"
+            accept="video/*"
+            onChange={(e) => void handleSelectPostMedia(e)}
+            className="hidden"
+            aria-label="Upload video from gallery"
+            data-testid="post-video-file-input"
           />
         </div>
 
@@ -387,7 +416,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             setEditorSource(null);
             clearVideoEditor(true);
           }}
-          onShare={async ({ image, videoFile, suggestedCaption, musicId, musicLabel }) => {
+          onShare={async ({ image, videoFile, thumbnailImage, suggestedCaption, musicId, musicLabel }) => {
             const baseCaption = (suggestedCaption ?? captionDraft).trim().slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
             const finalCaption = appendCustomMusicTagToCaption(
               baseCaption,
@@ -401,6 +430,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
               await onCreatePost({
                 videoFile,
                 videoPreviewUrl: previewUrl,
+                thumbnailImage: thumbnailImage ?? null,
                 caption: finalCaption,
                 visibility,
               });
@@ -415,7 +445,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
               setEditorSource(null);
             }
             setCaptionDraft('');
-            setVisibility('public');
+            setVisibility(appSettings.defaultPostVisibility);
           }}
         />
       )}
@@ -595,11 +625,16 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   <div className="relative bg-black">
                     <video
                       src={post.imageUrl}
+                      poster={
+                        post.thumbnailUrl ||
+                        extractThumbnailFromCaption(post.caption).thumbnailUrl ||
+                        undefined
+                      }
                       controls
                       playsInline
-                      preload="metadata"
+                      preload={appSettings.dataSaver ? 'none' : 'metadata'}
                       aria-label={cleanCaption || post.caption || `Video shared by ${post.authorName}`}
-                      className="max-h-[600px] w-full bg-black object-cover"
+                      className="max-h-[640px] w-full bg-black object-contain"
                     />
                     {postMusicLabel && (
                       <div className="pointer-events-none absolute top-3 left-3 right-3 flex justify-start">
@@ -735,27 +770,27 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     )
                   )}
 
-                  {/* Like / Comment / Share + Save Bookmark action bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[#F1EEF8] pt-2">
-                    <div className="flex flex-wrap items-center gap-1 sm:gap-2">
+                  {/* Instagram-style icon-only Like / Comment / Share + Bookmark bar */}
+                  <div className="flex items-center justify-between gap-2 border-t border-[#F1EEF8] pt-1.5">
+                    <div className="flex items-center gap-3 sm:gap-4">
                       <button
                         type="button"
                         onClick={() => void onToggleLike(post)}
                         aria-pressed={isLiked}
+                        aria-label={isLiked ? 'Unlike post' : 'Like post'}
                         data-testid={`like-post-${post.id}`}
-                        className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm ${
-                          isLiked
-                            ? 'bg-[#FFF0F0] text-[#D93D43]'
-                            : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
-                        }`}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 bg-transparent px-1 text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
                       >
                         <Heart
-                          className={`h-4 w-4 shrink-0 ${isLiked ? 'fill-[#D93D43] text-[#D93D43]' : ''}`}
+                          className={`h-6 w-6 shrink-0 transition-colors ${
+                            isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
+                          }`}
                           aria-hidden="true"
                         />
-                        <span>Like</span>
                         {post.likesCount > 0 && (
-                          <span className="tabular-nums text-[11px] sm:text-xs">({post.likesCount})</span>
+                          <span className="tabular-nums text-sm font-semibold text-[#201C2B]">
+                            {post.likesCount.toLocaleString()}
+                          </span>
                         )}
                       </button>
 
@@ -765,17 +800,17 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           setOpenCommentsPostId((cur) => (cur === post.id ? null : post.id))
                         }
                         aria-expanded={commentsOpen}
+                        aria-label="Open comments"
                         data-testid={`comment-toggle-${post.id}`}
-                        className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm ${
-                          commentsOpen
-                            ? 'bg-[#F3F0FF] text-[#6C4CF1]'
-                            : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 bg-transparent px-1 transition-transform active:scale-90 hover:opacity-75 ${
+                          commentsOpen ? 'text-[#6C4CF1]' : 'text-[#201C2B]'
                         }`}
                       >
-                        <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Comment</span>
+                        <MessageCircle className="h-6 w-6 shrink-0" aria-hidden="true" />
                         {post.commentsCount > 0 && (
-                          <span className="tabular-nums text-[11px] sm:text-xs">({post.commentsCount})</span>
+                          <span className="tabular-nums text-sm font-semibold text-[#201C2B]">
+                            {post.commentsCount.toLocaleString()}
+                          </span>
                         )}
                       </button>
 
@@ -785,11 +820,11 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           setCopiedShareLink(false);
                           setSharePost(post);
                         }}
+                        aria-label="Share post"
                         data-testid={`share-post-${post.id}`}
-                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-semibold text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B] whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
+                        className="inline-flex min-h-[40px] items-center bg-transparent px-1 text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
                       >
-                        <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Share</span>
+                        <Share2 className="h-[22px] w-[22px] shrink-0" aria-hidden="true" />
                       </button>
                     </div>
 
@@ -799,14 +834,12 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       aria-pressed={isSaved}
                       aria-label={isSaved ? 'Remove from saved' : 'Save post'}
                       data-testid={`save-post-${post.id}`}
-                      className={`inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
-                        isSaved
-                          ? 'bg-[#F3F0FF] text-[#6C4CF1]'
-                          : 'text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B]'
-                      }`}
+                      className="inline-flex h-10 w-10 items-center justify-center bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
                     >
                       <Bookmark
-                        className={`h-4 w-4 ${isSaved ? 'fill-[#6C4CF1] text-[#6C4CF1]' : ''}`}
+                        className={`h-6 w-6 transition-colors ${
+                          isSaved ? 'fill-current text-[#201C2B]' : 'text-[#201C2B]'
+                        }`}
                         aria-hidden="true"
                       />
                     </button>

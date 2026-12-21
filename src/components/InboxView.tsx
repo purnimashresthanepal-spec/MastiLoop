@@ -4,6 +4,7 @@ import {
   Ban,
   Camera,
   Check,
+  ExternalLink,
   Flame,
   Gamepad2,
   Image as ImageIcon,
@@ -15,6 +16,7 @@ import {
   MoreVertical,
   Pencil,
   Phone,
+  Play,
   RefreshCw,
   Search,
   Send,
@@ -23,6 +25,7 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  UserRound,
   Video,
   X,
 } from 'lucide-react';
@@ -31,8 +34,10 @@ import type {
   Conversation,
   FriendRequestItem,
   GameId,
+  ImageStatus,
   Person,
   PrivacyLevel,
+  SocialPost,
   UserProfile,
 } from '../types';
 import {
@@ -43,6 +48,7 @@ import {
 } from '../utils/appLogic';
 import { canStartDirectCall } from '../utils/callLogic';
 import { MESSAGE_REACTIONS } from '../utils/chatLogic';
+import { parseSharedPostLinkFromText } from '../utils/socialFeedLogic';
 import {
   getFriendRequestId,
   getRelationshipStatus,
@@ -60,6 +66,7 @@ import { appendCustomMusicTagToCaption } from '../utils/photoEditorLogic';
 import { Avatar } from './Avatar';
 import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
 import { PhotoEditorModal } from './PhotoEditorModal';
+import { FriendProfileModal } from './social/FriendProfileModal';
 
 interface InboxViewProps {
   conversations: Conversation[];
@@ -103,6 +110,9 @@ interface InboxViewProps {
   onBlockPersonById: (personId: string, personName: string) => void;
   onReportPersonById: (personId: string, personName: string) => void;
   onOpenProfile?: () => void;
+  onOpenSharedLink?: (target: { postId: string; isReel: boolean }) => void;
+  socialPosts?: SocialPost[];
+  socialStatuses?: ImageStatus[];
 }
 
 export const InboxView: React.FC<InboxViewProps> = ({
@@ -137,6 +147,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   onBlockPersonById,
   onReportPersonById,
   onOpenProfile,
+  onOpenSharedLink,
+  socialPosts = [],
+  socialStatuses = [],
 }) => {
   const streak = useMemo(() => getStreakSnapshot(profile.streak), [profile.streak]);
   const [filterTab, setFilterTab] = useState<'chats' | 'requests'>('chats');
@@ -148,6 +161,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [showGameMenu, setShowGameMenu] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [profileTargetConv, setProfileTargetConv] = useState<Conversation | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState<'image' | 'video' | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [chatPhotoEditor, setChatPhotoEditor] = useState<{
@@ -828,12 +842,30 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       isSelected ? 'bg-[#F3F0FF]' : 'hover:bg-[#FAF9FE]'
                     }`}
                   >
-                    <Avatar
-                      initials={conv.personInitials}
-                      color={conv.avatarColor}
-                      photoUrl={conv.personPhotoURL}
-                      alt={conv.personName}
-                    />
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`View ${conv.personName}'s profile`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setProfileTargetConv(conv);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setProfileTargetConv(conv);
+                        }
+                      }}
+                      className="shrink-0 rounded-full transition-transform hover:scale-105"
+                    >
+                      <Avatar
+                        initials={conv.personInitials}
+                        color={conv.avatarColor}
+                        photoUrl={conv.personPhotoURL}
+                        alt={conv.personName}
+                      />
+                    </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="truncate text-[15px] font-semibold text-[#201C2B]">
@@ -890,21 +922,29 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
-                  <Avatar
-                    initials={activeConversation.personInitials}
-                    color={activeConversation.avatarColor}
-                    photoUrl={activeConversation.personPhotoURL}
-                    size="sm"
-                    alt={activeConversation.personName}
-                  />
-                  <div className="min-w-0">
-                    <h2 className="truncate font-display text-base font-semibold text-[#201C2B]">
-                      {activeConversation.personName}
-                    </h2>
-                    <p className="truncate text-xs text-[#716D7D]">
-                      {activeConversation.regionLabel} · {activeConversation.language}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProfileTargetConv(activeConversation)}
+                    aria-label={`View ${activeConversation.personName}'s profile`}
+                    data-testid="inbox-open-friend-profile"
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-1 pr-2 text-left transition-colors hover:bg-[#F8F7FC]"
+                  >
+                    <Avatar
+                      initials={activeConversation.personInitials}
+                      color={activeConversation.avatarColor}
+                      photoUrl={activeConversation.personPhotoURL}
+                      size="sm"
+                      alt={activeConversation.personName}
+                    />
+                    <div className="min-w-0">
+                      <h2 className="truncate font-display text-base font-semibold text-[#201C2B]">
+                        {activeConversation.personName}
+                      </h2>
+                      <p className="truncate text-xs text-[#716D7D]">
+                        {activeConversation.regionLabel} · {activeConversation.language}
+                      </p>
+                    </div>
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -1013,6 +1053,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         role="menu"
                         className="game-pop-in absolute right-0 top-11 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
                       >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setProfileTargetConv(activeConversation);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                        >
+                          <UserRound className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          View profile
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -1237,39 +1289,127 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     : 'bg-[#F8F7FC] px-4 py-3 text-[#201C2B] border border-[#EFEBF9]'
                               } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''}`}
                             >
-                              {msg.isVoiceNote ? (
-                                <VoiceNotePlayer
-                                  src={msg.text}
-                                  durationLabel={msg.voiceDuration}
-                                  isSelf={isSelf}
-                                />
-                              ) : msg.mediaType === 'image' && msg.mediaUrl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
-                                  aria-label="Open full photo"
-                                  className="block overflow-hidden rounded-xl focus:outline-none"
-                                >
-                                  <img
-                                    src={msg.mediaUrl}
-                                    alt={msg.text && msg.text !== 'Photo' ? msg.text : 'Shared photo'}
-                                    className="max-h-[320px] w-full max-w-[260px] rounded-xl object-cover"
-                                  />
-                                </button>
-                              ) : msg.mediaType === 'video' && msg.mediaUrl ? (
-                                <video
-                                  src={msg.mediaUrl}
-                                  controls
-                                  playsInline
-                                  preload="metadata"
-                                  className="max-h-[320px] w-full max-w-[260px] rounded-xl bg-black"
-                                />
-                              ) : (
-                                <p className="break-words">{msg.text}</p>
-                              )}
-                              {msg.mediaType && msg.text && msg.text !== 'Photo' && msg.text !== 'Video' && (
-                                <p className="px-2 pt-1.5 pb-1 text-sm break-words">{msg.text}</p>
-                              )}
+                              {(() => {
+                                const sharedLink =
+                                  !msg.isVoiceNote ? parseSharedPostLinkFromText(msg.text) : null;
+                                if (msg.isVoiceNote) {
+                                  return (
+                                    <VoiceNotePlayer
+                                      src={msg.text}
+                                      durationLabel={msg.voiceDuration}
+                                      isSelf={isSelf}
+                                    />
+                                  );
+                                }
+                                if (sharedLink && msg.mediaType === 'image' && msg.mediaUrl) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (onOpenSharedLink) {
+                                          onOpenSharedLink({
+                                            postId: sharedLink.postId,
+                                            isReel: sharedLink.isReel,
+                                          });
+                                        }
+                                      }}
+                                      className="block w-full max-w-[260px] overflow-hidden rounded-xl text-left focus:outline-none"
+                                    >
+                                      <div className="relative overflow-hidden rounded-xl bg-black">
+                                        <img
+                                          src={msg.mediaUrl}
+                                          alt={sharedLink.displayText || (sharedLink.isReel ? 'Shared Reel thumbnail' : 'Shared post thumbnail')}
+                                          className="max-h-[260px] w-full object-cover"
+                                        />
+                                        {sharedLink.isReel && (
+                                          <span
+                                            aria-hidden="true"
+                                            className="absolute inset-0 flex items-center justify-center bg-black/25"
+                                          >
+                                            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/65 text-white shadow-lg backdrop-blur-xs">
+                                              <Play className="h-5 w-5 fill-white translate-x-0.5" />
+                                            </span>
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="px-2 pt-2 pb-1 space-y-1">
+                                        {sharedLink.displayText && (
+                                          <p className="text-sm font-medium leading-snug break-words">
+                                            {sharedLink.displayText}
+                                          </p>
+                                        )}
+                                        <span
+                                          className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
+                                            isSelf ? 'text-white/90' : 'text-[#6C4CF1]'
+                                          }`}
+                                        >
+                                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                          {sharedLink.isReel ? 'Watch Reel' : 'Open post'}
+                                        </span>
+                                      </div>
+                                    </button>
+                                  );
+                                }
+                                if (msg.mediaType === 'image' && msg.mediaUrl) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
+                                      aria-label="Open full photo"
+                                      className="block overflow-hidden rounded-xl focus:outline-none"
+                                    >
+                                      <img
+                                        src={msg.mediaUrl}
+                                        alt={msg.text && msg.text !== 'Photo' ? msg.text : 'Shared photo'}
+                                        className="max-h-[320px] w-full max-w-[260px] rounded-xl object-cover"
+                                      />
+                                    </button>
+                                  );
+                                }
+                                if (msg.mediaType === 'video' && msg.mediaUrl) {
+                                  return (
+                                    <video
+                                      src={msg.mediaUrl}
+                                      controls
+                                      playsInline
+                                      preload="metadata"
+                                      className="max-h-[320px] w-full max-w-[260px] rounded-xl bg-black"
+                                    />
+                                  );
+                                }
+                                if (sharedLink) {
+                                  return (
+                                    <div className="space-y-1.5">
+                                      {sharedLink.displayText && (
+                                        <p className="break-words">{sharedLink.displayText}</p>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenSharedLink?.({
+                                            postId: sharedLink.postId,
+                                            isReel: sharedLink.isReel,
+                                          })
+                                        }
+                                        className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
+                                          isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
+                                        }`}
+                                      >
+                                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                        {sharedLink.url}
+                                      </button>
+                                    </div>
+                                  );
+                                }
+                                return <p className="break-words">{msg.text}</p>;
+                              })()}
+                              {msg.mediaType &&
+                                msg.text &&
+                                msg.text !== 'Photo' &&
+                                msg.text !== 'Video' &&
+                                !parseSharedPostLinkFromText(msg.text) && (
+                                  <p className="px-2 pt-1.5 pb-1 text-sm break-words">{msg.text}</p>
+                                )}
                               {showTranslation && canTranslate && (
                                 <p className="mt-2 border-t border-[#E4DFF3] pt-2 text-sm text-[#524E5E]">
                                   {getLoopTranslateText(msg.text, msg.originalLanguage || 'English')}
@@ -2018,6 +2158,57 @@ export const InboxView: React.FC<InboxViewProps> = ({
           }}
         />
       )}
+
+      {profileTargetConv && (() => {
+        const targetPerson =
+          people.find(
+            (p) => p.id === profileTargetConv.personId || p.uid === profileTargetConv.personId,
+          ) ?? null;
+        const callEligibility = canStartDirectCall(
+          profileTargetConv,
+          callsAllowedFrom,
+          blockedSet.has(profileTargetConv.personId),
+        );
+        return (
+          <FriendProfileModal
+            person={targetPerson}
+            conversation={profileTargetConv}
+            selfUid={selfUid}
+            isLiveMode={isLiveMode}
+            knownPosts={socialPosts}
+            knownStatuses={socialStatuses}
+            incomingRequests={incomingRequests}
+            outgoingRequestUids={outgoingRequestUids}
+            friendUids={friendUids}
+            blockedIds={blockedIds}
+            canCallVoice={callEligibility.allowed && !profileTargetConv.isRequest}
+            canCallVideo={callEligibility.allowed && !profileTargetConv.isRequest}
+            callDisabledReason={callEligibility.reason}
+            onClose={() => setProfileTargetConv(null)}
+            onMessage={() => {
+              const targetId = profileTargetConv.id;
+              setProfileTargetConv(null);
+              onSelectConversation(targetId);
+              window.setTimeout(() => replyInputRef.current?.focus(), 60);
+            }}
+            onRequestCall={(mode) => {
+              const conv = profileTargetConv;
+              setProfileTargetConv(null);
+              onRequestDirectCall(conv, mode);
+            }}
+            onSendFriendRequest={onSendFriendRequest}
+            onAcceptFriendRequest={onAcceptFriendRequest}
+            onCancelFriendRequest={
+              onCancelFriendRequest && selfUid
+                ? (targetUid) => onCancelFriendRequest(getFriendRequestId(selfUid, targetUid))
+                : undefined
+            }
+            onBlock={onBlockPersonById}
+            onReport={onReportPersonById}
+            onOpenSharedLink={onOpenSharedLink}
+          />
+        );
+      })()}
     </div>
   );
 };

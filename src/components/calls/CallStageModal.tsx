@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
   Copy,
   Lock,
   Maximize2,
   Mic,
   MicOff,
+  Minimize2,
+  MoreVertical,
   PhoneOff,
   PictureInPicture2,
   ShieldAlert,
@@ -58,6 +59,9 @@ interface CallStageModalProps {
   onEndCall: () => void;
   onReportAndEnd: () => void;
   onCopyInvite: (link: string) => void;
+  disableHistoryBackGuard?: boolean;
+  minimizeSignal?: number;
+  onExpandedChange?: (expanded: boolean) => void;
 }
 
 const RemoteStreamView: React.FC<{
@@ -223,6 +227,9 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   onEndCall,
   onReportAndEnd,
   onCopyInvite,
+  disableHistoryBackGuard = false,
+  minimizeSignal = 0,
+  onExpandedChange,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -230,6 +237,9 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const [remoteVideoFrameReady, setRemoteVideoFrameReady] = useState(false);
   const [unlockSignal, setUnlockSignal] = useState(0);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const requestedSensorPermissionRef = useRef(false);
 
   // Minimize & multitasking state (Back button minimizes instead of hanging up!)
   const [minimized, setMinimized] = useState(false);
@@ -276,33 +286,82 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   }, [onUnlockAudio]);
 
   const handleMinimize = useCallback(() => {
+    setShowMoreMenu(false);
     setManualEarHold(false);
     setEarLocked(false);
     setMinimized(true);
-    if (typeof window !== 'undefined' && pushedHistoryRef.current) {
+    if (!disableHistoryBackGuard && typeof window !== 'undefined' && pushedHistoryRef.current) {
       pushedHistoryRef.current = false;
       if ((window.history.state as { mastiloopCallOpen?: boolean } | null)?.mastiloopCallOpen) {
         ignoringPopRef.current = true;
         window.history.back();
       }
     }
-  }, []);
+  }, [disableHistoryBackGuard]);
 
   const handleExpand = useCallback(() => {
     setMinimized(false);
   }, []);
 
-  // Keep browser/Android Back button minimizing the call instead of closing/cutting it
+  // Report expanded/minimized state to unified App Back guard
   useEffect(() => {
-    if (typeof window === 'undefined' || minimized) return;
+    onExpandedChange?.(!minimized);
+  }, [minimized, onExpandedChange]);
+
+  useEffect(() => {
+    return () => {
+      onExpandedChange?.(false);
+    };
+  }, [onExpandedChange]);
+
+  // Minimize cleanly when App's unified Back handler increments minimizeSignal
+  const lastMinimizeSignalRef = useRef<number>(minimizeSignal);
+  useEffect(() => {
+    if (minimizeSignal !== lastMinimizeSignalRef.current) {
+      lastMinimizeSignalRef.current = minimizeSignal;
+      if (!minimizedRef.current) {
+        setShowMoreMenu(false);
+        setManualEarHold(false);
+        setEarLocked(false);
+        setMinimized(true);
+      }
+    }
+  }, [minimizeSignal]);
+
+  // Close the top-right call options menu on outside click or Escape
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showMoreMenu]);
+
+  // Keep standalone Back guard when rendered without unified App guard
+  useEffect(() => {
+    if (disableHistoryBackGuard || typeof window === 'undefined' || minimized) return;
     if (!(window.history.state as { mastiloopCallOpen?: boolean } | null)?.mastiloopCallOpen) {
       window.history.pushState({ mastiloopCallOpen: true }, '');
       pushedHistoryRef.current = true;
     }
-  }, [minimized]);
+  }, [disableHistoryBackGuard, minimized]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (disableHistoryBackGuard || typeof window === 'undefined') return;
     const onPopState = () => {
       if (ignoringPopRef.current) {
         ignoringPopRef.current = false;
@@ -326,7 +385,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
         pushedHistoryRef.current = false;
       }
     };
-  }, []);
+  }, [disableHistoryBackGuard]);
 
   // Keep minimized floating bubble clamped inside screen on resize/orientation change
   useEffect(() => {
@@ -543,20 +602,22 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
     };
   }, [isVoiceCall, minimized, session.mode]);
 
-  const handleEnableEarLock = useCallback(async () => {
-    const devOrientation = typeof DeviceOrientationEvent !== 'undefined'
-      ? (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> })
-      : undefined;
+  // Silently unlock iOS DeviceOrientation permission on the first call-screen tap
+  const requestSensorPermissionIfNeeded = useCallback(() => {
+    if (requestedSensorPermissionRef.current || !isVoiceCall) return;
+    const devOrientation =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> })
+        : undefined;
     if (devOrientation && typeof devOrientation.requestPermission === 'function') {
-      try {
-        await devOrientation.requestPermission();
-      } catch {
-        // User declined iOS motion permission; manual ear shield still protects screen
-      }
+      requestedSensorPermissionRef.current = true;
+      void devOrientation.requestPermission().catch(() => {
+        // User declined iOS motion permission; AmbientLightSensor (where supported) still works
+      });
+    } else {
+      requestedSensorPermissionRef.current = true;
     }
-    setManualEarHold(true);
-    setEarLocked(true);
-  }, []);
+  }, [isVoiceCall]);
 
   const handleShieldTap = useCallback(() => {
     const now = Date.now();
@@ -607,17 +668,28 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       ? `${window.location.origin}/?autostart=1&call=${encodeURIComponent(session.channelId)}`
       : '';
 
+  const isVideoFeedVisible = showNativeVideo || showRelayVideo;
+  const callStatusText =
+    session.phase === 'connected'
+      ? remoteParticipant && !remoteParticipant.audioEnabled
+        ? `Muted · ${formatCallDuration(elapsedSeconds)}`
+        : shouldShowRemoteVideo && !isVideoFeedVisible
+          ? 'Loading video...'
+          : formatCallDuration(elapsedSeconds)
+      : session.phase === 'connecting'
+        ? 'Connecting...'
+        : session.isCaller
+          ? 'Calling...'
+          : 'Connecting...';
+
   const phaseLabel =
     session.phase === 'connected'
       ? 'Connected'
       : session.phase === 'connecting'
-        ? 'Connecting media…'
-        : 'Ringing…';
+        ? 'Connecting...'
+        : 'Calling...';
 
-  const statusTone =
-    session.phase === 'connected' ? 'text-[#34D399]' : 'text-[#FFC857]';
-
-  const showMiniVideoCard = minimized && (showNativeVideo || showRelayVideo);
+  const showMiniVideoCard = minimized && isVideoFeedVisible;
 
   return (
     <div
@@ -636,7 +708,11 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
                 ? 'h-[188px] w-[134px] rounded-2xl sm:h-[214px] sm:w-[154px]'
                 : 'flex h-[58px] max-w-[260px] items-center gap-2 rounded-full pl-2 pr-2'
             }`
-          : 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-gradient-to-br from-[#1C1630] via-[#241B42] to-[#13292D] text-white'
+          : `fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden text-white ${
+              isVideoFeedVisible
+                ? 'bg-black'
+                : 'bg-gradient-to-b from-[#4E6B72] via-[#849D9A] to-[#B0B7AC]'
+            }`
       }
       role={minimized ? 'region' : 'dialog'}
       aria-modal={minimized ? undefined : 'true'}
@@ -644,6 +720,9 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       aria-labelledby={minimized ? undefined : 'active-call-title'}
       data-testid={minimized ? 'minimized-call-bubble' : 'active-call-stage'}
       onPointerDown={(e) => {
+        if (!minimized && isVoiceCall) {
+          requestSensorPermissionIfNeeded();
+        }
         if ((audioAutoplayBlocked || relayAudioBlocked) && speakerOn) {
           handleUnlockAudio();
         }
@@ -658,46 +737,56 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       onPointerUp={minimized ? handleMiniPointerEnd : undefined}
       onPointerCancel={minimized ? handleMiniPointerEnd : undefined}
     >
-      {/* Top Call Bar (expanded only) */}
-      {!minimized && (
-        <header className="relative z-20 flex flex-wrap items-center justify-between gap-3 pt-[max(1rem,env(safe-area-inset-top))] pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-8 sm:py-5 bg-gradient-to-b from-[#120E1F]/80 to-transparent">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={handleMinimize}
-              aria-label="Minimize call"
-              title="Minimize call and keep talking"
-              data-testid="minimize-call-button"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 backdrop-blur-xs"
-            >
-              <ChevronDown className="h-5 w-5" aria-hidden="true" />
-            </button>
-            <Avatar
-              initials={peerInitials}
-              color={peerColor}
-              photoUrl={peerPhotoURL}
-              size="sm"
-              alt={peerName}
+      {/* Atmospheric blurred peer-photo backdrop for voice / pre-video calls */}
+      {!minimized && !isVideoFeedVisible && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+          {peerPhotoURL && (
+            <img
+              src={peerPhotoURL}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-full w-full scale-125 object-cover opacity-40 blur-3xl"
             />
-            <div className="min-w-0">
-              <p className={`text-xs font-semibold tabular-nums flex items-center gap-1.5 ${statusTone}`}>
-                <span
-                  className={`inline-block h-2 w-2 rounded-full ${
-                    session.phase === 'connected'
-                      ? 'bg-[#34D399]'
-                      : 'bg-[#FFC857] animate-pulse'
-                  }`}
-                />
-                {phaseLabel} · {session.mode === 'video' ? 'Video call' : 'Voice call'} ·{' '}
-                {formatCallDuration(elapsedSeconds)}
-              </p>
-              <h2 id="active-call-title" className="truncate font-display text-lg sm:text-xl font-semibold text-white">
-                {peerName}
-              </h2>
-            </div>
-          </div>
+          )}
+          <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/35" />
+        </div>
+      )}
 
-          <div className="flex items-center gap-2 shrink-0">
+      {/* Minimal Floating Top Call Bar (FB Messenger style) */}
+      {!minimized && (
+        <header
+          className={`relative z-30 flex items-center justify-between gap-2 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 sm:py-5 ${
+            isVideoFeedVisible ? 'bg-gradient-to-b from-black/55 to-transparent' : ''
+          }`}
+        >
+          <button
+            type="button"
+            onClick={handleMinimize}
+            aria-label="Minimize call"
+            title="Minimize call and keep talking"
+            data-testid="minimize-call-button"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/15 active:bg-white/25"
+          >
+            <Minimize2 className="h-6 w-6 drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]" aria-hidden="true" />
+          </button>
+
+          {isVideoFeedVisible ? (
+            <div className="min-w-0 max-w-[60vw] rounded-full bg-black/35 px-3.5 py-1.5 text-center backdrop-blur-md">
+              <p
+                id="active-call-title"
+                className="truncate font-display text-sm font-semibold leading-tight text-white"
+              >
+                {peerName}
+              </p>
+              <p className="text-[11px] font-medium tabular-nums text-white/85">
+                {callStatusText}
+              </p>
+            </div>
+          ) : (
+            <div className="flex-1" />
+          )}
+
+          <div ref={moreMenuRef} className="relative flex shrink-0 items-center gap-1">
             {supportsPip && showNativeVideo && (
               <button
                 type="button"
@@ -705,33 +794,74 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
                 aria-label={isInPip ? 'Exit picture-in-picture' : 'Open floating video window'}
                 title="Floating video (Picture-in-Picture)"
                 data-testid="call-pip-button"
-                className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border backdrop-blur-xs transition-colors ${
+                className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
                   isInPip
-                    ? 'border-[#22C7B8] bg-[#22C7B8]/25 text-[#22C7B8]'
-                    : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+                    ? 'bg-white/25 text-[#5CE6D9]'
+                    : 'text-white hover:bg-white/15 active:bg-white/25'
                 }`}
               >
-                <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            {session.transport === 'ws' && (
-              <button
-                type="button"
-                onClick={() => onCopyInvite(shareUrl)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 backdrop-blur-xs"
-              >
-                <Copy className="h-3.5 w-3.5 text-[#22C7B8]" aria-hidden="true" />
-                Copy call link
+                <PictureInPicture2
+                  className="h-5 w-5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]"
+                  aria-hidden="true"
+                />
               </button>
             )}
             <button
               type="button"
-              onClick={onReportAndEnd}
-              aria-label={`Report ${peerName} and end call`}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#FF8C90] hover:bg-[#D93D43]/25"
+              onClick={() => setShowMoreMenu((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={showMoreMenu}
+              aria-label="More call options"
+              data-testid="call-more-button"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-white transition-colors hover:bg-white/15 active:bg-white/25"
             >
-              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              <MoreVertical
+                className="h-6 w-6 drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]"
+                aria-hidden="true"
+              />
             </button>
+
+            {showMoreMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 top-12 z-50 w-56 overflow-hidden rounded-2xl border border-white/20 bg-[#1B1D20]/95 p-1.5 text-white shadow-2xl backdrop-blur-xl"
+              >
+                <div className="border-b border-white/10 px-3 py-2">
+                  <p className="truncate text-xs font-semibold text-white">{peerName}</p>
+                  <p className="mt-0.5 text-[11px] tabular-nums text-white/70">
+                    {phaseLabel} · {formatCallDuration(elapsedSeconds)}
+                  </p>
+                </div>
+
+                {session.transport === 'ws' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onCopyInvite(shareUrl);
+                    }}
+                    className="mt-1 flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-white hover:bg-white/10"
+                  >
+                    <Copy className="h-4 w-4 text-[#22C7B8]" aria-hidden="true" />
+                    Copy call link
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    onReportAndEnd();
+                  }}
+                  className="mt-0.5 flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#FF8C90] hover:bg-[#D93D43]/20"
+                >
+                  <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                  Report &amp; end call
+                </button>
+              </div>
+            )}
           </div>
         </header>
       )}
@@ -770,19 +900,17 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           </div>
         )}
 
-        {!minimized && !showNativeVideo && !showRelayVideo && (
-          <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center space-y-5">
+        {!minimized && !isVideoFeedVisible && (
+          <div className="relative z-10 -mt-20 sm:-mt-16 flex flex-col items-center justify-center px-6 text-center">
             <div className="relative flex items-center justify-center">
-              <span
-                aria-hidden="true"
-                className="absolute h-44 w-44 rounded-full border border-[#6C4CF1]/35 animate-ping"
-                style={{ animationDuration: '2.6s' }}
-              />
-              <span
-                aria-hidden="true"
-                className="absolute h-36 w-36 rounded-full border border-[#22C7B8]/40"
-              />
-              <div className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-[28px] border-2 border-white/25 shadow-2xl">
+              {session.phase !== 'connected' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute h-40 w-40 rounded-full border border-white/30 animate-ping"
+                  style={{ animationDuration: '2.4s' }}
+                />
+              )}
+              <div className="relative flex h-[124px] w-[124px] sm:h-[136px] sm:w-[136px] items-center justify-center overflow-hidden rounded-full border-2 border-white/30 shadow-[0_14px_40px_rgba(0,0,0,0.28)]">
                 {peerPhotoURL ? (
                   <img
                     src={peerPhotoURL}
@@ -792,7 +920,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
                   />
                 ) : (
                   <span
-                    className="flex h-full w-full items-center justify-center font-display text-3xl font-bold text-white"
+                    className="flex h-full w-full items-center justify-center font-display text-4xl font-bold text-white"
                     style={{ backgroundColor: peerColor }}
                   >
                     {peerInitials.slice(0, 2).toUpperCase()}
@@ -801,37 +929,26 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <p className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                {peerName}
-              </p>
-              <p className="text-sm sm:text-base font-medium text-white/80">
-                {session.phase === 'connected'
-                  ? remoteParticipant && !remoteParticipant.audioEnabled
-                    ? 'Microphone muted'
-                    : shouldShowRemoteVideo
-                      ? 'Loading video feed…'
-                      : session.mode === 'video'
-                        ? 'Camera off · Microphone active'
-                        : 'Voice connected · Microphone active'
-                  : session.phase === 'connecting'
-                    ? 'Connecting audio & video…'
-                    : session.isCaller
-                      ? `Ringing ${peerName}…`
-                      : 'Connecting audio & video…'}
-              </p>
-            </div>
+            <h2
+              id="active-call-title"
+              className="mt-5 max-w-[85vw] truncate font-display text-[26px] sm:text-3xl font-bold tracking-tight text-white [text-shadow:0_2px_10px_rgba(0,0,0,0.35)]"
+            >
+              {peerName}
+            </h2>
+            <p className="mt-1 text-sm sm:text-base font-medium tabular-nums text-white/95 [text-shadow:0_1px_6px_rgba(0,0,0,0.35)]">
+              {callStatusText}
+            </p>
           </div>
         )}
 
         {!minimized && (audioAutoplayBlocked || relayAudioBlocked) && speakerOn && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30">
             <button
               type="button"
               onClick={handleUnlockAudio}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-[#22C7B8]/60 bg-[#141022]/90 px-4 py-2 text-xs sm:text-sm font-semibold text-[#22C7B8] shadow-xl hover:bg-[#1E1833]"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/25 bg-black/65 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xl backdrop-blur-md hover:bg-black/80"
             >
-              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              <Volume2 className="h-4 w-4 text-[#22C7B8]" aria-hidden="true" />
               Tap to hear {peerName}
             </button>
           </div>
@@ -843,7 +960,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
               type="button"
               onClick={onUnlockRingtone}
               data-testid="unlock-ringback-button"
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#FFC857]/60 bg-[#141022]/90 px-4 py-1.5 text-xs font-semibold text-[#FFC857] shadow-xl hover:bg-[#1E1833]"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#FFC857]/60 bg-black/65 px-4 py-1.5 text-xs font-semibold text-[#FFC857] shadow-xl backdrop-blur-md hover:bg-black/80"
             >
               <Volume2 className="h-4 w-4" aria-hidden="true" />
               Tap to hear ringtone
@@ -853,7 +970,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
 
         {/* Local Camera Picture-in-Picture (expanded only) */}
         {!minimized && (videoEnabled || session.mode === 'video') && (
-          <div className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 z-20 overflow-hidden rounded-2xl border-2 border-white/30 bg-[#141022] shadow-2xl w-28 h-40 sm:w-36 sm:h-48 flex items-center justify-center">
+          <div className="absolute bottom-24 right-4 sm:bottom-28 sm:right-6 z-20 overflow-hidden rounded-2xl border-2 border-white/30 bg-[#141022] shadow-2xl w-28 h-40 sm:w-36 sm:h-48 flex items-center justify-center">
             {videoEnabled && localStream ? (
               <>
                 <video
@@ -1032,103 +1149,107 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
         </div>
       )}
 
-      {/* Bottom Safe-Area Call Controls */}
+      {/* Bottom Floating Circular Call Controls (FB Messenger style) */}
       {!minimized && (
-      <footer className="relative z-20 px-4 pb-6 pt-3 sm:pb-8 bg-gradient-to-t from-[#120E1F]/90 to-transparent">
-        <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
-          <button
-            type="button"
-            onClick={onToggleAudio}
-            aria-pressed={audioEnabled}
-            aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
-            className={`inline-flex min-h-[52px] items-center gap-2 rounded-2xl border px-4 sm:px-5 text-sm font-semibold transition-colors ${
-              audioEnabled
-                ? 'border-white/20 bg-white/15 text-white hover:bg-white/25'
-                : 'border-[#FFC857] bg-[#FFC857] text-[#201C2B]'
-            }`}
-          >
-            {audioEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
-            {audioEnabled ? 'Mute' : 'Muted'}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleVideo}
-            aria-pressed={videoEnabled}
-            aria-label={videoEnabled ? 'Turn camera off' : 'Turn camera on'}
-            className={`inline-flex min-h-[52px] items-center gap-2 rounded-2xl border px-4 sm:px-5 text-sm font-semibold transition-colors ${
-              videoEnabled
-                ? 'border-[#6C4CF1] bg-[#6C4CF1] text-white hover:bg-[#5738DB]'
-                : 'border-white/20 bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-            {videoEnabled ? 'Camera on' : 'Camera off'}
-          </button>
-
-          {videoEnabled && onSwitchCamera && (
+        <footer
+          className={`relative z-20 px-4 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom))] sm:pb-9 ${
+            isVideoFeedVisible ? 'bg-gradient-to-t from-black/60 via-black/25 to-transparent' : ''
+          }`}
+        >
+          <div className="mx-auto flex max-w-md items-center justify-center gap-3.5 sm:gap-5">
             <button
               type="button"
-              onClick={onSwitchCamera}
-              disabled={switchingCamera}
-              data-testid="switch-camera-button"
-              aria-label={
-                cameraFacing === 'user'
-                  ? 'Switch to back camera'
-                  : 'Switch to front camera'
-              }
-              className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl border border-white/20 bg-white/15 px-4 text-sm font-semibold text-white hover:bg-white/25 disabled:opacity-50"
+              onClick={onToggleVideo}
+              aria-pressed={videoEnabled}
+              aria-label={videoEnabled ? 'Turn camera off' : 'Turn camera on'}
+              title={videoEnabled ? 'Turn camera off' : 'Turn camera on'}
+              className={`inline-flex h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                videoEnabled
+                  ? 'bg-white keep-light-surface text-[#181524] shadow-lg'
+                  : 'bg-[#3A413E]/85 text-white hover:bg-[#49524E]/90'
+              }`}
             >
-              <SwitchCamera className="h-5 w-5" aria-hidden="true" />
-              {switchingCamera
-                ? 'Switching…'
-                : cameraFacing === 'user'
-                  ? 'Back cam'
-                  : 'Front cam'}
+              {videoEnabled ? (
+                <Video className="h-6 w-6" aria-hidden="true" />
+              ) : (
+                <VideoOff className="h-6 w-6" aria-hidden="true" />
+              )}
             </button>
-          )}
 
-          {isVoiceCall && (
             <button
               type="button"
-              onClick={() => void handleEnableEarLock()}
-              data-testid="ear-lock-button"
-              aria-label="Lock screen for ear during voice call"
-              className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl border border-white/20 bg-white/15 px-4 text-sm font-semibold text-white hover:bg-white/25"
+              onClick={onToggleAudio}
+              aria-pressed={audioEnabled}
+              aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              title={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              className={`inline-flex h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                audioEnabled
+                  ? 'bg-[#3A413E]/85 text-white hover:bg-[#49524E]/90'
+                  : 'bg-white keep-light-surface text-[#181524] shadow-lg'
+              }`}
             >
-              <Lock className="h-5 w-5" aria-hidden="true" />
-              Ear lock
+              {audioEnabled ? (
+                <Mic className="h-6 w-6" aria-hidden="true" />
+              ) : (
+                <MicOff className="h-6 w-6" aria-hidden="true" />
+              )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={onToggleSpeaker}
-            aria-pressed={speakerOn}
-            aria-label={speakerOn ? 'Mute speaker output' : 'Enable speaker output'}
-            className={`inline-flex h-[52px] w-[52px] items-center justify-center rounded-2xl border transition-colors ${
-              speakerOn
-                ? 'border-[#22C7B8]/60 bg-[#22C7B8]/20 text-[#22C7B8]'
-                : 'border-white/20 bg-white/10 text-white/60'
-            }`}
-          >
-            {speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-          </button>
+            {videoEnabled && onSwitchCamera && (
+              <button
+                type="button"
+                onClick={onSwitchCamera}
+                disabled={switchingCamera}
+                data-testid="switch-camera-button"
+                aria-label={
+                  cameraFacing === 'user'
+                    ? 'Switch to back camera'
+                    : 'Switch to front camera'
+                }
+                title={
+                  cameraFacing === 'user'
+                    ? 'Switch to back camera'
+                    : 'Switch to front camera'
+                }
+                className="inline-flex h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] shrink-0 items-center justify-center rounded-full bg-[#3A413E]/85 text-white backdrop-blur-md transition-all hover:bg-[#49524E]/90 active:scale-95 disabled:opacity-50"
+              >
+                <SwitchCamera className="h-6 w-6" aria-hidden="true" />
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={onEndCall}
-            aria-label="End call"
-            className="inline-flex min-h-[52px] items-center gap-2 rounded-2xl bg-[#D93D43] px-6 text-sm font-semibold text-white shadow-lg hover:bg-[#BF3036]"
-          >
-            <PhoneOff className="h-5 w-5" aria-hidden="true" />
-            End call
-          </button>
-        </div>
-      </footer>
+            <button
+              type="button"
+              onClick={onToggleSpeaker}
+              aria-pressed={speakerOn}
+              aria-label={speakerOn ? 'Mute speaker output' : 'Enable speaker output'}
+              title={speakerOn ? 'Mute audio' : 'Unmute audio'}
+              className={`inline-flex h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                speakerOn
+                  ? 'bg-[#3A413E]/85 text-white hover:bg-[#49524E]/90'
+                  : 'bg-white/25 text-white/70 hover:bg-white/35'
+              }`}
+            >
+              {speakerOn ? (
+                <Volume2 className="h-6 w-6" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-6 w-6" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onEndCall}
+              aria-label="End call"
+              title="End call"
+              className="inline-flex h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] shrink-0 items-center justify-center rounded-full bg-[#E52935] text-white shadow-lg transition-all hover:bg-[#CE1F2A] active:scale-95"
+            >
+              <PhoneOff className="h-6 w-6" aria-hidden="true" />
+            </button>
+          </div>
+        </footer>
       )}
 
-      {/* Pure-Black Ear Proximity Touch Lock Shield */}
+      {/* Pure-Black Proximity Touch Shield (automatic via device sensors) */}
       {earLocked && (
         <div
           onClick={handleShieldTap}
@@ -1140,16 +1261,16 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
           }}
           role="button"
           tabIndex={0}
-          aria-label="Screen locked for ear. Double-tap anywhere or move phone from ear to wake."
+          aria-label="Screen dimmed during voice call. Lower phone or double-tap anywhere to wake."
           data-testid="ear-shield-overlay"
           className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-black px-6 text-center select-none touch-none"
         >
-          <Lock className="h-8 w-8 text-white/25 mb-3" aria-hidden="true" />
-          <p className="text-sm font-semibold text-white/40">
-            Screen off · {peerName}
+          <Lock className="mb-3 h-8 w-8 text-white/20" aria-hidden="true" />
+          <p className="text-sm font-medium text-white/35">
+            {peerName}
           </p>
-          <p className="mt-1.5 text-xs text-white/30 max-w-xs">
-            Prevents accidental ear touches. Lower phone or double-tap screen to wake.
+          <p className="mt-1.5 max-w-xs text-xs text-white/25">
+            Lower phone or double-tap to wake screen.
           </p>
         </div>
       )}

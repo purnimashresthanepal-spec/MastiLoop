@@ -202,6 +202,76 @@ export async function releaseCallWakeLock(): Promise<void> {
   }
 }
 
+const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
+const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
+const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
+const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
+const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
+const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
+
+function sanitizeNotificationIconUrl(rawUrl?: string): string {
+  if (typeof rawUrl !== 'string') return NOTIFICATION_ICON_URL;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512) return NOTIFICATION_ICON_URL;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  return NOTIFICATION_ICON_URL;
+}
+
+async function getReadySwRegistration(
+  timeoutMs = 2500,
+): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing?.active) return existing;
+    const readyPromise = navigator.serviceWorker.ready;
+    const timerPromise = new Promise<null>((resolve) => {
+      window.setTimeout(() => resolve(null), timeoutMs);
+    });
+    return await Promise.race([readyPromise, timerPromise]);
+  } catch {
+    return null;
+  }
+}
+
+async function showSwNotificationWithFallback(
+  registration: ServiceWorkerRegistration,
+  title: string,
+  fullOptions: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+    actions?: Array<{ action: string; title: string }>;
+  },
+  fallbackOptions: NotificationOptions,
+): Promise<boolean> {
+  try {
+    await registration.showNotification(title, fullOptions as NotificationOptions);
+    return true;
+  } catch {
+    try {
+      await registration.showNotification(title, fallbackOptions);
+      return true;
+    } catch {
+      try {
+        await registration.showNotification(title, {
+          body: fallbackOptions.body,
+          icon: NOTIFICATION_ICON_URL,
+          badge: NOTIFICATION_BADGE_URL,
+          tag: fallbackOptions.tag,
+          data: fallbackOptions.data,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+}
+
 export async function showIncomingCallNotification(
   payload: IncomingCallNotificationPayload,
 ): Promise<boolean> {
@@ -213,37 +283,60 @@ export async function showIncomingCallNotification(
   if (!isCallAlertsEnabled()) return false;
   if (!isCallNotificationSupported() || Notification.permission !== 'granted') return false;
 
-  // Prefer Service Worker notification so Android/Desktop shows Answer/Decline action buttons
-  if ('serviceWorker' in navigator) {
-    try {
-      const registration = await navigator.serviceWorker.ready;
-      if (registration?.active) {
-        registration.active.postMessage({
-          type: 'SHOW_INCOMING_CALL',
-          payload,
-        });
-        return true;
-      }
-      if (registration && typeof registration.showNotification === 'function') {
-        await registration.showNotification(`${payload.callerName} is calling…`, {
-          body: `Incoming ${payload.mode} call on MastiLoop`,
-          icon: payload.callerPhotoURL || '/pwa-192x192.png',
-          badge: '/favicon-32x32.png',
-          tag: 'mastiloop-incoming-call',
-          requireInteraction: true,
-        });
-        return true;
-      }
-    } catch {
-      // Fall through to standard Notification API
-    }
+  const callerName = payload.callerName.trim() || 'Someone';
+  const mode = payload.mode === 'video' ? 'video' : 'voice';
+  const title = `${callerName} is calling…`;
+  const body = `Incoming ${mode} call on MastiLoop`;
+  const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
+  const data = {
+    kind: 'call',
+    callId: payload.callId || null,
+    channelId: payload.channelId || null,
+    mode,
+    callerName,
+    url: '/',
+  };
+
+  // Call registration.showNotification directly so Android/Desktop shows Answer/Decline
+  // actions and we observe actual success/failure instead of fire-and-forget postMessage.
+  const registration = await getReadySwRegistration();
+  if (registration && typeof registration.showNotification === 'function') {
+    const shown = await showSwNotificationWithFallback(
+      registration,
+      title,
+      {
+        body,
+        icon,
+        badge: NOTIFICATION_BADGE_URL,
+        tag: INCOMING_CALL_TAG,
+        renotify: true,
+        requireInteraction: true,
+        silent: false,
+        vibrate: CALL_VIBRATE_PATTERN,
+        data,
+        actions: [
+          { action: 'answer', title: 'Answer' },
+          { action: 'decline', title: 'Decline' },
+        ],
+      },
+      {
+        body,
+        icon,
+        badge: NOTIFICATION_BADGE_URL,
+        tag: INCOMING_CALL_TAG,
+        requireInteraction: true,
+        data,
+      },
+    );
+    if (shown) return true;
   }
 
   try {
-    const n = new Notification(`${payload.callerName} is calling…`, {
-      body: `Incoming ${payload.mode} call on MastiLoop`,
-      icon: payload.callerPhotoURL || '/pwa-192x192.png',
-      tag: 'mastiloop-incoming-call',
+    const n = new Notification(title, {
+      body,
+      icon,
+      badge: NOTIFICATION_BADGE_URL,
+      tag: INCOMING_CALL_TAG,
       requireInteraction: true,
     });
     n.onclick = () => {
@@ -261,16 +354,17 @@ export function closeIncomingCallNotification(): void {
   setAppCallBadge(0);
   void releaseCallWakeLock();
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  try {
-    navigator.serviceWorker.controller?.postMessage({ type: 'CLOSE_INCOMING_CALL' });
-  } catch {
-    // Ignore
-  }
-  void navigator.serviceWorker.ready
-    .then((registration) => {
+  void getReadySwRegistration(1500).then((registration) => {
+    if (!registration) return;
+    if (typeof registration.getNotifications === 'function') {
+      void registration
+        .getNotifications({ tag: INCOMING_CALL_TAG })
+        .then((list) => list.forEach((n) => n.close()))
+        .catch(() => {});
+    } else {
       registration.active?.postMessage({ type: 'CLOSE_INCOMING_CALL' });
-    })
-    .catch(() => {});
+    }
+  });
 }
 
 export async function showMessageNotification(
@@ -285,44 +379,49 @@ export async function showMessageNotification(
     isVoiceNote: payload.isVoiceNote,
     mediaType: payload.mediaType,
   });
-  const tag = `mastiloop-msg-${payload.conversationId || 'general'}`;
+  const tag = `${MESSAGE_TAG_PREFIX}${payload.conversationId || 'general'}`;
+  const icon = sanitizeNotificationIconUrl(payload.senderPhotoURL);
+  const data = {
+    kind: 'message',
+    conversationId: payload.conversationId || null,
+    senderName,
+    url: payload.conversationId
+      ? `/?conversationId=${encodeURIComponent(payload.conversationId)}`
+      : '/?tab=inbox',
+  };
 
-  if ('serviceWorker' in navigator) {
-    try {
-      const registration = await navigator.serviceWorker.ready;
-      if (registration?.active) {
-        registration.active.postMessage({
-          type: 'SHOW_MESSAGE_NOTIFICATION',
-          payload: {
-            conversationId: payload.conversationId,
-            senderName,
-            senderPhotoURL: payload.senderPhotoURL,
-            body,
-            isVoiceNote: payload.isVoiceNote,
-            mediaType: payload.mediaType,
-          },
-        });
-        return true;
-      }
-      if (registration && typeof registration.showNotification === 'function') {
-        await registration.showNotification(senderName, {
-          body,
-          icon: payload.senderPhotoURL || '/pwa-192x192.png',
-          badge: '/favicon-32x32.png',
-          tag,
-          data: { kind: 'message', conversationId: payload.conversationId },
-        });
-        return true;
-      }
-    } catch {
-      // Fall through to standard Notification API
-    }
+  const registration = await getReadySwRegistration();
+  if (registration && typeof registration.showNotification === 'function') {
+    const shown = await showSwNotificationWithFallback(
+      registration,
+      senderName,
+      {
+        body,
+        icon,
+        badge: NOTIFICATION_BADGE_URL,
+        tag,
+        renotify: true,
+        silent: false,
+        vibrate: MESSAGE_VIBRATE_PATTERN,
+        data,
+        actions: [{ action: 'open', title: 'Reply' }],
+      },
+      {
+        body,
+        icon,
+        badge: NOTIFICATION_BADGE_URL,
+        tag,
+        data,
+      },
+    );
+    if (shown) return true;
   }
 
   try {
     const n = new Notification(senderName, {
       body,
-      icon: payload.senderPhotoURL || '/pwa-192x192.png',
+      icon,
+      badge: NOTIFICATION_BADGE_URL,
       tag,
     });
     n.onclick = () => {
@@ -342,17 +441,27 @@ export async function showMessageNotification(
 
 export function closeMessageNotifications(conversationId?: string): void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  const message = { type: 'CLOSE_MESSAGE_NOTIFICATIONS', conversationId };
-  try {
-    navigator.serviceWorker.controller?.postMessage(message);
-  } catch {
-    // Ignore
-  }
-  void navigator.serviceWorker.ready
-    .then((registration) => {
-      registration.active?.postMessage(message);
-    })
-    .catch(() => {});
+  const tag =
+    typeof conversationId === 'string' && conversationId.trim()
+      ? `${MESSAGE_TAG_PREFIX}${conversationId.trim()}`
+      : undefined;
+  void getReadySwRegistration(1500).then((registration) => {
+    if (!registration) return;
+    if (typeof registration.getNotifications === 'function') {
+      void registration
+        .getNotifications(tag ? { tag } : undefined)
+        .then((list) => {
+          list.forEach((n) => {
+            if (tag || (n.tag && n.tag.startsWith(MESSAGE_TAG_PREFIX))) {
+              n.close();
+            }
+          });
+        })
+        .catch(() => {});
+    } else {
+      registration.active?.postMessage({ type: 'CLOSE_MESSAGE_NOTIFICATIONS', conversationId });
+    }
+  });
 }
 
 export function subscribeToSwCallActions(

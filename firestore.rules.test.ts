@@ -1231,3 +1231,83 @@ test('gameSessions rules enforce confirmed friendship, non-block, terminal locki
     );
   }
 });
+
+test('Admin Dashboard RBAC, immutable audit logs, and private message isolation are enforced', () => {
+  const requiredEntities = [
+    'AdminRoleRecord',
+    'ModerationAuditLog',
+    'SupportTicket',
+    'AdminAnnouncement',
+    'SystemSettings',
+  ];
+  for (const entity of requiredEntities) {
+    assert.ok(entity in blueprint.entities, `firebase-blueprint.json should declare ${entity}`);
+  }
+
+  assert.match(rulesText, /match \/admins\/\{uid\}/);
+  assert.match(rulesText, /match \/moderationActions\/\{actionId\}/);
+  assert.match(rulesText, /match \/supportTickets\/\{ticketId\}/);
+  assert.match(rulesText, /match \/adminAnnouncements\/\{announcementId\}/);
+  assert.match(rulesText, /match \/systemSettings\/\{docId\}/);
+
+  // Bootstrap super admin check must require verified email
+  const bootstrapMatch = rulesText.match(/function isBootstrapSuperAdmin\(\)\s*\{([\s\S]*?)\}/);
+  assert.ok(bootstrapMatch, 'isBootstrapSuperAdmin helper must exist');
+  assert.match(bootstrapMatch[1], /isVerifiedUser\(\)/);
+
+  // Audit logs must be strictly append-only (no update or delete)
+  const auditMatch = rulesText.match(/match \/moderationActions\/\{actionId\}\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(auditMatch, 'moderationActions rule block must exist');
+  assert.match(auditMatch[1], /allow update:\s*if false;/);
+  assert.match(auditMatch[1], /allow delete:\s*if false;/);
+
+  // Private directThreads and direct message contents must NEVER grant admin/moderator read access
+  const dmStart = rulesText.indexOf('match /directThreads/{threadId}');
+  assert.ok(dmStart > -1, 'directThreads rule block must exist');
+  const dmEnd = rulesText.indexOf('match /dailyPollVotes/{voteId}', dmStart);
+  assert.ok(dmEnd > dmStart, 'directThreads section boundary must exist');
+  const dmBlock = rulesText.slice(dmStart, dmEnd);
+  assert.ok(!dmBlock.includes('isAdmin('), 'directThreads must never allow isAdmin read access');
+  assert.ok(!dmBlock.includes('isModerator('), 'directThreads must never allow isModerator read access');
+  assert.ok(!dmBlock.includes('isSuperAdmin('), 'directThreads must never allow isSuperAdmin read access');
+  assert.ok(!dmBlock.includes('isAnyStaff('), 'directThreads must never allow isAnyStaff read access');
+
+  // Normal users cannot write moderation fields in Dirty Dozen test
+  assert.equal(
+    evaluateDirtyDozenUserWrite({
+      auth: { uid: 'user-1', token: { email_verified: true } },
+      targetUserId: 'user-1',
+      payload: {
+        uid: 'user-1',
+        username: 'maya_nepal',
+        displayName: 'Maya',
+        bio: 'Tea and trivia',
+        country: 'Nepal',
+        language: 'English',
+        interests: ['Games'],
+        avatarColor: '#6C4CF1',
+        avatarInitials: 'MA',
+        ageConfirmed: true,
+        discoverableBy: 'everyone',
+        messageRequests: 'requests',
+        callsAllowedFrom: 'friends',
+        showActivityStatus: true,
+        isOnline: true,
+        friendsCount: 0,
+        postsCount: 0,
+        badges: ['Warm Welcome'],
+        gamesPlayed: 0,
+        dailyChallengeCompleted: false,
+        streakCurrent: 0,
+        streakBest: 0,
+        accountStatus: 'active',
+        createdAt: 'SERVER_TIME',
+        lastActiveAt: 'SERVER_TIME',
+        updatedAt: 'SERVER_TIME',
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+});
+
+

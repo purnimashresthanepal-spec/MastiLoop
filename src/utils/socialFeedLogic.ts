@@ -231,12 +231,61 @@ export function filterAndGroupActiveStatuses(
   });
 }
 
-export function buildPostShareChatMessage(post: Pick<SocialPost, 'authorName' | 'caption'>): string {
-  const snippet = post.caption.trim();
+export const THUMBNAIL_TAG_REGEX = /\s*\[\[thumb:(https?:\/\/[^\s\]"'<>]+)\]\]/i;
+
+export function extractThumbnailFromCaption(caption: string | undefined | null): {
+  cleanCaption: string;
+  thumbnailUrl: string | null;
+} {
+  const raw = (caption ?? '').trim();
+  if (!raw) return { cleanCaption: '', thumbnailUrl: null };
+  const match = raw.match(THUMBNAIL_TAG_REGEX);
+  if (!match) return { cleanCaption: raw, thumbnailUrl: null };
+  const thumbnailUrl = match[1].trim();
+  const cleanCaption = raw.replace(THUMBNAIL_TAG_REGEX, ' ').replace(/\s{2,}/g, ' ').trim();
+  return {
+    cleanCaption,
+    thumbnailUrl: /^https?:\/\//i.test(thumbnailUrl) ? thumbnailUrl : null,
+  };
+}
+
+export function appendThumbnailTagToCaption(
+  caption: string,
+  thumbnailUrl: string | null | undefined,
+  maxLength: number = SOCIAL_LIMITS.POST_CAPTION_MAX,
+): string {
+  const base = extractThumbnailFromCaption(caption).cleanCaption;
+  const cleanUrl = (thumbnailUrl ?? '').trim();
+  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
+    return base.slice(0, maxLength);
+  }
+  const tag = ` [[thumb:${cleanUrl}]]`;
+  if (tag.length >= maxLength) {
+    return base.slice(0, maxLength);
+  }
+  const maxBaseLen = Math.max(0, maxLength - tag.length);
+  const trimmedBase = base.slice(0, maxBaseLen).trimEnd();
+  return `${trimmedBase}${tag}`.trim();
+}
+
+function stripShareSnippetMetadata(caption: string): string {
+  return extractThumbnailFromCaption(caption)
+    .cleanCaption
+    .replace(/(?:^|\s*[·|•\-–—]?\s*)♪\s*([^\n]+)$/, '')
+    .trim();
+}
+
+export function buildPostShareChatMessage(
+  post: Pick<SocialPost, 'authorName' | 'caption'>,
+  shareUrl?: string,
+): string {
+  const snippet = stripShareSnippetMetadata(post.caption);
   const base = snippet
     ? `Shared a photo post from ${post.authorName}: "${snippet.slice(0, 140)}${snippet.length > 140 ? '…' : ''}"`
     : `Shared a photo post from ${post.authorName} on MastiLoop`;
-  return base.slice(0, 400);
+  const cleanUrl = (shareUrl ?? '').trim();
+  const combined = cleanUrl ? `${base}\n${cleanUrl}` : base;
+  return combined.slice(0, 480);
 }
 
 export function sortPostComments(comments: PostComment[]): PostComment[] {
@@ -291,11 +340,37 @@ export function filterReelPosts(posts: SocialPost[]): SocialPost[] {
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
-export function buildReelShareChatMessage(post: Pick<SocialPost, 'authorName' | 'caption'>): string {
-  const snippet = post.caption.trim();
+export function buildReelShareChatMessage(
+  post: Pick<SocialPost, 'authorName' | 'caption'>,
+  shareUrl?: string,
+): string {
+  const snippet = stripShareSnippetMetadata(post.caption);
   const base = snippet
     ? `Shared a Reel from ${post.authorName}: "${snippet.slice(0, 140)}${snippet.length > 140 ? '…' : ''}"`
     : `Shared a Reel from ${post.authorName} on MastiLoop`;
-  return base.slice(0, 400);
+  const cleanUrl = (shareUrl ?? '').trim();
+  const combined = cleanUrl ? `${base}\n${cleanUrl}` : base;
+  return combined.slice(0, 480);
 }
 
+export function parseSharedPostLinkFromText(text: string | undefined | null): {
+  postId: string;
+  isReel: boolean;
+  url: string;
+  displayText: string;
+} | null {
+  const raw = (text ?? '').trim();
+  if (!raw) return null;
+  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+(?:\?|&)(reel|post)=([A-Za-z0-9._%-]+)/i);
+  if (!urlMatch) return null;
+  const url = urlMatch[0];
+  const isReel = urlMatch[1].toLowerCase() === 'reel';
+  let postId = urlMatch[2];
+  try {
+    postId = decodeURIComponent(postId);
+  } catch {
+    // Keep raw token if malformed percent-encoding
+  }
+  const displayText = raw.replace(url, '').replace(/\s+\n/g, '\n').trim();
+  return { postId, isReel, url, displayText };
+}

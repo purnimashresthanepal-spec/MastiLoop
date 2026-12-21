@@ -1,17 +1,56 @@
-const CACHE_NAME = 'mastiloop-shell-v5';
+const CACHE_NAME = 'mastiloop-shell-v6';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
+const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
+const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
 const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
   '/brand-logo-mark.png',
+  '/notification-icon-192x192.png',
+  '/notification-badge-96x96.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/apple-touch-icon.png',
   '/favicon-32x32.png',
 ];
+
+function sanitizeNotificationIconUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return NOTIFICATION_ICON_URL;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512) return NOTIFICATION_ICON_URL;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  return NOTIFICATION_ICON_URL;
+}
+
+async function displaySwNotificationSafely(title, fullOptions, fallbackOptions) {
+  try {
+    await self.registration.showNotification(title, fullOptions);
+    return true;
+  } catch {
+    try {
+      await self.registration.showNotification(title, fallbackOptions);
+      return true;
+    } catch {
+      try {
+        await self.registration.showNotification(title, {
+          body: fallbackOptions.body,
+          icon: NOTIFICATION_ICON_URL,
+          badge: NOTIFICATION_BADGE_URL,
+          tag: fallbackOptions.tag,
+          data: fallbackOptions.data,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+}
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -44,45 +83,40 @@ async function showIncomingCallOsNotification(payload = {}) {
       : 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
   const title = `${callerName} is calling…`;
-  const options = {
+  const data = {
+    kind: 'call',
+    callId: payload.callId || null,
+    channelId: payload.channelId || null,
+    mode,
+    callerName,
+    url: '/',
+  };
+  const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
+  const fullOptions = {
     body: `Incoming ${mode} call on MastiLoop`,
-    icon: payload.callerPhotoURL || '/pwa-192x192.png',
-    badge: '/favicon-32x32.png',
+    icon,
+    badge: NOTIFICATION_BADGE_URL,
     tag: INCOMING_CALL_TAG,
     renotify: true,
     requireInteraction: true,
     silent: false,
     vibrate: CALL_VIBRATE_PATTERN,
-    data: {
-      kind: 'call',
-      callId: payload.callId || null,
-      channelId: payload.channelId || null,
-      mode,
-      callerName,
-      url: '/',
-    },
+    data,
     actions: [
       { action: 'answer', title: 'Answer' },
       { action: 'decline', title: 'Decline' },
     ],
   };
+  const fallbackOptions = {
+    body: fullOptions.body,
+    icon,
+    badge: NOTIFICATION_BADGE_URL,
+    tag: INCOMING_CALL_TAG,
+    requireInteraction: true,
+    data,
+  };
 
-  try {
-    await self.registration.showNotification(title, options);
-  } catch {
-    // Fallback without actions if browser rejects options
-    try {
-      await self.registration.showNotification(title, {
-        body: options.body,
-        icon: options.icon,
-        badge: options.badge,
-        tag: INCOMING_CALL_TAG,
-        requireInteraction: true,
-      });
-    } catch {
-      // Notifications unavailable
-    }
-  }
+  await displaySwNotificationSafely(title, fullOptions, fallbackOptions);
 }
 
 async function closeIncomingCallOsNotifications() {
@@ -103,9 +137,9 @@ function formatSwMessageBody(payload = {}) {
   if (raw) {
     return raw.length > 140 ? `${raw.slice(0, 137)}…` : raw;
   }
-  if (payload.isVoiceNote) return '🎤 Sent a voice message';
-  if (payload.mediaType === 'video') return '🎥 Sent a video';
-  if (payload.mediaType === 'image') return '📷 Sent a photo';
+  if (payload.isVoiceNote) return 'Sent a voice message';
+  if (payload.mediaType === 'video') return 'Sent a video';
+  if (payload.mediaType === 'image') return 'Sent a photo';
   return 'Sent you a message on MastiLoop';
 }
 
@@ -123,38 +157,33 @@ async function showMessageOsNotification(payload = {}) {
   const targetUrl = conversationId
     ? `/?conversationId=${encodeURIComponent(conversationId)}`
     : '/?tab=inbox';
-  const options = {
+  const data = {
+    kind: 'message',
+    conversationId,
+    senderName,
+    url: targetUrl,
+  };
+  const icon = sanitizeNotificationIconUrl(payload.senderPhotoURL);
+  const fullOptions = {
     body,
-    icon: payload.senderPhotoURL || '/pwa-192x192.png',
-    badge: '/favicon-32x32.png',
+    icon,
+    badge: NOTIFICATION_BADGE_URL,
     tag,
     renotify: true,
     silent: false,
     vibrate: MESSAGE_VIBRATE_PATTERN,
-    data: {
-      kind: 'message',
-      conversationId,
-      senderName,
-      url: targetUrl,
-    },
+    data,
     actions: [{ action: 'open', title: 'Reply' }],
   };
+  const fallbackOptions = {
+    body,
+    icon,
+    badge: NOTIFICATION_BADGE_URL,
+    tag,
+    data,
+  };
 
-  try {
-    await self.registration.showNotification(senderName, options);
-  } catch {
-    try {
-      await self.registration.showNotification(senderName, {
-        body: options.body,
-        icon: options.icon,
-        badge: options.badge,
-        tag,
-        data: options.data,
-      });
-    } catch {
-      // Notifications unavailable
-    }
-  }
+  await displaySwNotificationSafely(senderName, fullOptions, fallbackOptions);
 }
 
 async function closeMessageOsNotifications(conversationId) {

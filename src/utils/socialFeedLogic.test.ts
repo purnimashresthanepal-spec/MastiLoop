@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ImageStatus, SocialPost } from '../types';
 import {
+  appendThumbnailTagToCaption,
   buildPostShareChatMessage,
   buildReelShareChatMessage,
   buildStoryReplyChatMessage,
+  extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
   filterReelPosts,
@@ -13,6 +15,7 @@ import {
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
+  parseSharedPostLinkFromText,
   SOCIAL_LIMITS,
   STORY_AUTO_ADVANCE_MS,
   STORY_QUICK_REACTIONS,
@@ -282,4 +285,32 @@ test('filterReelPosts selects only video posts sorted newest first and formats R
   );
 });
 
+test('video thumbnail caption helpers and shared link parser stay within Firestore limits', () => {
+  const thumbUrl = 'https://res.cloudinary.com/demo/image/upload/v1/posts/thumb_1.jpg';
+  const encoded = appendThumbnailTagToCaption('Evening walk ♪ Sunset Vibes', thumbUrl);
+  assert.ok(encoded.length <= SOCIAL_LIMITS.POST_CAPTION_MAX);
+  const extracted = extractThumbnailFromCaption(encoded);
+  assert.equal(extracted.thumbnailUrl, thumbUrl);
+  assert.equal(extracted.cleanCaption, 'Evening walk ♪ Sunset Vibes');
 
+  // Clamps very long captions while keeping thumbnail tag intact and total <= POST_CAPTION_MAX
+  const clamped = appendThumbnailTagToCaption('A'.repeat(600), thumbUrl);
+  assert.ok(clamped.length <= SOCIAL_LIMITS.POST_CAPTION_MAX);
+  assert.equal(extractThumbnailFromCaption(clamped).thumbnailUrl, thumbUrl);
+
+  // Share message strips [[thumb:...]] and trailing music tag, appends clickable URL
+  const shareUrl = 'https://mastiloop.app/?reel=post_123';
+  const shareMsg = buildReelShareChatMessage(
+    { authorName: 'Maya', caption: encoded },
+    shareUrl,
+  );
+  assert.equal(shareMsg, `Shared a Reel from Maya: "Evening walk"\n${shareUrl}`);
+
+  const parsed = parseSharedPostLinkFromText(shareMsg);
+  assert.ok(parsed);
+  assert.equal(parsed?.isReel, true);
+  assert.equal(parsed?.postId, 'post_123');
+  assert.equal(parsed?.url, shareUrl);
+  assert.equal(parsed?.displayText, 'Shared a Reel from Maya: "Evening walk"');
+  assert.equal(parseSharedPostLinkFromText('Just saying hi!'), null);
+});

@@ -136,7 +136,10 @@ export function extractMusicTagFromCaption(caption: string): {
   label: string | null;
   cleanCaption: string;
 } {
-  const text = (caption || '').trim();
+  const text = (caption || '')
+    .replace(/\s*\[\[thumb:https?:\/\/[^\s\]"'<>]+\]\]/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   if (!text) return { label: null, cleanCaption: '' };
 
   const match = text.match(/(?:^|\s*[·|•\-–—]?\s*)♪\s*([^\n]+)$/);

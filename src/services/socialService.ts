@@ -120,7 +120,10 @@ export async function fetchSocialPostsPage(params: {
       limit(pageSize),
     ];
     const publicSnap = await getDocs(query(collection(db, 'posts'), ...publicConstraints));
-    publicSnap.docs.forEach((d) => collected.push(mapDocToSocialPost(d)));
+    publicSnap.docs.forEach((d) => {
+      if (d.data().moderationStatus === 'removed') return;
+      collected.push(mapDocToSocialPost(d));
+    });
     nextPublicCursor =
       publicSnap.docs.length > 0 ? publicSnap.docs[publicSnap.docs.length - 1] : null;
     hasMorePublic = publicSnap.docs.length === pageSize;
@@ -131,7 +134,10 @@ export async function fetchSocialPostsPage(params: {
       const fallbackSnap = await getDocs(
         query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(24)),
       );
-      fallbackSnap.docs.forEach((d) => collected.push(mapDocToSocialPost(d)));
+      fallbackSnap.docs.forEach((d) => {
+        if (d.data().moderationStatus === 'removed') return;
+        collected.push(mapDocToSocialPost(d));
+      });
       hasMorePublic = false;
     } else {
       handleFirestoreError(error, OperationType.LIST, 'posts');
@@ -144,7 +150,10 @@ export async function fetchSocialPostsPage(params: {
       const selfSnap = await getDocs(
         query(collection(db, 'posts'), where('authorUid', '==', params.selfUid), limit(20)),
       );
-      selfSnap.docs.forEach((d) => collected.push(mapDocToSocialPost(d)));
+      selfSnap.docs.forEach((d) => {
+        if (d.data().moderationStatus === 'removed') return;
+        collected.push(mapDocToSocialPost(d));
+      });
     } catch {
       // Non-fatal if self posts fail independently
     }
@@ -165,7 +174,10 @@ export async function fetchSocialPostsPage(params: {
       );
       for (const res of friendResults) {
         if (res.status === 'fulfilled') {
-          res.value.docs.forEach((d) => collected.push(mapDocToSocialPost(d)));
+          res.value.docs.forEach((d) => {
+            if (d.data().moderationStatus === 'removed') return;
+            collected.push(mapDocToSocialPost(d));
+          });
         }
       }
     }
@@ -498,10 +510,11 @@ export async function fetchActiveStatusesFromFirestore(params: {
     );
     const expiredOwn: ImageStatus[] = [];
     selfSnap.docs.forEach((d) => {
+      const raw = d.data();
       const mapped = mapDocToImageStatus(d);
       if (isStatusExpired(mapped.expiresAtMs, nowMs)) {
         expiredOwn.push(mapped);
-      } else {
+      } else if (raw.moderationStatus !== 'removed') {
         collected.push(mapped);
       }
     });
@@ -523,6 +536,7 @@ export async function fetchActiveStatusesFromFirestore(params: {
       ),
     );
     publicSnap.docs.forEach((d) => {
+      if (d.data().moderationStatus === 'removed') return;
       const mapped = mapDocToImageStatus(d);
       if (!isStatusExpired(mapped.expiresAtMs, nowMs)) {
         collected.push(mapped);
@@ -551,6 +565,7 @@ export async function fetchActiveStatusesFromFirestore(params: {
     for (const res of friendResults) {
       if (res.status === 'fulfilled') {
         res.value.docs.forEach((d) => {
+          if (d.data().moderationStatus === 'removed') return;
           const mapped = mapDocToImageStatus(d);
           if (!isStatusExpired(mapped.expiresAtMs, nowMs)) {
             collected.push(mapped);
@@ -697,3 +712,57 @@ export async function fetchStatusViewers(statusId: string): Promise<StatusViewer
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function fetchAuthorPostsFromFirestore(params: {
+  authorUid: string;
+  includeFriendsOnly: boolean;
+  maxItems?: number;
+}): Promise<SocialPost[]> {
+  const authorUid = params.authorUid.trim();
+  if (!authorUid) return [];
+  const cap = Math.min(48, Math.max(12, params.maxItems ?? 36));
+  const collected: SocialPost[] = [];
+
+  try {
+    const publicSnap = await getDocs(
+      query(
+        collection(db, 'posts'),
+        where('authorUid', '==', authorUid),
+        where('visibility', '==', 'public'),
+        limit(cap),
+      ),
+    );
+    publicSnap.docs.forEach((d) => {
+      if (d.data().moderationStatus === 'removed') return;
+      collected.push(mapDocToSocialPost(d));
+    });
+  } catch {
+    // Non-fatal if author has restricted visibility or query fails
+  }
+
+  if (params.includeFriendsOnly) {
+    try {
+      const friendsSnap = await getDocs(
+        query(
+          collection(db, 'posts'),
+          where('authorUid', '==', authorUid),
+          where('visibility', '==', 'friends'),
+          limit(cap),
+        ),
+      );
+      friendsSnap.docs.forEach((d) => {
+        if (d.data().moderationStatus === 'removed') return;
+        collected.push(mapDocToSocialPost(d));
+      });
+    } catch {
+      // Non-fatal if friendship check differs
+    }
+  }
+
+  const byId = new Map<string, SocialPost>();
+  for (const post of collected) {
+    byId.set(post.id, post);
+  }
+  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+

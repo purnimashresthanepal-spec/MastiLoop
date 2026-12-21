@@ -231,6 +231,7 @@ export interface SocialPost {
   authorPhotoURL?: string;
   regionLabel: string;
   imageUrl: string;
+  thumbnailUrl?: string;
   storagePath?: string;
   caption: string;
   visibility: PostVisibility;

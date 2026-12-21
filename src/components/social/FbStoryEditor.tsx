@@ -5,11 +5,13 @@ import {
   ChevronLeft,
   Crop,
   Globe,
+  Image as ImageIcon,
   Loader2,
   MessageSquareText,
   MoreHorizontal,
   Music,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   RotateCw,
@@ -18,6 +20,7 @@ import {
   Sparkles,
   Trash2,
   Type,
+  Upload,
   Users,
   Volume2,
   VolumeX,
@@ -25,7 +28,10 @@ import {
   X,
 } from 'lucide-react';
 import type { PostVisibility } from '../../types';
-import type { ProcessedImageResult } from '../../services/storageMediaService';
+import {
+  compressImageFileToBlob,
+  type ProcessedImageResult,
+} from '../../services/storageMediaService';
 import {
   DEFAULT_PHOTO_EDIT_STATE,
   FEATURED_BADGE_STICKERS,
@@ -71,6 +77,7 @@ import { SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
 
 type StoryTool =
   | 'music'
+  | 'thumbnail'
   | 'caption'
   | 'stickers'
   | 'text'
@@ -85,11 +92,14 @@ interface FbStoryEditorProps {
   videoSource?: { file: File; previewUrl: string } | null;
   initialCaption?: string;
   visibility: PostVisibility;
+  shareButtonLabel?: string;
+  hideVisibilityToggle?: boolean;
   onChangeVisibility: (next: PostVisibility) => void;
   onCancel: () => void;
   onShare: (result: {
     image?: ProcessedImageResult;
     videoFile?: File;
+    thumbnailImage?: ProcessedImageResult | null;
     suggestedCaption?: string;
     musicId?: PhotoMusicId | null;
     musicLabel?: string | null;
@@ -121,6 +131,7 @@ const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
 const POST_VIDEO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
   [
     { id: 'music', label: 'Music', icon: Music },
+    { id: 'thumbnail', label: 'Thumbnail', icon: ImageIcon },
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
   ];
 
@@ -130,6 +141,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   videoSource = null,
   initialCaption = '',
   visibility,
+  shareButtonLabel,
+  hideVisibilityToggle = false,
   onChangeVisibility,
   onCancel,
   onShare,
@@ -165,6 +178,17 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiCaption, setAiCaption] = useState<string | null>(null);
 
+  // Video thumbnail state
+  const [thumbnailResult, setThumbnailResult] = useState<ProcessedImageResult | null>(null);
+  const [thumbnailBusy, setThumbnailBusy] = useState(false);
+  const [thumbnailError, setThumbnailError] = useState<string | null>(null);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [thumbScrubTime, setThumbScrubTime] = useState(0);
+  const [editingThumbnail, setEditingThumbnail] = useState(false);
+  const thumbFileInputRef = useRef<HTMLInputElement | null>(null);
+  const thumbCaptureVideoRef = useRef<HTMLVideoElement | null>(null);
+  const captureReqIdRef = useRef(0);
+
   // Drag & multi-touch pinch refs
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -196,6 +220,100 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       stopExternalSongPreview();
     };
   }, []);
+
+  const captureFrameAtTime = async (targetTime: number): Promise<ProcessedImageResult | null> => {
+    const captureVideo = thumbCaptureVideoRef.current;
+    if (!captureVideo || !videoSource) return null;
+    const reqId = ++captureReqIdRef.current;
+    setThumbnailBusy(true);
+    setThumbnailError(null);
+    try {
+      const duration = Number.isFinite(captureVideo.duration) ? captureVideo.duration : 0;
+      const safeTime = Math.max(0, Math.min(Math.max(0, duration - 0.05), targetTime));
+      if (Math.abs(captureVideo.currentTime - safeTime) > 0.04) {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = window.setTimeout(() => {
+            captureVideo.onseeked = null;
+            resolve();
+          }, 1200);
+          captureVideo.onseeked = () => {
+            window.clearTimeout(timeout);
+            captureVideo.onseeked = null;
+            resolve();
+          };
+          captureVideo.onerror = () => {
+            window.clearTimeout(timeout);
+            captureVideo.onerror = null;
+            reject(new Error('Could not read video frame.'));
+          };
+          try {
+            captureVideo.currentTime = safeTime;
+          } catch (err) {
+            window.clearTimeout(timeout);
+            reject(err);
+          }
+        });
+      }
+      if (reqId !== captureReqIdRef.current) return null;
+      const vw = captureVideo.videoWidth || 720;
+      const vh = captureVideo.videoHeight || 1280;
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      const width = Math.max(1, Math.round(vw * scale));
+      const height = Math.max(1, Math.round(vh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(captureVideo, 0, 0, width, height);
+      const previewDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.84),
+      );
+      if (!blob || reqId !== captureReqIdRef.current) return null;
+      const result: ProcessedImageResult = {
+        blob,
+        previewDataUrl,
+        width,
+        height,
+      };
+      setThumbnailResult(result);
+      return result;
+    } catch {
+      if (reqId === captureReqIdRef.current) {
+        setThumbnailError('Could not capture this frame. You can upload a cover photo instead.');
+      }
+      return null;
+    } finally {
+      if (reqId === captureReqIdRef.current) {
+        setThumbnailBusy(false);
+      }
+    }
+  };
+
+  const handleUploadCustomThumbnail = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setThumbnailError('Please select an image file for the thumbnail.');
+      return;
+    }
+    setThumbnailBusy(true);
+    setThumbnailError(null);
+    try {
+      const compressed = await compressImageFileToBlob(file, 960);
+      setThumbnailResult(compressed);
+      playPopSound();
+    } catch (error) {
+      setThumbnailError(
+        error instanceof Error ? error.message : 'Unable to load the selected cover photo.',
+      );
+    } finally {
+      setThumbnailBusy(false);
+    }
+  };
 
   const stopAllMusic = () => {
     stopAmbientMusic();
@@ -468,8 +586,13 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
     try {
       if (videoSource) {
+        let finalThumb = thumbnailResult;
+        if (!finalThumb) {
+          finalThumb = await captureFrameAtTime(thumbScrubTime || 0.2);
+        }
         await onShare({
           videoFile: videoSource.file,
+          thumbnailImage: finalThumb,
           suggestedCaption: resolvedCaption,
           musicId: resolvedMusicLabel ? null : edit.musicId,
           musicLabel: resolvedMusicLabel,
@@ -536,15 +659,35 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         className="relative flex-1 touch-none overflow-hidden rounded-b-[26px] bg-black"
       >
         {videoSource ? (
-          <video
-            ref={videoRef}
-            src={videoSource.previewUrl}
-            playsInline
-            autoPlay
-            loop
-            muted={videoMuted}
-            className="h-full w-full object-cover object-center select-none"
-          />
+          <>
+            <video
+              ref={videoRef}
+              src={videoSource.previewUrl}
+              playsInline
+              autoPlay
+              loop
+              muted={videoMuted}
+              className="h-full w-full object-contain object-center select-none bg-black"
+            />
+            <video
+              ref={thumbCaptureVideoRef}
+              src={videoSource.previewUrl}
+              muted
+              playsInline
+              preload="auto"
+              aria-hidden="true"
+              onLoadedMetadata={(e) => {
+                const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
+                setVideoDuration(dur);
+                if (!thumbnailResult) {
+                  const initialT = dur > 0.5 ? 0.25 : 0;
+                  setThumbScrubTime(initialT);
+                  void captureFrameAtTime(initialT);
+                }
+              }}
+              className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px opacity-0"
+            />
+          </>
         ) : (
           <img
             src={sourceImage!.previewDataUrl}
@@ -996,6 +1139,101 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 />
               )}
 
+              {activeTool === 'thumbnail' && isVideoMode && (
+                <div className="space-y-3 pb-1">
+                  <div className="flex items-start gap-3">
+                    <div className="relative h-28 w-20 shrink-0 overflow-hidden rounded-xl border border-white/20 bg-black">
+                      {thumbnailResult ? (
+                        <img
+                          src={thumbnailResult.previewDataUrl}
+                          alt="Selected video thumbnail"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-white/50">
+                          <ImageIcon className="h-6 w-6" aria-hidden="true" />
+                        </div>
+                      )}
+                      {thumbnailBusy && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/55">
+                          <Loader2 className="h-5 w-5 animate-spin text-white" aria-hidden="true" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex-1 space-y-2 min-w-0">
+                      <p className="text-xs leading-relaxed text-white/80">
+                        Pick a frame from your video, upload a custom cover photo, or edit it with text, stickers & filters.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => thumbFileInputRef.current?.click()}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25"
+                        >
+                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                          Upload cover
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!thumbnailResult || thumbnailBusy}
+                          onClick={() => {
+                            stopAllMusic();
+                            setEditingThumbnail(true);
+                          }}
+                          data-testid="edit-video-thumbnail-button"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          Edit thumbnail
+                        </button>
+                      </div>
+                      <input
+                        ref={thumbFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleUploadCustomThumbnail(e)}
+                        className="hidden"
+                        aria-label="Upload custom video thumbnail"
+                      />
+                    </div>
+                  </div>
+
+                  {videoDuration > 0 && (
+                    <label className="block space-y-1.5 rounded-xl bg-white/8 px-3 py-2.5">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-white/80">
+                        <span>Choose frame from video</span>
+                        <span className="tabular-nums">
+                          {thumbScrubTime.toFixed(1)}s / {videoDuration.toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0.1, Number(videoDuration.toFixed(2)))}
+                        step={0.1}
+                        value={Math.min(thumbScrubTime, videoDuration)}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          setThumbScrubTime(next);
+                        }}
+                        onMouseUp={(e) => void captureFrameAtTime(Number(e.currentTarget.value))}
+                        onTouchEnd={(e) => void captureFrameAtTime(Number(e.currentTarget.value))}
+                        onKeyUp={(e) => void captureFrameAtTime(Number(e.currentTarget.value))}
+                        className="w-full accent-[#22C7B8]"
+                        aria-label="Scrub video frame for thumbnail"
+                      />
+                    </label>
+                  )}
+
+                  {thumbnailError && (
+                    <p role="alert" className="rounded-xl bg-[#FF4D6D]/20 px-3 py-2 text-xs text-[#FFD0D8]">
+                      {thumbnailError}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {activeTool === 'caption' && (
                 <div className="space-y-2">
                   <textarea
@@ -1310,18 +1548,28 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
       {/* Pure Black Bottom Bar matching exact Facebook Story UI */}
       <footer className="flex shrink-0 items-center justify-between gap-3 bg-black px-4 pt-3 pb-[max(0.9rem,env(safe-area-inset-bottom))]">
-        <button
-          type="button"
-          onClick={() => onChangeVisibility(visibility === 'public' ? 'friends' : 'public')}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap"
-        >
-          {visibility === 'public' ? (
-            <Globe className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <Users className="h-4 w-4" aria-hidden="true" />
-          )}
-          {visibility === 'public' ? 'Public' : 'Friends'}
-        </button>
+        {hideVisibilityToggle ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap"
+          >
+            Cancel
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onChangeVisibility(visibility === 'public' ? 'friends' : 'public')}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap"
+          >
+            {visibility === 'public' ? (
+              <Globe className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Users className="h-4 w-4" aria-hidden="true" />
+            )}
+            {visibility === 'public' ? 'Public' : 'Friends'}
+          </button>
+        )}
 
         <button
           type="button"
@@ -1331,9 +1579,28 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           className="inline-flex min-h-[42px] min-w-[116px] items-center justify-center gap-1.5 rounded-xl bg-[#1877F2] px-6 text-sm font-bold text-white shadow-lg hover:bg-[#1567D3] disabled:opacity-60 whitespace-nowrap"
         >
           {sharing ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-          {sharing ? 'Sharing…' : 'Share'}
+          {sharing ? 'Saving…' : shareButtonLabel || 'Share'}
         </button>
       </footer>
+
+      {editingThumbnail && thumbnailResult && (
+        <FbStoryEditor
+          mode="story"
+          sourceImage={thumbnailResult}
+          visibility={visibility}
+          shareButtonLabel="Save cover"
+          hideVisibilityToggle
+          onChangeVisibility={onChangeVisibility}
+          onCancel={() => setEditingThumbnail(false)}
+          onShare={async ({ image }) => {
+            if (image) {
+              setThumbnailResult(image);
+              playPopSound();
+            }
+            setEditingThumbnail(false);
+          }}
+        />
+      )}
     </div>
   );
 

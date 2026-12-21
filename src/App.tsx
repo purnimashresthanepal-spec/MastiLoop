@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
-  Compass,
+  AlertTriangle,
+  ArrowLeft,
   Film,
   Gamepad2,
   Home,
@@ -10,6 +11,7 @@ import {
   MessageCircle,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
 import { auth } from './firebase';
 import {
@@ -120,13 +122,20 @@ import {
   updateSocialPostInFirestore,
 } from './services/socialService';
 import {
+  appendThumbnailTagToCaption,
   buildPostShareChatMessage,
   buildReelShareChatMessage,
+  extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
   isVideoPostMedia,
   STATUS_LIFETIME_MS,
 } from './utils/socialFeedLogic';
+import {
+  applyAccessibilitySettingsToDocument,
+  loadUserAppSettings,
+  subscribeUserAppSettings,
+} from './utils/userSettings';
 import { useCallSession, type CallMode } from './hooks/useCallSession';
 import { createStarterStreak, recordDailyStreakActivity } from './utils/appLogic';
 import { canCallRemotePerson, canStartDirectCall } from './utils/callLogic';
@@ -161,6 +170,13 @@ import {
   needsStage2Migration,
 } from './utils/profileSyncLogic';
 import type { AuthViewMode } from './utils/authFormLogic';
+import {
+  BACK_GUARD_STATE_KEY,
+  isBackGuardHistoryState,
+  resolveBackNavigationAction,
+  shouldMaintainBackGuard,
+  type BackNavigationSnapshot,
+} from './utils/backNavigation';
 import { OrbitLogo } from './components/OrbitLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -176,6 +192,13 @@ import { InboxView } from './components/InboxView';
 import { ProfileSafetyDrawer } from './components/ProfileSafetyDrawer';
 import { SafetyReportModal } from './components/SafetyReportModal';
 import { ToastStack } from './components/ToastStack';
+import { AdminDashboard } from './components/admin/AdminDashboard';
+import {
+  fetchSystemSettings,
+  recordRuntimeError,
+  resolveAdminActor,
+  submitSupportTicket,
+} from './services/adminService';
 import {
   shouldCelebrateDailyPollVote,
   shouldCelebrateDailyReply,
@@ -226,7 +249,6 @@ const STORAGE_KEY = 'mastiloop_state_v1';
 const NAV_ITEMS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }[] = [
   { id: 'home', label: 'Home', Icon: Home },
   { id: 'reels', label: 'Reels', Icon: Film },
-  { id: 'explore', label: 'Explore', Icon: Compass },
   { id: 'play', label: 'Play', Icon: Gamepad2 },
   { id: 'rooms', label: 'Rooms', Icon: Users },
   { id: 'inbox', label: 'Inbox', Icon: MessageCircle },
@@ -289,6 +311,8 @@ export default function App() {
   const [previewRoom, setPreviewRoom] = useState<Room | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [callExpanded, setCallExpanded] = useState(false);
+  const [callMinimizeSignal, setCallMinimizeSignal] = useState(0);
   const [reportTarget, setReportTarget] = useState<{
     type: 'person' | 'room' | 'message' | 'post';
     id?: string;
@@ -299,6 +323,27 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthAccountInfo | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [adminMode, setAdminMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.pathname === '/admin' ||
+      new URLSearchParams(window.location.search).get('admin') === '1'
+    );
+  });
+  const [isStaffAccount, setIsStaffAccount] = useState(false);
+  const [accountRestriction, setAccountRestriction] = useState<{
+    status: 'suspended' | 'banned';
+    reason?: string;
+    untilMs?: number;
+  } | null>(null);
+  const [systemNotice, setSystemNotice] = useState<{
+    banner: string;
+    maintenance: boolean;
+  } | null>(null);
+  const [systemNoticeDismissed, setSystemNoticeDismissed] = useState(false);
+  const [appealMessage, setAppealMessage] = useState('');
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealStatus, setAppealStatus] = useState<string | null>(null);
   const [remoteUsers, setRemoteUsers] = useState<RemotePublicUserDoc[]>([]);
   const [loadingRemoteUsers, setLoadingRemoteUsers] = useState(false);
   const [remoteUsersError, setRemoteUsersError] = useState<string | null>(null);
@@ -355,6 +400,13 @@ export default function App() {
   const handledConversationParamRef = useRef(false);
   const activeTabRef = useRef<TabId>(activeTab);
   activeTabRef.current = activeTab;
+
+  useEffect(() => {
+    applyAccessibilitySettingsToDocument(loadUserAppSettings());
+    return subscribeUserAppSettings((next) => {
+      applyAccessibilitySettingsToDocument(next);
+    });
+  }, []);
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
   const blockedRecordsRef = useRef<BlockedUserRecord[]>(blockedRecords);
@@ -415,6 +467,23 @@ export default function App() {
     async (account: AuthAccountInfo) => {
       const remoteDoc = await fetchUserProfile(account.uid);
       if (remoteDoc) {
+        const rawDoc = remoteDoc as Record<string, unknown>;
+        const rawStatus = rawDoc.accountStatus;
+        const rawReason = typeof rawDoc.moderationReason === 'string' ? rawDoc.moderationReason : undefined;
+        const rawUntil = rawDoc.suspendedUntil;
+        const untilMs =
+          rawUntil && typeof (rawUntil as { toMillis?: unknown }).toMillis === 'function'
+            ? (rawUntil as { toMillis: () => number }).toMillis()
+            : typeof rawUntil === 'number'
+              ? rawUntil
+              : undefined;
+        if (rawStatus === 'banned') {
+          setAccountRestriction({ status: 'banned', reason: rawReason });
+        } else if (rawStatus === 'suspended' && (!untilMs || untilMs > Date.now())) {
+          setAccountRestriction({ status: 'suspended', reason: rawReason, untilMs });
+        } else {
+          setAccountRestriction(null);
+        }
         hasRemoteProfileDocRef.current = true;
         let hydratedRemote = remoteDoc;
         const initialMerged = mergeAuthAndFirestoreProfile(
@@ -479,6 +548,9 @@ export default function App() {
         hasRemoteProfileDocRef.current = false;
         syncedUsernameRef.current = undefined;
         setAuthUser(null);
+        setIsStaffAccount(false);
+        setAccountRestriction(null);
+        setSystemNotice(null);
         setRemoteUsers([]);
         setFriendRequests([]);
         setFriendships([]);
@@ -633,7 +705,11 @@ export default function App() {
           activeConversationIdRef.current === thread.id;
         if (isViewingThisChat) continue;
 
-        playPopSound();
+        try {
+          playPopSound();
+        } catch {
+          // Audio playback must never block OS message notification
+        }
         void showMessageNotification({
           conversationId: thread.id,
           senderName: senderName || 'New message',
@@ -1012,15 +1088,28 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const convParam = params.get('conversationId');
     const tabParam = params.get('tab');
-    if (!handledConversationParamRef.current && (convParam || tabParam === 'inbox')) {
+    const reelParam = params.get('reel');
+    const postParam = params.get('post');
+    if (
+      !handledConversationParamRef.current &&
+      (convParam || tabParam === 'inbox' || reelParam || postParam)
+    ) {
       handledConversationParamRef.current = true;
-      setActiveTab('inbox');
-      if (convParam) {
-        setActiveConversationId(convParam);
-        closeMessageNotifications(convParam);
+      if (convParam || tabParam === 'inbox') {
+        setActiveTab('inbox');
+        if (convParam) {
+          setActiveConversationId(convParam);
+          closeMessageNotifications(convParam);
+        }
+      } else if (reelParam) {
+        setActiveTab('reels');
+      } else if (postParam) {
+        setActiveTab('home');
       }
       params.delete('conversationId');
       params.delete('tab');
+      params.delete('reel');
+      params.delete('post');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
@@ -1531,6 +1620,116 @@ export default function App() {
     setActiveFriendOpponent(null);
     setActiveGame(null);
   };
+
+  // Unified in-app Back button guard (Android hardware back / swipe back / browser Back)
+  const backSnapshotRef = useRef<BackNavigationSnapshot>({
+    callExpanded: false,
+    hasReportTarget: false,
+    hasPendingPermission: false,
+    profileOpen: false,
+    hasPreviewRoom: false,
+    activeGame: null,
+    activeRoomId: null,
+    activeConversationId: null,
+    activeTab: 'home',
+  });
+  const backHandlersRef = useRef({
+    minimizeCall: () => {},
+    closeReport: () => {},
+    closePermission: () => {},
+    closeProfile: () => {},
+    closePreviewRoom: () => {},
+    closeGame: () => {},
+    closeRoom: () => {},
+    closeConversation: () => {},
+    goHome: () => {},
+  });
+
+  backSnapshotRef.current = {
+    callExpanded: callSession.activeCall?.kind === 'direct' && callExpanded,
+    hasReportTarget: Boolean(reportTarget),
+    hasPendingPermission: Boolean(pendingPermission),
+    profileOpen,
+    hasPreviewRoom: Boolean(previewRoom),
+    activeGame,
+    activeRoomId,
+    activeConversationId,
+    activeTab,
+  };
+
+  backHandlersRef.current = {
+    minimizeCall: () => setCallMinimizeSignal((n) => n + 1),
+    closeReport: () => setReportTarget(null),
+    closePermission: () => {
+      if (pendingPermission?.callId && pendingPermission.offerSdp && verifiedAuthUser) {
+        void declineDirectCall(pendingPermission.callId, verifiedAuthUser.uid);
+      }
+      setPendingPermission(null);
+    },
+    closeProfile: () => setProfileOpen(false),
+    closePreviewRoom: () => setPreviewRoom(null),
+    closeGame: handleExitGameArena,
+    closeRoom: () => {
+      setActiveRoomId(null);
+      if (callSession.activeCall?.kind === 'group') {
+        callSession.endCall(true);
+      }
+    },
+    closeConversation: () => setActiveConversationId(null),
+    goHome: () => handleNavigate('home'),
+  };
+
+  const [backPopTick, setBackPopTick] = useState(0);
+  const needsBackGuard = shouldMaintainBackGuard(backSnapshotRef.current);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !needsBackGuard) return;
+    if (!isBackGuardHistoryState(window.history.state)) {
+      window.history.pushState({ [BACK_GUARD_STATE_KEY]: true }, '');
+    }
+  }, [needsBackGuard, backPopTick]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const action = resolveBackNavigationAction(backSnapshotRef.current);
+      if (action === 'none') return;
+      const handlers = backHandlersRef.current;
+      switch (action) {
+        case 'minimize-call':
+          handlers.minimizeCall();
+          break;
+        case 'close-report':
+          handlers.closeReport();
+          break;
+        case 'close-permission':
+          handlers.closePermission();
+          break;
+        case 'close-profile':
+          handlers.closeProfile();
+          break;
+        case 'close-preview-room':
+          handlers.closePreviewRoom();
+          break;
+        case 'close-game':
+          handlers.closeGame();
+          break;
+        case 'close-room':
+          handlers.closeRoom();
+          break;
+        case 'close-conversation':
+          handlers.closeConversation();
+          break;
+        case 'go-home':
+          handlers.goHome();
+          break;
+      }
+      // Re-arm the sentinel after React updates so consecutive Back presses stay inside the app
+      setBackPopTick((n) => n + 1);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleAcceptGameInvite = (session: GameSessionRecord) => {
     if (!verifiedAuthUser) return;
@@ -2370,6 +2569,7 @@ export default function App() {
     imageResult?: ProcessedImageResult;
     videoFile?: File;
     videoPreviewUrl?: string;
+    thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
   }) => {
@@ -2380,23 +2580,44 @@ export default function App() {
 
     if (verifiedAuthUser) {
       const docId = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const uploaded = params.videoFile
-        ? await uploadChatVideoToStorage({ file: params.videoFile, docId })
-        : await uploadCompressedImageToStorage({
-            blob: params.imageResult!.blob,
-            folder: 'posts',
-            uid: verifiedAuthUser.uid,
-            docId,
-          });
+      let uploaded: { downloadUrl: string; storagePath: string };
+      let uploadedThumbUrl: string | null = null;
+      if (params.videoFile) {
+        const videoPromise = uploadChatVideoToStorage({ file: params.videoFile, docId });
+        const thumbPromise = params.thumbnailImage
+          ? uploadCompressedImageToStorage({
+              blob: params.thumbnailImage.blob,
+              folder: 'posts',
+              uid: verifiedAuthUser.uid,
+              docId: `${docId}_thumb`,
+            }).catch(() => null)
+          : Promise.resolve(null);
+        const [videoRes, thumbRes] = await Promise.all([videoPromise, thumbPromise]);
+        uploaded = videoRes;
+        uploadedThumbUrl = thumbRes?.downloadUrl ?? null;
+      } else {
+        uploaded = await uploadCompressedImageToStorage({
+          blob: params.imageResult!.blob,
+          folder: 'posts',
+          uid: verifiedAuthUser.uid,
+          docId,
+        });
+      }
+      const finalCaption = uploadedThumbUrl
+        ? appendThumbnailTagToCaption(params.caption, uploadedThumbUrl)
+        : params.caption;
       const created = await createSocialPostInFirestore({
         authorUid: verifiedAuthUser.uid,
         profile: state.profile,
         imageUrl: uploaded.downloadUrl,
         storagePath: uploaded.storagePath,
-        caption: params.caption,
+        caption: finalCaption,
         visibility: params.visibility,
       });
-      setLivePosts((prev) => [created, ...prev]);
+      const createdWithThumb: SocialPost = uploadedThumbUrl
+        ? { ...created, thumbnailUrl: uploadedThumbUrl }
+        : created;
+      setLivePosts((prev) => [createdWithThumb, ...prev]);
       setState((prev) => ({
         ...prev,
         profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
@@ -2417,6 +2638,7 @@ export default function App() {
       imageUrl: params.videoFile
         ? params.videoPreviewUrl || URL.createObjectURL(params.videoFile)
         : params.imageResult!.previewDataUrl,
+      thumbnailUrl: params.videoFile ? params.thumbnailImage?.previewDataUrl : undefined,
       storagePath: params.videoFile ? 'local/chat_videos/guest' : undefined,
       caption: params.caption,
       visibility: params.visibility,
@@ -2643,9 +2865,29 @@ export default function App() {
 
   const handleSharePostToPerson = async (post: SocialPost, person: Person) => {
     const isReel = isVideoPostMedia(post.imageUrl, post.storagePath);
+    const thumbnailUrl =
+      post.thumbnailUrl || extractThumbnailFromCaption(post.caption).thumbnailUrl || undefined;
+    const shareUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}?${isReel ? 'reel' : 'post'}=${encodeURIComponent(post.id)}`
+        : undefined;
     const shareText = isReel
-      ? buildReelShareChatMessage(post)
-      : buildPostShareChatMessage(post);
+      ? buildReelShareChatMessage(post, shareUrl)
+      : buildPostShareChatMessage(post, shareUrl);
+    const remoteThumb =
+      thumbnailUrl && /^https?:\/\//i.test(thumbnailUrl) && thumbnailUrl.length <= 512
+        ? thumbnailUrl
+        : undefined;
+    const remoteMediaType: 'image' | 'video' | undefined = remoteThumb
+      ? 'image'
+      : isReel && /^https?:\/\//i.test(post.imageUrl) && post.imageUrl.length <= 512
+        ? 'video'
+        : !isReel && /^https?:\/\//i.test(post.imageUrl) && post.imageUrl.length <= 512
+          ? 'image'
+          : undefined;
+    const remoteMediaUrl =
+      remoteMediaType === 'image' ? remoteThumb || post.imageUrl : remoteMediaType === 'video' ? post.imageUrl : undefined;
+
     if (verifiedAuthUser) {
       const targetUid = person.uid || person.id;
       await sendDirectMessageToFirestore({
@@ -2662,11 +2904,13 @@ export default function App() {
         },
         text: shareText,
         isVoiceNote: false,
+        mediaType: remoteMediaType,
+        mediaUrl: remoteMediaUrl,
         areFriends: true,
       });
       showToast(
         isReel
-          ? `Shared Reel with ${person.name} in Inbox.`
+          ? `Shared Reel link & thumbnail with ${person.name}!`
           : `Shared post with ${person.name} in Inbox.`,
       );
       return;
@@ -2674,11 +2918,19 @@ export default function App() {
 
     setState((prev) => {
       const existing = prev.conversations.find((c) => c.personId === person.id);
+      const localMediaType: 'image' | 'video' | undefined = thumbnailUrl
+        ? 'image'
+        : isReel
+          ? 'video'
+          : 'image';
+      const localMediaUrl = thumbnailUrl || post.imageUrl;
       const nextMsg = {
         id: `m-${Date.now()}`,
         sender: 'self' as const,
         text: shareText,
         timestamp: 'Now',
+        mediaType: localMediaType,
+        mediaUrl: localMediaUrl,
       };
       if (existing) {
         return {
@@ -3104,6 +3356,162 @@ export default function App() {
       ? effectiveConversations.find((c) => `dm:${c.id}` === callSession.activeCall?.channelId) ?? null
       : null;
 
+  // Capture client runtime errors for Admin System Health (no credentials stored)
+  useEffect(() => {
+    const onErr = (ev: ErrorEvent) => recordRuntimeError('window', ev.message || ev.error);
+    const onRej = (ev: PromiseRejectionEvent) => recordRuntimeError('promise', ev.reason);
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onRej);
+    return () => {
+      window.removeEventListener('error', onErr);
+      window.removeEventListener('unhandledrejection', onRej);
+    };
+  }, []);
+
+  // Resolve staff RBAC role and fetch system banner once verified user signs in
+  useEffect(() => {
+    let active = true;
+    if (!verifiedAuthUser) {
+      setIsStaffAccount(false);
+      setSystemNotice(null);
+      return;
+    }
+    void resolveAdminActor(verifiedAuthUser)
+      .then((actor) => {
+        if (active) setIsStaffAccount(Boolean(actor));
+      })
+      .catch(() => {
+        if (active) setIsStaffAccount(false);
+      });
+    void fetchSystemSettings()
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        const banner = cfg.announcementBanner.trim();
+        if (banner || cfg.maintenanceMode) {
+          setSystemNotice({ banner, maintenance: cfg.maintenanceMode });
+        } else {
+          setSystemNotice(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [verifiedAuthUser?.uid, verifiedAuthUser?.email, verifiedAuthUser?.emailVerified]);
+
+  const handleExitAdmin = useCallback(() => {
+    setAdminMode(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.pathname === '/admin') url.pathname = '/';
+      url.searchParams.delete('admin');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    }
+  }, []);
+
+  if (adminMode) {
+    return (
+      <AdminDashboard
+        authUser={verifiedAuthUser}
+        authReady={authReady}
+        onExit={handleExitAdmin}
+        onGoogleSignIn={handleGoogleSignIn}
+      />
+    );
+  }
+
+  if (verifiedAuthUser && !isStaffAccount && accountRestriction) {
+    return (
+      <div className="flex min-h-dvh w-full items-center justify-center bg-[#F8F7FC] px-4 py-10 text-[#201C2B]">
+        <div className="w-full max-w-md space-y-5 rounded-3xl border border-[#E7E3F3] bg-white p-6 shadow-sm">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#FFF0F0] text-[#D93D43]">
+              <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h1 className="text-lg font-bold">
+                {accountRestriction.status === 'banned'
+                  ? 'Account permanently banned'
+                  : 'Account temporarily suspended'}
+              </h1>
+              <p className="text-xs text-[#716D7D]">
+                {accountRestriction.status === 'suspended' && accountRestriction.untilMs
+                  ? `Until ${new Date(accountRestriction.untilMs).toLocaleString()}`
+                  : 'Community guidelines enforcement'}
+              </p>
+            </div>
+          </div>
+
+          {accountRestriction.reason && (
+            <div className="rounded-2xl border border-[#F5C5C7] bg-[#FFF4F4] p-3.5 text-sm text-[#9E262B]">
+              {accountRestriction.reason}
+            </div>
+          )}
+
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (appealMessage.trim().length < 10) {
+                setAppealStatus('Please explain your appeal in at least 10 characters.');
+                return;
+              }
+              setAppealBusy(true);
+              setAppealStatus(null);
+              try {
+                await submitSupportTicket({
+                  userUid: verifiedAuthUser.uid,
+                  userName: state.profile.displayName || verifiedAuthUser.displayName || 'Member',
+                  userEmail: verifiedAuthUser.email || '',
+                  category: 'ban_appeal',
+                  subject: `Appeal: ${accountRestriction.status} account`,
+                  message: appealMessage.trim(),
+                });
+                setAppealMessage('');
+                setAppealStatus('Your appeal has been submitted to the moderation team.');
+              } catch {
+                setAppealStatus('Could not send appeal right now. Please try again later.');
+              } finally {
+                setAppealBusy(false);
+              }
+            }}
+          >
+            <label htmlFor="appeal-textarea" className="block text-sm font-semibold text-[#201C2B]">
+              Submit an appeal
+            </label>
+            <textarea
+              id="appeal-textarea"
+              rows={3}
+              maxLength={1200}
+              value={appealMessage}
+              onChange={(e) => setAppealMessage(e.target.value)}
+              placeholder="Tell our team why this decision should be reviewed…"
+              className="w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 py-2 text-sm text-[#201C2B]"
+            />
+            {appealStatus && <p className="text-xs font-medium text-[#524E5E]">{appealStatus}</p>}
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={appealBusy}
+                className="min-h-[42px] flex-1 rounded-xl bg-[#6C4CF1] px-4 text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
+              >
+                {appealBusy ? 'Sending…' : 'Send appeal'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="min-h-[42px] rounded-xl border border-[#DDD7EE] px-4 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+              >
+                Sign out
+              </button>
+            </div>
+          </form>
+        </div>
+        <ToastStack toasts={toasts} />
+      </div>
+    );
+  }
+
   if (authScreenOpen || (authUser && !authUser.emailVerified)) {
     return (
       <>
@@ -3174,14 +3582,6 @@ export default function App() {
                   <Icon className="h-5 w-5" aria-hidden="true" />
                   {label}
                 </span>
-                {id === 'explore' && liveSplitRequests.incomingPending.length > 0 && (
-                  <span
-                    aria-label={`${liveSplitRequests.incomingPending.length} friend requests`}
-                    className="relative unread-badge-pulse unread-badge-pulse-purple inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#6C4CF1] px-1.5 text-xs font-semibold text-white tabular-nums"
-                  >
-                    {liveSplitRequests.incomingPending.length}
-                  </span>
-                )}
                 {id === 'inbox' && unreadTotal > 0 && (
                   <span
                     aria-label={`${unreadTotal} unread messages`}
@@ -3202,20 +3602,30 @@ export default function App() {
             onClick={() => setProfileOpen(true)}
             className="flex min-h-[52px] w-full items-center gap-3 rounded-[14px] px-2.5 py-2 text-left hover:bg-[#F3F0FF] transition-colors"
           >
-            <Avatar
-              initials={state.profile.avatarInitials}
-              color={state.profile.avatarColor}
-              photoUrl={state.profile.photoURL}
-              size="sm"
-              alt={state.profile.displayName}
-            />
+            <span className="relative shrink-0">
+              <Avatar
+                initials={state.profile.avatarInitials}
+                color={state.profile.avatarColor}
+                photoUrl={state.profile.photoURL}
+                size="sm"
+                alt={state.profile.displayName}
+              />
+              {liveSplitRequests.incomingPending.length > 0 && (
+                <span
+                  aria-label={`${liveSplitRequests.incomingPending.length} friend requests`}
+                  className="unread-badge-pulse unread-badge-pulse-purple absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold text-white tabular-nums"
+                >
+                  {liveSplitRequests.incomingPending.length}
+                </span>
+              )}
+            </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-semibold text-[#201C2B]">
                 {state.profile.displayName}
               </span>
               <span className="inline-flex items-center gap-1 text-xs text-[#716D7D]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#2BAE7B]" aria-hidden="true" />
-                {verifiedAuthUser ? 'Synced · Profile' : 'Profile & Safety'}
+                {verifiedAuthUser ? 'Settings · Profile' : 'Settings & Safety'}
               </span>
             </span>
           </button>
@@ -3245,15 +3655,15 @@ export default function App() {
       {/* Main content area */}
       <div
         className={`flex min-h-dvh min-w-0 flex-1 flex-col lg:pt-0 lg:pl-64 ${
-          activeTab === 'inbox' && activeConversationId
+          (activeTab === 'inbox' && activeConversationId) || activeTab === 'reels'
             ? 'pt-0'
             : 'pt-[calc(3.5rem+env(safe-area-inset-top))]'
         }`}
       >
-        {/* Fixed safe-area mobile top bar (hidden in full-screen chat on mobile) */}
+        {/* Fixed safe-area mobile top bar (hidden in full-screen chat & Reels on mobile) */}
         <header
           className={`fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
-            activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
+            (activeTab === 'inbox' && activeConversationId) || activeTab === 'reels' ? 'hidden' : ''
           }`}
         >
           <div className="flex h-14 items-center justify-between px-4">
@@ -3295,8 +3705,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              aria-label="Open profile and safety settings"
-              className="inline-flex h-11 w-11 items-center justify-center rounded-xl"
+              aria-label="Open profile and settings"
+              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl"
             >
               <Avatar
                 initials={state.profile.avatarInitials}
@@ -3305,6 +3715,14 @@ export default function App() {
                 size="sm"
                 alt={state.profile.displayName}
               />
+              {liveSplitRequests.incomingPending.length > 0 && (
+                <span
+                  aria-label={`${liveSplitRequests.incomingPending.length} friend requests`}
+                  className="unread-badge-pulse unread-badge-pulse-purple absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold text-white tabular-nums"
+                >
+                  {liveSplitRequests.incomingPending.length}
+                </span>
+              )}
             </button>
           </div>
           </div>
@@ -3319,6 +3737,39 @@ export default function App() {
                 : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10'
           }`}
         >
+          {systemNotice &&
+            !systemNoticeDismissed &&
+            !(activeTab === 'inbox' && activeConversationId) &&
+            activeTab !== 'reels' && (
+              <div
+                role="status"
+                className={`mb-3 flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+                  systemNotice.maintenance
+                    ? 'border-[#F5C5C7] bg-[#FFF4F4] text-[#9E262B]'
+                    : 'border-[#C9C1F6] bg-[#F3F0FF] text-[#3E2C8A]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <p className="font-medium leading-snug">
+                    {systemNotice.maintenance
+                      ? systemNotice.banner ||
+                        'Scheduled maintenance is currently in progress. Some features may be limited.'
+                      : systemNotice.banner}
+                  </p>
+                </div>
+                {!systemNotice.maintenance && (
+                  <button
+                    type="button"
+                    aria-label="Dismiss announcement"
+                    onClick={() => setSystemNoticeDismissed(true)}
+                    className="rounded-lg p-1 opacity-75 hover:opacity-100"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
           {!(activeTab === 'inbox' && activeConversationId) && activeTab !== 'reels' && (
             <NotificationOptInBanner
               uid={verifiedAuthUser?.uid}
@@ -3411,7 +3862,25 @@ export default function App() {
           )}
 
           {activeTab === 'explore' && (
-            <ExploreView
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('home')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E3F3] bg-white px-3.5 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                >
+                  <ArrowLeft className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                  Back to Home
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E3F3] bg-white px-3.5 text-xs font-semibold text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#201C2B]"
+                >
+                  Settings
+                </button>
+              </div>
+              <ExploreView
               people={effectivePeople}
               communities={effectiveCommunities}
               joinedCommunityIds={effectiveJoinedCommunityIds}
@@ -3439,6 +3908,7 @@ export default function App() {
                 setReportTarget({ type: 'person', id: person.uid ?? person.id, name: person.name })
               }
             />
+            </div>
           )}
 
           {activeTab === 'play' && (
@@ -3549,10 +4019,16 @@ export default function App() {
               onRequestDirectCall={handleRequestDirectCall}
               onInvitePersonToGame={handleInvitePersonToGameById}
               onOpenProfile={() => setProfileOpen(true)}
+              onOpenSharedLink={({ isReel }) => {
+                setActiveConversationId(null);
+                handleNavigate(isReel ? 'reels' : 'home');
+              }}
               onBlockPersonById={handleBlockPerson}
               onReportPersonById={(id, name) =>
                 setReportTarget({ type: 'person', id, name })
               }
+              socialPosts={effectiveSocialPosts}
+              socialStatuses={verifiedAuthUser ? liveStatuses : state.socialStatuses ?? []}
             />
           )}
         </main>
@@ -3561,11 +4037,15 @@ export default function App() {
       {/* Fixed 5-tab mobile bottom navigation (hidden inside full-screen chat) */}
       <nav
         aria-label="Bottom navigation"
-        className={`fixed bottom-0 left-0 right-0 z-30 border-t border-[#E7E3F3] bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
+        className={`fixed bottom-0 left-0 right-0 z-30 border-t backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
+          activeTab === 'reels'
+            ? 'border-white/10 bg-[#0B0910]/95'
+            : 'border-[#E7E3F3] bg-white/95'
+        } ${
           activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
         }`}
       >
-        <div className="grid h-16 grid-cols-6 items-center px-0.5">
+        <div className="grid h-16 grid-cols-5 items-center px-1">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
             return (
@@ -3575,16 +4055,17 @@ export default function App() {
                 onClick={() => handleNavigate(id)}
                 aria-current={active ? 'page' : undefined}
                 className={`relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
-                  active ? 'text-[#6C4CF1]' : 'text-[#716D7D]'
+                  activeTab === 'reels'
+                    ? active
+                      ? 'text-white'
+                      : 'text-white/60'
+                    : active
+                      ? 'text-[#6C4CF1]'
+                      : 'text-[#716D7D]'
                 }`}
               >
                 <Icon className="h-5 w-5" aria-hidden="true" />
                 <span>{label}</span>
-                {id === 'explore' && liveSplitRequests.incomingPending.length > 0 && (
-                  <span className="unread-badge-pulse unread-badge-pulse-purple absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold text-white tabular-nums">
-                    {liveSplitRequests.incomingPending.length}
-                  </span>
-                )}
                 {id === 'inbox' && unreadTotal > 0 && (
                   <span className="unread-badge-pulse absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
                     {unreadTotal}
@@ -3652,8 +4133,18 @@ export default function App() {
               ? liveFriendUids.length
               : state.people.filter((p) => p.isFriend).length
           }
+          incomingRequestsCount={liveSplitRequests.incomingPending.length}
           reports={effectiveReports}
           onClose={() => setProfileOpen(false)}
+          onOpenExplore={() => {
+            setProfileOpen(false);
+            handleNavigate('explore');
+          }}
+          isStaffAccount={isStaffAccount}
+          onOpenAdmin={() => {
+            setProfileOpen(false);
+            setAdminMode(true);
+          }}
           onGoogleSignIn={handleGoogleSignIn}
           onOpenAuthPage={() => handleOpenAuthPage('login')}
           onSignOut={handleSignOut}
@@ -3746,6 +4237,9 @@ export default function App() {
             setReportTarget({ type: 'person', id, name });
           }}
           onCopyInvite={handleCopyInvite}
+          disableHistoryBackGuard
+          minimizeSignal={callMinimizeSignal}
+          onExpandedChange={setCallExpanded}
         />
       )}
 

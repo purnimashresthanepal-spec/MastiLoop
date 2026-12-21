@@ -32,6 +32,7 @@ import type {
 import type { ProcessedImageResult } from '../../services/storageMediaService';
 import { subscribeToPostComments } from '../../services/socialService';
 import {
+  extractThumbnailFromCaption,
   filterReelPosts,
   formatRelativeTime,
   MAX_POST_VIDEO_BYTES,
@@ -42,6 +43,11 @@ import {
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import {
+  loadUserAppSettings,
+  subscribeUserAppSettings,
+  type UserAppSettings,
+} from '../../utils/userSettings';
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
@@ -63,6 +69,7 @@ interface ReelsViewProps {
     imageResult?: ProcessedImageResult;
     videoFile?: File;
     videoPreviewUrl?: string;
+    thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;
@@ -78,6 +85,9 @@ interface ReelSlideProps {
   reel: SocialPost;
   isActive: boolean;
   isMuted: boolean;
+  autoplayEnabled: boolean;
+  dataSaver: boolean;
+  doubleTapEnabled: boolean;
   isLiked: boolean;
   isSaved: boolean;
   isOwner: boolean;
@@ -96,6 +106,9 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   reel,
   isActive,
   isMuted,
+  autoplayEnabled,
+  dataSaver,
+  doubleTapEnabled,
   isLiked,
   isSaved,
   isOwner,
@@ -125,12 +138,12 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     [reel.caption],
   );
 
-  // Play / pause video based on active visibility and manual pause state
+  // Play / pause video based on active visibility, autoplay preference, and manual pause state
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.muted = isMuted;
-    if (isActive && !userPaused) {
+    if (isActive && !userPaused && autoplayEnabled) {
       const promise = video.play();
       if (promise && typeof promise.catch === 'function') {
         promise.catch(() => {
@@ -155,7 +168,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         setProgress(0);
       }
     }
-  }, [isActive, isMuted, userPaused]);
+  }, [isActive, isMuted, userPaused, autoplayEnabled]);
 
   useEffect(() => {
     return () => {
@@ -194,7 +207,11 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     }
     if (now - prevTouchTapTimeRef.current < 300) {
       prevTouchTapTimeRef.current = 0;
-      onDoubleTapLike();
+      if (doubleTapEnabled) {
+        onDoubleTapLike();
+      } else {
+        togglePlayPause();
+      }
       return;
     }
     prevTouchTapTimeRef.current = now;
@@ -211,7 +228,11 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         window.clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
       }
-      onDoubleTapLike();
+      if (doubleTapEnabled) {
+        onDoubleTapLike();
+      } else {
+        togglePlayPause();
+      }
       return;
     }
     if (singleTapTimerRef.current) {
@@ -237,28 +258,33 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   const isLongCaption = cleanedCaption.length > 110;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-black select-none">
+    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black select-none">
       <video
         ref={videoRef}
         src={reel.imageUrl}
+        poster={
+          reel.thumbnailUrl ||
+          extractThumbnailFromCaption(reel.caption).thumbnailUrl ||
+          undefined
+        }
         loop
         playsInline
         muted={isMuted}
-        preload="metadata"
+        preload={dataSaver ? 'none' : 'metadata'}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           if (el.duration > 0 && Number.isFinite(el.duration)) {
             setProgress(Math.min(1, Math.max(0, el.currentTime / el.duration)));
           }
         }}
-        className="h-full w-full object-cover"
+        className="max-h-full max-w-full h-full w-full object-contain bg-black"
       />
 
       {/* Tap / double-tap gesture layer */}
       <div
         role="button"
         tabIndex={0}
-        aria-label={userPaused ? 'Play reel' : 'Pause reel'}
+        aria-label={userPaused || !autoplayEnabled ? 'Play reel' : 'Pause reel'}
         onClick={handleStageClick}
         onTouchEnd={handleStageTouchEnd}
         onKeyDown={(e) => {
@@ -271,7 +297,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
       />
 
       {/* Center play/pause visual cue */}
-      {(playIconFlash || userPaused) && (
+      {(playIconFlash || userPaused || !autoplayEnabled) && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
@@ -286,14 +312,14 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         </div>
       )}
 
-      {/* Instagram-style double-tap heart burst */}
+      {/* Instagram-style double-tap heart burst (uses absolute left-1/2 top-1/2 to match keyframe translate) */}
       {isHeartBurst && (
-        <div
+        <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center"
+          className="ig-heart-burst pointer-events-none absolute left-1/2 top-1/2 z-30"
         >
-          <Heart className="ig-heart-burst h-28 w-28 fill-[#FF4D6D] text-[#FF4D6D] drop-shadow-2xl" />
-        </div>
+          <Heart className="h-28 w-28 fill-[#FF4D6D] text-white drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]" />
+        </span>
       )}
 
       {/* Measured contrast scrim at bottom */}
@@ -308,9 +334,9 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         className="pointer-events-none absolute inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-black/65 to-transparent"
       />
 
-      {/* Right vertical action rail (IG/FB Reels style) */}
+      {/* Right vertical action rail (FB/IG Reels clean icon-only style) */}
       <div
-        className="absolute bottom-8 right-2.5 z-20 flex flex-col items-center gap-3.5"
+        className="absolute bottom-7 right-2.5 z-20 flex flex-col items-center gap-3.5"
         onClick={(e) => e.stopPropagation()}
         onTouchEnd={(e) => e.stopPropagation()}
       >
@@ -319,45 +345,48 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           onClick={onToggleLike}
           aria-label={isLiked ? 'Unlike reel' : 'Like reel'}
           aria-pressed={isLiked}
-          className="flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-1 text-white active:scale-90 transition-transform"
+          className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-white active:scale-90 transition-transform"
         >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/40 backdrop-blur-xs">
-            <Heart
-              className={`h-6 w-6 ${
-                isLiked ? 'fill-[#FF4D6D] text-[#FF4D6D]' : 'text-white'
-              }`}
-              aria-hidden="true"
-            />
-          </span>
-          <span className="text-xs font-semibold tabular-nums drop-shadow">
-            {reel.likesCount}
-          </span>
+          <Heart
+            className={`h-7 w-7 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)] ${
+              isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-white'
+            }`}
+            aria-hidden="true"
+          />
+          {reel.likesCount > 0 && (
+            <span className="text-xs font-semibold tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+              {reel.likesCount.toLocaleString()}
+            </span>
+          )}
         </button>
 
         <button
           type="button"
           onClick={onOpenComments}
           aria-label="Open reel comments"
-          className="flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-1 text-white active:scale-90 transition-transform"
+          className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-white active:scale-90 transition-transform"
         >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/40 backdrop-blur-xs">
-            <MessageCircle className="h-6 w-6" aria-hidden="true" />
-          </span>
-          <span className="text-xs font-semibold tabular-nums drop-shadow">
-            {reel.commentsCount}
-          </span>
+          <MessageCircle
+            className="h-7 w-7 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]"
+            aria-hidden="true"
+          />
+          {reel.commentsCount > 0 && (
+            <span className="text-xs font-semibold tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+              {reel.commentsCount.toLocaleString()}
+            </span>
+          )}
         </button>
 
         <button
           type="button"
           onClick={onOpenShare}
           aria-label="Share reel"
-          className="flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-1 text-white active:scale-90 transition-transform"
+          className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center text-white active:scale-90 transition-transform"
         >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/40 backdrop-blur-xs">
-            <Share2 className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <span className="text-xs font-semibold drop-shadow">Share</span>
+          <Share2
+            className="h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]"
+            aria-hidden="true"
+          />
         </button>
 
         <button
@@ -365,10 +394,12 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           onClick={onToggleSave}
           aria-label={isSaved ? 'Remove reel from saved' : 'Save reel'}
           aria-pressed={isSaved}
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-xs active:scale-90 transition-transform"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center text-white active:scale-90 transition-transform"
         >
           <Bookmark
-            className={`h-5 w-5 ${isSaved ? 'fill-[#FFC857] text-[#FFC857]' : 'text-white'}`}
+            className={`h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)] ${
+              isSaved ? 'fill-white text-white' : 'text-white'
+            }`}
             aria-hidden="true"
           />
         </button>
@@ -378,12 +409,12 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           onClick={onToggleMute}
           aria-label={isMuted ? 'Unmute reel' : 'Mute reel'}
           aria-pressed={!isMuted}
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-xs active:scale-90 transition-transform"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center text-white active:scale-90 transition-transform"
         >
           {isMuted ? (
-            <VolumeX className="h-5 w-5" aria-hidden="true" />
+            <VolumeX className="h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]" aria-hidden="true" />
           ) : (
-            <Volume2 className="h-5 w-5" aria-hidden="true" />
+            <Volume2 className="h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]" aria-hidden="true" />
           )}
         </button>
 
@@ -393,9 +424,9 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
             onClick={() => setMenuOpen((prev) => !prev)}
             aria-label="More reel options"
             aria-expanded={menuOpen}
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-xs"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center text-white active:scale-90 transition-transform"
           >
-            <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+            <MoreHorizontal className="h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]" aria-hidden="true" />
           </button>
 
           {menuOpen && (
@@ -539,16 +570,27 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       return [];
     }
   });
+  const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
   const [filterMode, setFilterMode] = useState<'all' | 'saved'>('all');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [isMuted, setIsMuted] = useState(true);
+  const [isMuted, setIsMuted] = useState(() => loadUserAppSettings().reelsStartMuted);
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
     previewUrl: string;
   } | null>(null);
-  const [visibility, setVisibility] = useState<PostVisibility>('public');
+  const [visibility, setVisibility] = useState<PostVisibility>(
+    () => loadUserAppSettings().defaultPostVisibility,
+  );
+
+  useEffect(() => {
+    return subscribeUserAppSettings((next) => {
+      setAppSettings(next);
+      setVisibility(next.defaultPostVisibility);
+      setIsMuted(next.reelsStartMuted);
+    });
+  }, []);
 
   const [commentsReelId, setCommentsReelId] = useState<string | null>(null);
   const [liveComments, setLiveComments] = useState<PostComment[]>([]);
@@ -754,9 +796,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     : [];
 
   return (
-    <div className="relative flex h-[calc(100dvh-3.5rem-4rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full flex-col overflow-hidden bg-[#0D0A14] lg:h-[calc(100dvh-3rem)] lg:rounded-[24px] lg:shadow-2xl">
+    <div className="relative flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] w-full flex-col overflow-hidden bg-black lg:h-[calc(100dvh-3rem)] lg:rounded-[24px] lg:shadow-2xl">
       {/* Compact translucent Reels header */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-4 pt-3.5 pb-2">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2">
         <div className="pointer-events-auto flex items-center gap-2.5">
           <h1 className="font-display text-lg font-bold tracking-tight text-white drop-shadow whitespace-nowrap shrink-0">
             Reels
@@ -890,7 +932,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         <div className="relative flex flex-1 items-center justify-center overflow-hidden">
           <div
             ref={scrollContainerRef}
-            className="h-full w-full snap-y snap-mandatory overflow-y-scroll scroll-smooth lg:w-[min(430px,56vh)] lg:shadow-2xl"
+            className="h-full w-full snap-y snap-mandatory overflow-y-scroll scroll-smooth"
           >
             {visibleReels.map((reel, idx) => (
               <div
@@ -905,6 +947,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                   reel={reel}
                   isActive={idx === activeIndex && !editorVideoSource}
                   isMuted={isMuted}
+                  autoplayEnabled={appSettings.reelsAutoplay}
+                  dataSaver={appSettings.dataSaver}
+                  doubleTapEnabled={appSettings.doubleTapToLike}
                   isLiked={likedPostIds.includes(reel.id)}
                   isSaved={savedPostIds.includes(reel.id)}
                   isOwner={
@@ -982,7 +1027,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           visibility={visibility}
           onChangeVisibility={setVisibility}
           onCancel={() => clearVideoEditor(true)}
-          onShare={async ({ videoFile, suggestedCaption, musicId, musicLabel }) => {
+          onShare={async ({ videoFile, thumbnailImage, suggestedCaption, musicId, musicLabel }) => {
             if (!videoFile) return;
             const baseCaption = (suggestedCaption ?? '').trim().slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
             const finalCaption = appendCustomMusicTagToCaption(
@@ -994,6 +1039,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
             await onCreatePost({
               videoFile,
               videoPreviewUrl: previewUrl,
+              thumbnailImage: thumbnailImage ?? null,
               caption: finalCaption,
               visibility,
             });

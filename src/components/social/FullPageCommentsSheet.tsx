@@ -104,16 +104,17 @@ export const FullPageCommentsSheet: React.FC<FullPageCommentsSheetProps> = ({
               <button
                 type="button"
                 onClick={() => void onToggleLike(post)}
-                className="inline-flex items-center gap-1.5 text-sm font-bold text-[#201C2B] hover:opacity-80"
+                aria-pressed={isLiked}
+                aria-label={isLiked ? 'Unlike post' : 'Like post'}
+                className="inline-flex items-center gap-1.5 bg-transparent text-sm font-bold text-[#201C2B] hover:opacity-80 active:scale-95 transition-transform"
               >
-                <span
-                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
-                    isLiked ? 'bg-[#D93D43] text-white' : 'bg-[#6C4CF1] text-white'
+                <Heart
+                  className={`h-5 w-5 transition-colors ${
+                    isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
                   }`}
-                >
-                  <Heart className={`h-3.5 w-3.5 ${isLiked ? 'fill-white' : ''}`} aria-hidden="true" />
-                </span>
-                <span className="tabular-nums">{post.likesCount}</span>
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums">{post.likesCount.toLocaleString()}</span>
               </button>
               <span className="text-sm font-medium text-[#716D7D] tabular-nums">
                 {comments.length} {comments.length === 1 ? 'comment' : 'comments'}
