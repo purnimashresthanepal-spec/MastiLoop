@@ -111,21 +111,23 @@ export function subscribeToUserCalls(
   const q = query(
     collection(db, 'calls'),
     where('participants', 'array-contains', uid),
-    limit(20),
+    limit(100),
   );
 
   return onSnapshot(
     q,
     (snap) => {
-      const list: LiveDirectCallRecord[] = snap.docs.map((d) => {
-        const raw = d.data() as Record<string, unknown>;
-        const ts = raw.createdAt as { toMillis?: () => number } | undefined;
-        return {
-          ...(raw as unknown as FirestoreDirectCallDoc),
-          id: d.id,
-          createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
-        };
-      });
+      const list: LiveDirectCallRecord[] = snap.docs
+        .map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          const ts = raw.createdAt as { toMillis?: () => number } | undefined;
+          return {
+            ...(raw as unknown as FirestoreDirectCallDoc),
+            id: d.id,
+            createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
       onUpdate(list);
     },
     (error) => {

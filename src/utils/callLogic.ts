@@ -148,6 +148,19 @@ export function createDirectCallId(nowMs = Date.now()): string {
   return `call_${nowMs}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
+/**
+ * Generates a Firestore direct-call document ID prefixed with a reversed timestamp
+ * starting with '0' so newer calls sort ahead of legacy `call_1...` IDs under
+ * Firestore's default ascending `__name__` order with zero composite index required.
+ */
+export function createOrderedDirectCallId(nowMs = Date.now()): string {
+  const maxMs = 9_999_999_999_999;
+  const safeNow = Math.max(0, Math.min(maxMs, Math.floor(nowMs)));
+  const inverted = String(maxMs - safeNow).padStart(13, '0');
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `call_0${inverted}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
 export function clampCallDisplayName(name: string | undefined): string {
   const trimmed = (name || 'Member').trim().slice(0, CALL_LIMITS.NAME_MAX);
   return trimmed || 'Member';

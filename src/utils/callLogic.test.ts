@@ -73,6 +73,7 @@ test('participant helpers upsert, update media, and remove idempotently', () => 
 import {
   canCallRemotePerson,
   createDirectCallId,
+  createOrderedDirectCallId,
   extractPeerInfoFromCallDoc,
   sanitizeIceCandidateInit,
   shouldPlayIncomingRingtone,
@@ -153,6 +154,12 @@ test('ringtone predicates play outgoing ringback and incoming ringtone only in e
 
 test('sanitizeIceCandidateInit and extractPeerInfoFromCallDoc produce blueprint-compliant payloads', () => {
   assert.match(createDirectCallId(1700000000000), /^call_1700000000000_[a-z0-9]+$/);
+  const olderOrdered = createOrderedDirectCallId(1700000000000);
+  const newerOrdered = createOrderedDirectCallId(1700000005000);
+  const legacyId = createDirectCallId(1700000000000);
+  assert.match(newerOrdered, /^call_0\d{13}_[a-z0-9]+$/);
+  assert.ok(newerOrdered < olderOrdered);
+  assert.ok(olderOrdered < legacyId);
   assert.equal(sanitizeIceCandidateInit({ candidate: '' }), null);
   const cand = sanitizeIceCandidateInit({
     candidate: 'candidate:1 1 UDP 2122252543 127.0.0.1 50000 typ host',

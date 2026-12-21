@@ -27,7 +27,7 @@ import { sendServerWebPush } from '../services/pushService';
 import {
   buildRtcConfiguration,
   computeRelayVideoDimensions,
-  createDirectCallId,
+  createOrderedDirectCallId,
   createIceCandidateBuffer,
   decodePcmBase64ToFloat32,
   deriveCallPhaseFromConnection,
@@ -1565,21 +1565,34 @@ export function useCallSession(
           c.status === 'ringing' &&
           !dismissedIncomingCallIdsRef.current.has(c.id) &&
           Date.now() - c.createdAtMs < 3 * 60 * 1000 &&
-          c.createdAtMs >= sessionMountedAtRef.current - 60 * 1000,
+          c.createdAtMs >= sessionMountedAtRef.current - 2 * 60 * 1000,
       );
 
       if (freshIncoming) {
-        setIncomingCall({
-          channelId: `call:${freshIncoming.id}`,
-          callId: freshIncoming.id,
-          transport: 'firestore',
-          mode: freshIncoming.mode,
-          callerUid: freshIncoming.callerUid,
-          callerName: freshIncoming.callerName,
-          callerInitials: freshIncoming.callerInitials,
-          callerColor: freshIncoming.callerColor,
-          callerPhotoURL: freshIncoming.callerPhotoURL,
-          offerSdp: freshIncoming.offerSdp,
+        setIncomingCall((prev) => {
+          if (
+            prev &&
+            prev.transport === 'firestore' &&
+            prev.callId === freshIncoming.id &&
+            prev.mode === freshIncoming.mode &&
+            prev.callerName === freshIncoming.callerName &&
+            prev.callerPhotoURL === freshIncoming.callerPhotoURL &&
+            prev.offerSdp === freshIncoming.offerSdp
+          ) {
+            return prev;
+          }
+          return {
+            channelId: `call:${freshIncoming.id}`,
+            callId: freshIncoming.id,
+            transport: 'firestore',
+            mode: freshIncoming.mode,
+            callerUid: freshIncoming.callerUid,
+            callerName: freshIncoming.callerName,
+            callerInitials: freshIncoming.callerInitials,
+            callerColor: freshIncoming.callerColor,
+            callerPhotoURL: freshIncoming.callerPhotoURL,
+            offerSdp: freshIncoming.offerSdp,
+          };
         });
       }
     });
@@ -2318,7 +2331,7 @@ export function useCallSession(
       // --- CROSS-SERVER FIRESTORE DIRECT 1-TO-1 CALL ---
       if (uid && options.kind === 'direct' && (options.targetUid || options.callId)) {
         const isAnswering = Boolean(options.callId && options.offerSdp);
-        const callId = options.callId || createDirectCallId();
+        const callId = options.callId || createOrderedDirectCallId();
         const remoteUid = options.targetUid || 'remote-peer';
 
         if (typeof RTCPeerConnection === 'undefined') {

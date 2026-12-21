@@ -272,10 +272,13 @@ async function showSwNotificationWithFallback(
   }
 }
 
+let incomingCallNotifGen = 0;
+
 export async function showIncomingCallNotification(
   payload: IncomingCallNotificationPayload,
 ): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  const gen = ++incomingCallNotifGen;
   startIncomingCallTitleFlash(payload.callerName, payload.mode);
   setAppCallBadge(1);
   void requestCallWakeLock();
@@ -300,6 +303,7 @@ export async function showIncomingCallNotification(
   // Call registration.showNotification directly so Android/Desktop shows Answer/Decline
   // actions and we observe actual success/failure instead of fire-and-forget postMessage.
   const registration = await getReadySwRegistration();
+  if (gen !== incomingCallNotifGen) return false;
   if (registration && typeof registration.showNotification === 'function') {
     const shown = await showSwNotificationWithFallback(
       registration,
@@ -328,10 +332,15 @@ export async function showIncomingCallNotification(
         data,
       },
     );
+    if (gen !== incomingCallNotifGen) {
+      if (shown) closeIncomingCallNotification();
+      return false;
+    }
     if (shown) return true;
   }
 
   try {
+    if (gen !== incomingCallNotifGen) return false;
     const n = new Notification(title, {
       body,
       icon,
@@ -350,6 +359,7 @@ export async function showIncomingCallNotification(
 }
 
 export function closeIncomingCallNotification(): void {
+  incomingCallNotifGen += 1;
   stopIncomingCallTitleFlash();
   setAppCallBadge(0);
   void releaseCallWakeLock();

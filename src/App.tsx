@@ -3309,23 +3309,36 @@ export default function App() {
   declineIncomingCallRef.current = callSession.declineIncomingCall;
 
   // Show/dismiss Messenger-style OS/PWA incoming call notification & wake lock
+  const incomingCallId = callSession.incomingCall?.callId;
+  const incomingChannelId = callSession.incomingCall?.channelId;
+  const incomingMode = callSession.incomingCall?.mode;
+  const incomingCallerName = callSession.incomingCall?.callerName;
+  const incomingCallerPhotoURL = callSession.incomingCall?.callerPhotoURL;
+  const hasActiveCall = Boolean(callSession.activeCall);
+
   useEffect(() => {
-    const incoming = callSession.incomingCall;
-    if (!incoming || callSession.activeCall) {
+    if (!incomingChannelId || !incomingMode || !incomingCallerName || hasActiveCall) {
       closeIncomingCallNotification();
       return;
     }
     void showIncomingCallNotification({
-      callId: incoming.callId,
-      channelId: incoming.channelId,
-      mode: incoming.mode,
-      callerName: incoming.callerName,
-      callerPhotoURL: incoming.callerPhotoURL,
+      callId: incomingCallId,
+      channelId: incomingChannelId,
+      mode: incomingMode,
+      callerName: incomingCallerName,
+      callerPhotoURL: incomingCallerPhotoURL,
     });
     return () => {
       closeIncomingCallNotification();
     };
-  }, [callSession.incomingCall, callSession.activeCall]);
+  }, [
+    incomingCallId,
+    incomingChannelId,
+    incomingMode,
+    incomingCallerName,
+    incomingCallerPhotoURL,
+    hasActiveCall,
+  ]);
 
   const handleSelectConversationRef = useRef(handleSelectConversation);
   handleSelectConversationRef.current = handleSelectConversation;
