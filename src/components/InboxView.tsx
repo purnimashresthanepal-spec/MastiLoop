@@ -769,23 +769,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setNewChatQuery('');
-              setNewChatOpen(true);
-              if (isLiveMode && onRefreshPeople) {
-                onRefreshPeople();
-              }
-            }}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-[14px] bg-[#6C4CF1] px-4 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap shrink-0"
-          >
-            <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
-            New chat
-          </button>
-
-          <div className="inline-flex rounded-[14px] bg-[#F3F0FF] p-1">
+        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2.5 w-full sm:w-auto">
+          <div className="flex flex-1 sm:flex-none min-w-0 items-center rounded-[14px] bg-[#F3F0FF] p-1">
             <button
               type="button"
               onClick={() => {
@@ -793,7 +778,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onSelectConversation(null);
               }}
               aria-pressed={filterTab === 'chats'}
-              className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-[40px] items-center justify-center rounded-xl px-2.5 sm:px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 filterTab === 'chats' ? 'bg-white text-[#6C4CF1] shadow-xs' : 'text-[#524E5E]'
               }`}
             >
@@ -806,13 +791,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onSelectConversation(null);
               }}
               aria-pressed={filterTab === 'requests'}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-[40px] items-center justify-center gap-1 sm:gap-1.5 rounded-xl px-2.5 sm:px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 filterTab === 'requests' ? 'bg-white text-[#6C4CF1] shadow-xs' : 'text-[#524E5E]'
               }`}
             >
               <span>Requests</span>
               {requests.length > 0 ? (
-                <span className="relative unread-badge-pulse inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1.5 text-xs font-semibold text-white tabular-nums">
+                <span className="relative unread-badge-pulse inline-flex h-4.5 min-w-4.5 sm:h-5 sm:min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1 sm:px-1.5 text-[11px] sm:text-xs font-semibold text-white tabular-nums">
                   {requests.length}
                 </span>
               ) : (
@@ -820,6 +805,21 @@ export const InboxView: React.FC<InboxViewProps> = ({
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setNewChatQuery('');
+              setNewChatOpen(true);
+              if (isLiveMode && onRefreshPeople) {
+                onRefreshPeople();
+              }
+            }}
+            className="inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap shrink-0"
+          >
+            <MessageSquarePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            New chat
+          </button>
         </div>
       </header>
 
