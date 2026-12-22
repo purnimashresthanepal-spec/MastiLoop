@@ -21,7 +21,12 @@ import {
   buildParticipantMetadataForThread,
   CHAT_LIMITS,
   clampChatText,
+  encodeCallLogMessage,
+  formatCallLogSummary,
+  formatChatPreviewText,
   getDirectThreadId,
+  type CallLogMode,
+  type CallLogStatus,
   type FirestoreDirectMessageDoc,
   type FirestoreDirectThreadDoc,
 } from '../utils/chatLogic';
@@ -213,7 +218,7 @@ export async function sendDirectMessageToFirestore(params: {
       ? 'Sent a video'
       : mediaType === 'image'
         ? 'Sent a photo'
-        : cleanText;
+        : formatChatPreviewText(cleanText);
 
   const messagePayload: Record<string, unknown> = {
     id: messageId,
@@ -477,5 +482,129 @@ export async function deleteMessageForMeInFirestore(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Logs a missed, declined, or completed direct audio/video call card inside the
+ * shared chat thread so BOTH participants see the exact call status & duration.
+ * Uses a deterministic message ID (`msg_call_<callId>`) to prevent duplicates.
+ */
+export async function logDirectCallEventInFirestore(params: {
+  callId: string;
+  selfUid: string;
+  selfProfile: UserProfile;
+  peer: {
+    uid: string;
+    name: string;
+    initials?: string;
+    avatarColor?: string;
+    photoURL?: string;
+    regionLabel?: string;
+    language?: string;
+  };
+  mode: CallLogMode;
+  status: CallLogStatus;
+  durationSec?: number;
+  endedAtMs?: number;
+}): Promise<void> {
+  const { callId, selfUid, selfProfile, peer, mode, status, durationSec = 0, endedAtMs = Date.now() } = params;
+  const safeCallId = (callId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
+  if (!safeCallId || !selfUid || !peer.uid || peer.uid === selfUid) return;
+
+  const threadId = getDirectThreadId(selfUid, peer.uid);
+  const messageId = `msg_call_${safeCallId}`;
+  const threadRef = doc(db, 'directThreads', threadId);
+  const msgRef = doc(db, 'directThreads', threadId, 'messages', messageId);
+
+  const encodedText = encodeCallLogMessage({ mode, status, durationSec, endedAtMs });
+  const summary = formatCallLogSummary({ mode, status, durationSec, endedAtMs });
+
+  try {
+    const [existingMsgSnap, existingThreadSnap] = await Promise.all([
+      getDoc(msgRef).catch(() => null),
+      getDoc(threadRef).catch(() => null),
+    ]);
+    if (existingMsgSnap?.exists()) {
+      return;
+    }
+
+    const batch = writeBatch(db);
+    const messagePayload: Record<string, unknown> = {
+      id: messageId,
+      threadId,
+      senderUid: selfUid,
+      targetUid: peer.uid,
+      text: encodedText,
+      isVoiceNote: false,
+      createdAt: serverTimestamp(),
+    };
+
+    const isMissed = status === 'missed' || status === 'declined';
+
+    if (!existingThreadSnap?.exists()) {
+      const meta = buildParticipantMetadataForThread({
+        selfUid,
+        selfProfile,
+        peer,
+      });
+      const threadPayload: Record<string, unknown> = {
+        id: meta.threadId,
+        uidA: meta.uidA,
+        uidB: meta.uidB,
+        participants: meta.participants,
+        status: 'active',
+        requestedByUid: selfUid,
+        uidAName: meta.uidAName,
+        uidAInitials: meta.uidAInitials,
+        uidAColor: meta.uidAColor,
+        uidARegion: meta.uidARegion,
+        uidALanguage: meta.uidALanguage,
+        uidBName: meta.uidBName,
+        uidBInitials: meta.uidBInitials,
+        uidBColor: meta.uidBColor,
+        uidBRegion: meta.uidBRegion,
+        uidBLanguage: meta.uidBLanguage,
+        lastMessageText: summary,
+        lastMessageSenderUid: selfUid,
+        lastMessageAt: serverTimestamp(),
+        unreadForA: isMissed && selfUid !== meta.uidA ? 1 : 0,
+        unreadForB: isMissed && selfUid !== meta.uidB ? 1 : 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (meta.uidAPhotoURL) threadPayload.uidAPhotoURL = meta.uidAPhotoURL;
+      if (meta.uidBPhotoURL) threadPayload.uidBPhotoURL = meta.uidBPhotoURL;
+      batch.set(threadRef, threadPayload);
+      batch.set(msgRef, messagePayload);
+    } else {
+      const data = existingThreadSnap.data() as Record<string, unknown>;
+      const uidA = String(data.uidA || (selfUid < peer.uid ? selfUid : peer.uid));
+      const currentUnreadA = typeof data.unreadForA === 'number' ? data.unreadForA : 0;
+      const currentUnreadB = typeof data.unreadForB === 'number' ? data.unreadForB : 0;
+      batch.update(threadRef, {
+        lastMessageText: summary,
+        lastMessageSenderUid: selfUid,
+        lastMessageAt: serverTimestamp(),
+        unreadForA: isMissed && selfUid !== uidA ? Math.min(10000, currentUnreadA + 1) : currentUnreadA,
+        unreadForB: isMissed && selfUid === uidA ? Math.min(10000, currentUnreadB + 1) : currentUnreadB,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(msgRef, messagePayload);
+    }
+
+    await batch.commit();
+
+    if (isMissed) {
+      void sendServerWebPush(peer.uid, {
+        type: 'chat-message',
+        conversationId: threadId,
+        senderName: selfProfile.displayName || 'MastiLoop',
+        senderPhotoURL: selfProfile.photoURL,
+        text: summary,
+      });
+    }
+  } catch {
+    // Call log recording is best-effort and must never crash ending a call
   }
 }

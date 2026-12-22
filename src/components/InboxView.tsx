@@ -4,19 +4,24 @@ import {
   Ban,
   Camera,
   Check,
+  Copy,
+  CornerUpLeft,
   ExternalLink,
   Flame,
   Gamepad2,
   Image as ImageIcon,
   Languages,
   Loader2,
+  Menu,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   MoreVertical,
   Pencil,
   Phone,
+  PhoneMissed,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Send,
@@ -49,7 +54,15 @@ import {
 import { canStartDirectCall } from '../utils/callLogic';
 import { pickCuteAnimalBuddy } from '../utils/animalBuddies';
 import { AnimatedAnimalBuddy } from './social/AnimatedAnimalBuddy';
-import { MESSAGE_REACTIONS } from '../utils/chatLogic';
+import {
+  MESSAGE_REACTIONS,
+  MESSENGER_QUICK_REACTIONS,
+  encodeQuotedReplyMessage,
+  formatCallLogDurationLabel,
+  formatCallLogTitle,
+  parseCallLogMessage,
+  parseQuotedReplyMessage,
+} from '../utils/chatLogic';
 import { parseSharedPostLinkFromText } from '../utils/socialFeedLogic';
 import {
   getFriendRequestId,
@@ -176,6 +189,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
   } | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [actionSheetMsgId, setActionSheetMsgId] = useState<string | null>(null);
+  const [showAllReactionsInSheet, setShowAllReactionsInSheet] = useState(false);
+  const [showMoreInSheet, setShowMoreInSheet] = useState(false);
+  const [replyingToMsg, setReplyingToMsg] = useState<{
+    id: string;
+    senderName: string;
+    snippet: string;
+  } | null>(null);
+  const [copiedNotice, setCopiedNotice] = useState(false);
   const [editingMsg, setEditingMsg] = useState<{ id: string; originalText: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
@@ -199,6 +221,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const shouldSendOnStopRef = useRef(false);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const stopRecordingTimer = () => {
     if (recordingTimerRef.current !== null) {
@@ -480,10 +505,34 @@ export const InboxView: React.FC<InboxViewProps> = ({
     friendSet,
   ]);
 
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const openMessageActionSheet = (messageId: string) => {
+    clearLongPressTimer();
+    setReactionPickerMsgId(null);
+    setShowAllReactionsInSheet(false);
+    setShowMoreInSheet(false);
+    setActionSheetMsgId(messageId);
+  };
+
+  const closeMessageActionSheet = () => {
+    setActionSheetMsgId(null);
+    setShowAllReactionsInSheet(false);
+    setShowMoreInSheet(false);
+  };
+
   useEffect(() => {
     setIcebreakerOffset(0);
     setDraft('');
     setReactionPickerMsgId(null);
+    closeMessageActionSheet();
+    setReplyingToMsg(null);
     setEditingMsg(null);
     setDeleteTarget(null);
     setShowHeaderMenu(false);
@@ -500,6 +549,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
           setLightboxImageUrl(null);
         } else if (deleteTarget) {
           setDeleteTarget(null);
+        } else if (actionSheetMsgId) {
+          closeMessageActionSheet();
         } else if (reactionPickerMsgId) {
           setReactionPickerMsgId(null);
         } else if (showCameraMenu) {
@@ -509,12 +560,30 @@ export const InboxView: React.FC<InboxViewProps> = ({
         } else if (editingMsg) {
           setEditingMsg(null);
           setDraft('');
+        } else if (replyingToMsg) {
+          setReplyingToMsg(null);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxImageUrl, deleteTarget, reactionPickerMsgId, showCameraMenu, showHeaderMenu, editingMsg]);
+  }, [
+    lightboxImageUrl,
+    deleteTarget,
+    actionSheetMsgId,
+    reactionPickerMsgId,
+    showCameraMenu,
+    showHeaderMenu,
+    editingMsg,
+    replyingToMsg,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const messageCount = activeConversation?.messages.length ?? 0;
   useEffect(() => {
@@ -535,7 +604,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
       setDraft('');
       return;
     }
-    onSendMessage(activeConversation.id, trimmed);
+    const outgoingText = replyingToMsg
+      ? encodeQuotedReplyMessage(replyingToMsg.senderName, replyingToMsg.snippet, trimmed)
+      : trimmed;
+    onSendMessage(activeConversation.id, outgoingText);
+    setReplyingToMsg(null);
     setDraft('');
   };
 
@@ -1210,69 +1283,129 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   return activeConversation.messages.map((msg) => {
                     const isSelf = msg.sender === 'self';
                     const isTombstone = Boolean(msg.isDeletedForEveryone);
+                    const callLog = !isTombstone && !msg.isVoiceNote && !msg.mediaType
+                      ? parseCallLogMessage(msg.text)
+                      : null;
+
+                    if (callLog) {
+                      const isMissedCall = callLog.status === 'missed' || callLog.status === 'declined';
+                      const callTitle = formatCallLogTitle(callLog);
+                      const durationLabel =
+                        callLog.status === 'ended' && callLog.durationSec > 0
+                          ? formatCallLogDurationLabel(callLog.durationSec)
+                          : '';
+                      const callSubtitle = durationLabel
+                        ? `${durationLabel} · ${msg.timestamp}`
+                        : msg.timestamp;
+                      return (
+                        <div
+                          key={msg.id}
+                          data-testid={`call-log-card-${msg.id}`}
+                          className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
+                        >
+                          <div className="w-full max-w-[258px] rounded-[20px] border border-[#E7E3F3] bg-[#F8F7FC] p-3.5 shadow-xs space-y-3">
+                            <div className="flex items-center gap-3">
+                              <span
+                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+                                  isMissedCall
+                                    ? 'bg-[#FFE7E8] text-[#D93D43]'
+                                    : 'bg-[#ECE7FF] text-[#6C4CF1]'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {isMissedCall ? (
+                                  <PhoneMissed className="h-5 w-5" />
+                                ) : callLog.mode === 'video' ? (
+                                  <Video className="h-5 w-5" />
+                                ) : (
+                                  <Phone className="h-5 w-5" />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-[14px] font-semibold leading-tight text-[#201C2B]">
+                                  {callTitle}
+                                </p>
+                                <p className="mt-0.5 text-xs text-[#716D7D] tabular-nums">
+                                  {callSubtitle}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onRequestDirectCall(activeConversation, callLog.mode)}
+                              className="flex h-10 w-full items-center justify-center rounded-xl border border-[#DDD7EE] bg-white text-[13px] font-semibold text-[#201C2B] hover:bg-[#F3F0FF] active:scale-[0.99] transition-colors"
+                            >
+                              Call again
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const quotedContent = !isTombstone && !msg.isVoiceNote
+                      ? parseQuotedReplyMessage(msg.text)
+                      : { quote: null, text: msg.text };
+                    const displayBody = quotedContent.text;
                     const showTranslation = !isTombstone && Boolean(translatedIds[msg.id]);
                     const canTranslate =
                       !isTombstone &&
                       !isSelf &&
                       !msg.isVoiceNote &&
                       !msg.mediaType &&
+                      Boolean(displayBody) &&
                       msg.originalLanguage &&
                       msg.originalLanguage !== 'English';
-                    const isPickerOpen = !isTombstone && reactionPickerMsgId === msg.id;
                     const isBeingEdited = !isTombstone && editingMsg?.id === msg.id;
-                    const canEdit =
-                      isSelf &&
-                      !isTombstone &&
-                      !msg.isVoiceNote &&
-                      !msg.mediaType &&
-                      !msg.isSeen &&
-                      Boolean(onEditMessage);
+                    const isSheetSelected = actionSheetMsgId === msg.id;
                     const isLastSeenMsg = isSelf && msg.id === lastSeenSelfMsgId;
-                    const deletableMediaUrl = msg.isVoiceNote
-                      ? msg.text
-                      : msg.mediaUrl || undefined;
+
+                    const handleTouchStart = (e: React.TouchEvent) => {
+                      const touch = e.touches[0];
+                      if (!touch) return;
+                      clearLongPressTimer();
+                      longPressOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                          try {
+                            navigator.vibrate(14);
+                          } catch {
+                            // Ignore vibrate restrictions
+                          }
+                        }
+                        openMessageActionSheet(msg.id);
+                      }, 380);
+                    };
+
+                    const handleTouchMove = (e: React.TouchEvent) => {
+                      const origin = longPressOriginRef.current;
+                      const touch = e.touches[0];
+                      if (!origin || !touch) return;
+                      if (
+                        Math.abs(touch.clientX - origin.x) > 12 ||
+                        Math.abs(touch.clientY - origin.y) > 12
+                      ) {
+                        clearLongPressTimer();
+                      }
+                    };
 
                     return (
                       <div
                         key={msg.id}
                         className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
                       >
-                        {isPickerOpen && (
-                          <div
-                            role="group"
-                            aria-label="Choose a reaction"
-                            className={`game-pop-in relative z-20 mb-1.5 flex items-center gap-0.5 rounded-full border border-[#E7E3F3] bg-white px-1.5 py-1 shadow-xl ${
-                              isSelf ? 'self-end' : 'self-start'
-                            }`}
-                          >
-                            {MESSAGE_REACTIONS.map((item) => {
-                              const selected = msg.reaction === item.emoji;
-                              return (
-                                <button
-                                  key={item.emoji}
-                                  type="button"
-                                  aria-label={`${item.label}${selected ? ' (remove reaction)' : ''}`}
-                                  aria-pressed={selected}
-                                  onClick={() => {
-                                    onReactMessage(
-                                      activeConversation.id,
-                                      msg.id,
-                                      selected ? '' : item.emoji,
-                                    );
-                                    setReactionPickerMsgId(null);
-                                  }}
-                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform hover:scale-125 active:scale-95 ${
-                                    selected ? 'bg-[#F3F0FF] ring-1 ring-[#6C4CF1]' : 'hover:bg-[#F3F0FF]'
-                                  }`}
-                                >
-                                  <span aria-hidden="true">{item.emoji}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="relative max-w-[85%] sm:max-w-[78%]">
+                        <div
+                          onTouchStart={handleTouchStart}
+                          onTouchMove={handleTouchMove}
+                          onTouchEnd={clearLongPressTimer}
+                          onTouchCancel={clearLongPressTimer}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openMessageActionSheet(msg.id);
+                          }}
+                          className={`relative max-w-[85%] sm:max-w-[78%] select-none sm:select-text transition-transform duration-150 ${
+                            isSheetSelected ? 'scale-[0.98]' : ''
+                          }`}
+                        >
                           {isTombstone ? (
                             <div className="inline-flex items-center gap-1.5 rounded-2xl border border-dashed border-[#D8D3E8] bg-[#F8F7FC] px-3.5 py-2.5 text-sm italic text-[#716D7D]">
                               <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
@@ -1282,19 +1415,37 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             </div>
                           ) : (
                             <div
-                              className={`rounded-2xl text-[15px] leading-snug transition-shadow overflow-hidden ${
+                              className={`rounded-2xl text-[15px] leading-snug transition-shadow overflow-hidden cursor-pointer ${
                                 msg.mediaType
                                   ? isSelf
                                     ? 'bg-[#6C4CF1] p-1.5 text-white'
                                     : 'bg-[#F8F7FC] p-1.5 text-[#201C2B] border border-[#EFEBF9]'
                                   : isSelf
-                                    ? 'bg-[#6C4CF1] px-4 py-3 text-white'
-                                    : 'bg-[#F8F7FC] px-4 py-3 text-[#201C2B] border border-[#EFEBF9]'
-                              } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''}`}
+                                    ? 'bg-[#6C4CF1] px-4 py-2.5 text-white'
+                                    : 'bg-[#F8F7FC] px-4 py-2.5 text-[#201C2B] border border-[#EFEBF9]'
+                              } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''} ${
+                                isSheetSelected ? 'ring-2 ring-[#6C4CF1]/70 ring-offset-2' : ''
+                              }`}
                             >
+                              {quotedContent.quote && (
+                                <div
+                                  className={`mb-1.5 rounded-xl border-l-2 px-2.5 py-1 text-xs ${
+                                    isSelf
+                                      ? 'border-white/75 bg-white/15 text-white/90'
+                                      : 'border-[#6C4CF1] bg-[#ECE7FF]/70 text-[#4B3A99]'
+                                  }`}
+                                >
+                                  <span className="block font-semibold truncate">
+                                    {quotedContent.quote.name}
+                                  </span>
+                                  <span className="block truncate opacity-85">
+                                    {quotedContent.quote.snippet}
+                                  </span>
+                                </div>
+                              )}
                               {(() => {
                                 const sharedLink =
-                                  !msg.isVoiceNote ? parseSharedPostLinkFromText(msg.text) : null;
+                                  !msg.isVoiceNote ? parseSharedPostLinkFromText(displayBody) : null;
                                 if (msg.isVoiceNote) {
                                   return (
                                     <VoiceNotePlayer
@@ -1363,7 +1514,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     >
                                       <img
                                         src={msg.mediaUrl}
-                                        alt={msg.text && msg.text !== 'Photo' ? msg.text : 'Shared photo'}
+                                        alt={displayBody && displayBody !== 'Photo' ? displayBody : 'Shared photo'}
                                         className="max-h-[320px] w-full max-w-[260px] rounded-xl object-cover"
                                       />
                                     </button>
@@ -1404,18 +1555,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     </div>
                                   );
                                 }
-                                return <p className="break-words">{msg.text}</p>;
+                                return <p className="break-words">{displayBody}</p>;
                               })()}
                               {msg.mediaType &&
-                                msg.text &&
-                                msg.text !== 'Photo' &&
-                                msg.text !== 'Video' &&
-                                !parseSharedPostLinkFromText(msg.text) && (
-                                  <p className="px-2 pt-1.5 pb-1 text-sm break-words">{msg.text}</p>
+                                displayBody &&
+                                displayBody !== 'Photo' &&
+                                displayBody !== 'Video' &&
+                                !parseSharedPostLinkFromText(displayBody) && (
+                                  <p className="px-2 pt-1.5 pb-1 text-sm break-words">{displayBody}</p>
                                 )}
                               {showTranslation && canTranslate && (
                                 <p className="mt-2 border-t border-[#E4DFF3] pt-2 text-sm text-[#524E5E]">
-                                  {getLoopTranslateText(msg.text, msg.originalLanguage || 'English')}
+                                  {getLoopTranslateText(displayBody, msg.originalLanguage || 'English')}
                                 </p>
                               )}
                             </div>
@@ -1424,9 +1575,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           {!isTombstone && msg.reaction && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
-                              }
+                              onClick={() => openMessageActionSheet(msg.id)}
                               aria-label={`Change reaction (${msg.reaction})`}
                               className={`absolute -bottom-3 inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1.5 text-sm shadow-xs transition-transform hover:scale-110 ${
                                 isSelf ? 'right-2' : 'left-2'
@@ -1438,85 +1587,19 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         </div>
 
                         <div
-                          className={`flex flex-wrap items-center gap-2.5 text-xs text-[#716D7D] ${
-                            !isTombstone && msg.reaction ? 'mt-4' : 'mt-1'
+                          className={`flex items-center gap-1.5 text-[11px] text-[#8D87A0] ${
+                            !isTombstone && msg.reaction ? 'mt-3.5' : 'mt-0.5'
                           }`}
                         >
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            {msg.timestamp}
-                            {!isTombstone && msg.isEdited && (
-                              <span className="text-[11px] italic text-[#8D87A0]">· Edited</span>
-                            )}
-                          </span>
-                          {canTranslate && (
-                            <button
-                              type="button"
-                              onClick={() => toggleTranslate(msg.id)}
-                              className="inline-flex items-center gap-1 font-semibold text-[#6C4CF1] hover:underline"
-                            >
-                              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
-                              {showTranslation ? 'Hide translation' : 'Translate'}
-                            </button>
-                          )}
-                          {!isTombstone && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReactionPickerMsgId((prev) => (prev === msg.id ? null : msg.id))
-                              }
-                              aria-expanded={isPickerOpen}
-                              aria-label="React to message"
-                              className={`inline-flex items-center gap-1 hover:text-[#201C2B] ${
-                                isPickerOpen ? 'text-[#6C4CF1] font-semibold' : ''
-                              }`}
-                            >
-                              <Smile className="h-3.5 w-3.5" aria-hidden="true" />
-                              React
-                            </button>
-                          )}
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => handleStartEdit(msg.id, msg.text)}
-                              aria-label="Edit message"
-                              className="inline-flex items-center gap-1 hover:text-[#6C4CF1]"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                              Edit
-                            </button>
-                          )}
-                          {(onDeleteMessageForEveryone || onDeleteMessageForMe) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReactionPickerMsgId(null);
-                                setDeleteTarget({
-                                  id: msg.id,
-                                  sender: msg.sender,
-                                  isVoiceNote: Boolean(msg.isVoiceNote),
-                                  mediaType: msg.mediaType,
-                                  isDeletedForEveryone: isTombstone,
-                                  mediaUrl: deletableMediaUrl,
-                                });
-                              }}
-                              aria-label={
-                                isTombstone
-                                  ? 'Remove deleted message'
-                                  : msg.isVoiceNote
-                                    ? 'Delete voice message'
-                                    : 'Delete message'
-                              }
-                              className="inline-flex items-center gap-1 hover:text-[#D93D43]"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              {isTombstone ? 'Remove' : 'Delete'}
-                            </button>
+                          <span className="tabular-nums">{msg.timestamp}</span>
+                          {!isTombstone && msg.isEdited && (
+                            <span className="italic">· Edited</span>
                           )}
                         </div>
 
                         {isLastSeenMsg && (
                           <div
-                            className="mt-1 flex items-center gap-1"
+                            className="mt-0.5 flex items-center gap-1"
                             aria-label={`Seen by ${activeConversation.personName}`}
                             title={`Seen by ${activeConversation.personName}`}
                           >
@@ -1651,6 +1734,32 @@ export const InboxView: React.FC<InboxViewProps> = ({
               ) : (
                 !activeConversation.isRequest && (
                   <div className="shrink-0 relative bg-white pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0">
+                    {replyingToMsg && !editingMsg && (
+                      <div
+                        data-testid="chat-reply-banner"
+                        className="flex items-center justify-between gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex items-center gap-2 text-[#4B3A99]">
+                          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#6C4CF1]" aria-hidden="true" />
+                          <span className="min-w-0">
+                            <span className="block font-semibold truncate">
+                              Replying to {replyingToMsg.senderName}
+                            </span>
+                            <span className="block truncate text-[11px] text-[#716D7D]">
+                              {replyingToMsg.snippet}
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReplyingToMsg(null)}
+                          aria-label="Cancel reply"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#524E5E] hover:bg-white/70"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
                     {editingMsg && (
                       <div className="flex items-center justify-between gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs">
                         <div className="flex min-w-0 items-center gap-2 text-[#6C4CF1]">
@@ -1997,6 +2106,237 @@ export const InboxView: React.FC<InboxViewProps> = ({
           </div>
         </div>
       )}
+      {copiedNotice && (
+        <div
+          role="status"
+          className="fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[#201C2B] px-4 py-1.5 text-xs font-semibold text-white shadow-lg"
+        >
+          Message copied
+        </div>
+      )}
+      {actionSheetMsgId && activeConversation && (() => {
+        const sheetMsg = activeConversation.messages.find((m) => m.id === actionSheetMsgId);
+        if (!sheetMsg) return null;
+        const isSelf = sheetMsg.sender === 'self';
+        const isTombstone = Boolean(sheetMsg.isDeletedForEveryone);
+        const quoted = !isTombstone && !sheetMsg.isVoiceNote ? parseQuotedReplyMessage(sheetMsg.text) : { quote: null, text: sheetMsg.text };
+        const plainText = sheetMsg.isVoiceNote
+          ? 'Voice note'
+          : sheetMsg.mediaType === 'image' && quoted.text === 'Photo'
+            ? 'Photo'
+            : sheetMsg.mediaType === 'video' && quoted.text === 'Video'
+              ? 'Video'
+              : quoted.text;
+        const canTranslate =
+          !isTombstone &&
+          !isSelf &&
+          !sheetMsg.isVoiceNote &&
+          !sheetMsg.mediaType &&
+          Boolean(quoted.text) &&
+          sheetMsg.originalLanguage &&
+          sheetMsg.originalLanguage !== 'English';
+        const canEdit =
+          isSelf &&
+          !isTombstone &&
+          !sheetMsg.isVoiceNote &&
+          !sheetMsg.mediaType &&
+          !sheetMsg.isSeen &&
+          Boolean(onEditMessage);
+        const hasMoreOptions = Boolean(canTranslate || canEdit);
+        const deletableMediaUrl = sheetMsg.isVoiceNote ? sheetMsg.text : sheetMsg.mediaUrl || undefined;
+        const showTranslation = Boolean(translatedIds[sheetMsg.id]);
+
+        const handleCopy = async () => {
+          try {
+            if (navigator.clipboard?.writeText && plainText) {
+              await navigator.clipboard.writeText(plainText);
+            }
+          } catch {
+            // Clipboard unavailable
+          }
+          setCopiedNotice(true);
+          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = window.setTimeout(() => setCopiedNotice(false), 1800);
+          closeMessageActionSheet();
+        };
+
+        return (
+          <div
+            data-testid="chat-message-action-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Message actions"
+            onClick={closeMessageActionSheet}
+            className="fixed inset-0 z-50 flex flex-col justify-end bg-[#120F1C]/55 backdrop-blur-[4px]"
+          >
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5">
+              {!isTombstone && (
+                <div
+                  role="group"
+                  aria-label="Choose a reaction"
+                  onClick={(e) => e.stopPropagation()}
+                  className="game-pop-in flex flex-wrap items-center justify-center gap-1 rounded-full bg-[#24212E] px-2.5 py-2 shadow-2xl border border-white/10"
+                >
+                  {(showAllReactionsInSheet ? MESSAGE_REACTIONS : MESSENGER_QUICK_REACTIONS).map((item) => {
+                    const selected = sheetMsg.reaction === item.emoji;
+                    return (
+                      <button
+                        key={item.emoji}
+                        type="button"
+                        aria-label={`${item.label}${selected ? ' (remove reaction)' : ''}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onReactMessage(
+                            activeConversation.id,
+                            sheetMsg.id,
+                            selected ? '' : item.emoji,
+                          );
+                          closeMessageActionSheet();
+                        }}
+                        className={`inline-flex h-10 w-10 items-center justify-center rounded-full text-[24px] transition-transform hover:scale-125 active:scale-95 ${
+                          selected ? 'bg-white/20 ring-1 ring-white/50' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <span aria-hidden="true">{item.emoji}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    aria-label={showAllReactionsInSheet ? 'Show fewer reactions' : 'More reactions'}
+                    onClick={() => setShowAllReactionsInSheet((prev) => !prev)}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors"
+                  >
+                    {showAllReactionsInSheet ? (
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              )}
+
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[15px] leading-snug shadow-xl ${
+                  isTombstone
+                    ? 'bg-[#2B2738] text-white/75 italic'
+                    : isSelf
+                      ? 'bg-[#6C4CF1] text-white'
+                      : 'bg-white text-[#201C2B]'
+                }`}
+              >
+                <p className="line-clamp-4 break-words">
+                  {isTombstone
+                    ? isSelf
+                      ? 'You deleted a message'
+                      : 'This message was deleted'
+                    : plainText || 'Message'}
+                </p>
+              </div>
+            </div>
+
+            {showMoreInSheet && hasMoreOptions && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mx-3 mb-2 rounded-2xl border border-white/10 bg-[#24212E] p-1.5 text-white shadow-2xl"
+              >
+                {canTranslate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleTranslate(sheetMsg.id);
+                      closeMessageActionSheet();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium hover:bg-white/10"
+                  >
+                    <Languages className="h-4 w-4 text-[#A794FF]" aria-hidden="true" />
+                    {showTranslation ? 'Hide translation' : 'Translate message'}
+                  </button>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleStartEdit(sheetMsg.id, quoted.text);
+                      closeMessageActionSheet();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium hover:bg-white/10"
+                  >
+                    <Pencil className="h-4 w-4 text-[#FFC857]" aria-hidden="true" />
+                    Edit message
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full border-t border-white/10 bg-[#1B1824] px-2 pt-3 pb-[max(0.9rem,env(safe-area-inset-bottom))] text-white"
+            >
+              <div className="mx-auto grid max-w-md grid-cols-4 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isTombstone}
+                  onClick={() => {
+                    setEditingMsg(null);
+                    setReplyingToMsg({
+                      id: sheetMsg.id,
+                      senderName: isSelf ? 'Yourself' : activeConversation.personName,
+                      snippet: plainText || 'Message',
+                    });
+                    closeMessageActionSheet();
+                    window.setTimeout(() => replyInputRef.current?.focus(), 0);
+                  }}
+                  className="flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-medium hover:bg-white/10 disabled:opacity-35"
+                >
+                  <CornerUpLeft className="h-5 w-5 text-[#FF5C8A]" aria-hidden="true" />
+                  <span>Reply</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isTombstone || sheetMsg.isVoiceNote}
+                  onClick={() => void handleCopy()}
+                  className="flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-medium hover:bg-white/10 disabled:opacity-35"
+                >
+                  <Copy className="h-5 w-5 text-[#FF5C8A]" aria-hidden="true" />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!onDeleteMessageForEveryone && !onDeleteMessageForMe}
+                  onClick={() => {
+                    closeMessageActionSheet();
+                    setDeleteTarget({
+                      id: sheetMsg.id,
+                      sender: sheetMsg.sender,
+                      isVoiceNote: Boolean(sheetMsg.isVoiceNote),
+                      mediaType: sheetMsg.mediaType,
+                      isDeletedForEveryone: isTombstone,
+                      mediaUrl: deletableMediaUrl,
+                    });
+                  }}
+                  className="flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-medium hover:bg-white/10 disabled:opacity-35"
+                >
+                  <Trash2 className="h-5 w-5 text-[#FF6B70]" aria-hidden="true" />
+                  <span>{isTombstone ? 'Remove' : 'Delete'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasMoreOptions}
+                  onClick={() => setShowMoreInSheet((prev) => !prev)}
+                  className={`flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-medium hover:bg-white/10 disabled:opacity-35 ${
+                    showMoreInSheet ? 'bg-white/15' : ''
+                  }`}
+                >
+                  <Menu className="h-5 w-5 text-[#FF5C8A]" aria-hidden="true" />
+                  <span>More</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {deleteTarget && activeConversation && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/45 p-4 backdrop-blur-xs"

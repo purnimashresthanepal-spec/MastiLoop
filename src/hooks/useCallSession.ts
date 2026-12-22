@@ -24,6 +24,7 @@ import {
   type LiveDirectCallRecord,
 } from '../services/callSignalingService';
 import { sendServerWebPush } from '../services/pushService';
+import { logDirectCallEventInFirestore } from '../services/chatService';
 import {
   buildRtcConfiguration,
   computeRelayVideoDimensions,
@@ -358,6 +359,10 @@ export function useCallSession(
   const directUnsubsRef = useRef<(() => void)[]>([]);
   const roomUnsubsRef = useRef<(() => void)[]>([]);
   const dismissedIncomingCallIdsRef = useRef<Set<string>>(new Set());
+  const directCallConnectedAtRef = useRef<number | null>(null);
+  const loggedCallIdsRef = useRef<Set<string>>(new Set());
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const sessionMountedAtRef = useRef<number>(Date.now());
 
   const runtimeRtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
@@ -1469,6 +1474,8 @@ export function useCallSession(
     (silent = false) => {
       const current = activeCallRef.current;
       const uid = authUidRef.current;
+      const connectedAt = directCallConnectedAtRef.current;
+      directCallConnectedAtRef.current = null;
 
       cleanupFirestoreDirectListeners();
       cleanupFirestoreRoomListeners();
@@ -1476,6 +1483,48 @@ export function useCallSession(
       if (current) {
         if (current.transport === 'firestore' && uid) {
           if (current.kind === 'direct' && current.callId) {
+            if (current.peerUid && !loggedCallIdsRef.current.has(current.callId)) {
+              const durationSec = connectedAt
+                ? Math.max(1, Math.floor((Date.now() - connectedAt) / 1000))
+                : 0;
+              if (connectedAt) {
+                loggedCallIdsRef.current.add(current.callId);
+                void logDirectCallEventInFirestore({
+                  callId: current.callId,
+                  selfUid: uid,
+                  selfProfile: profileRef.current,
+                  peer: {
+                    uid: current.peerUid,
+                    name: current.peerName,
+                    initials: current.peerInitials,
+                    avatarColor: current.peerColor,
+                    photoURL: current.peerPhotoURL,
+                  },
+                  mode: current.mode,
+                  status: 'ended',
+                  durationSec,
+                  endedAtMs: Date.now(),
+                });
+              } else if (current.isCaller) {
+                loggedCallIdsRef.current.add(current.callId);
+                void logDirectCallEventInFirestore({
+                  callId: current.callId,
+                  selfUid: uid,
+                  selfProfile: profileRef.current,
+                  peer: {
+                    uid: current.peerUid,
+                    name: current.peerName,
+                    initials: current.peerInitials,
+                    avatarColor: current.peerColor,
+                    photoURL: current.peerPhotoURL,
+                  },
+                  mode: current.mode,
+                  status: 'missed',
+                  durationSec: 0,
+                  endedAtMs: Date.now(),
+                });
+              }
+            }
             void endDirectCall(current.callId, uid);
           } else if (current.kind === 'group') {
             const roomId = current.channelId.replace(/^room:/, '');
@@ -2104,12 +2153,41 @@ export function useCallSession(
   ]);
 
   useEffect(() => {
-    if (!activeCall) return;
+    if (!activeCall) {
+      directCallConnectedAtRef.current = null;
+      return;
+    }
+    if (activeCall.phase === 'connected' && directCallConnectedAtRef.current === null) {
+      directCallConnectedAtRef.current = Date.now();
+    }
     const interval = window.setInterval(() => {
       setElapsedSeconds(Math.floor((Date.now() - activeCall.startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(interval);
   }, [activeCall]);
+
+  // Auto-end unanswered outgoing direct calls after 35 seconds so both users see a Missed call card
+  useEffect(() => {
+    if (
+      !activeCall ||
+      activeCall.kind !== 'direct' ||
+      !activeCall.isCaller ||
+      activeCall.phase !== 'ringing' ||
+      activeCall.transport !== 'firestore'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (
+        activeCallRef.current?.callId === activeCall.callId &&
+        activeCallRef.current?.phase === 'ringing'
+      ) {
+        onToastRef.current(`${activeCall.peerName} didn't answer.`, 'info');
+        endCall(true);
+      }
+    }, 35_000);
+    return () => window.clearTimeout(timer);
+  }, [activeCall, endCall]);
 
   const acquireUserMedia = useCallback(
     async (mode: CallMode, startMuted?: boolean) => {
@@ -3160,6 +3238,25 @@ export function useCallSession(
     const uid = authUidRef.current;
     if (incomingCall.transport === 'firestore' && incomingCall.callId && uid) {
       dismissedIncomingCallIdsRef.current.add(incomingCall.callId);
+      if (incomingCall.callerUid && !loggedCallIdsRef.current.has(incomingCall.callId)) {
+        loggedCallIdsRef.current.add(incomingCall.callId);
+        void logDirectCallEventInFirestore({
+          callId: incomingCall.callId,
+          selfUid: uid,
+          selfProfile: profileRef.current,
+          peer: {
+            uid: incomingCall.callerUid,
+            name: incomingCall.callerName,
+            initials: incomingCall.callerInitials,
+            avatarColor: incomingCall.callerColor,
+            photoURL: incomingCall.callerPhotoURL,
+          },
+          mode: incomingCall.mode,
+          status: 'declined',
+          durationSec: 0,
+          endedAtMs: Date.now(),
+        });
+      }
       void declineDirectCall(incomingCall.callId, uid);
     } else {
       sendWs({

@@ -4,10 +4,18 @@ import {
   buildDraftConversationForPerson,
   buildParticipantMetadataForThread,
   clampChatText,
+  encodeCallLogMessage,
+  encodeQuotedReplyMessage,
+  formatCallLogDurationLabel,
+  formatCallLogSummary,
+  formatChatPreviewText,
   getDirectThreadId,
   mapFirestoreMessagesToChatMessages,
   mergeFirestoreThreadsIntoConversations,
   MESSAGE_REACTIONS,
+  MESSENGER_QUICK_REACTIONS,
+  parseCallLogMessage,
+  parseQuotedReplyMessage,
   type FirestoreDirectMessageDoc,
   type FirestoreDirectThreadDoc,
 } from './chatLogic';
@@ -210,6 +218,37 @@ test('MESSAGE_REACTIONS includes Happy, Laugh, Sad, Cry, and Love emojis', () =>
   assert.ok(labels.includes('Sad'));
   assert.ok(labels.includes('Cry'));
   assert.ok(labels.includes('Love'));
+  assert.ok(MESSENGER_QUICK_REACTIONS.length >= 6);
+});
+
+test('call log helpers encode, parse, and format missed and completed audio/video calls cleanly', () => {
+  const missedAudio = encodeCallLogMessage({ mode: 'voice', status: 'missed', endedAtMs: 1_700_000_000_000 });
+  const parsedMissed = parseCallLogMessage(missedAudio);
+  assert.ok(parsedMissed);
+  assert.equal(formatCallLogSummary(parsedMissed!), 'Missed audio call');
+  assert.equal(formatChatPreviewText(missedAudio), 'Missed audio call');
+
+  const missedVideo = encodeCallLogMessage({ mode: 'video', status: 'declined', endedAtMs: 1_700_000_000_000 });
+  assert.equal(formatChatPreviewText(missedVideo), 'Missed video call');
+
+  const completedVideo = encodeCallLogMessage({
+    mode: 'video',
+    status: 'ended',
+    durationSec: 135,
+    endedAtMs: 1_700_000_000_000,
+  });
+  assert.equal(formatCallLogDurationLabel(135), '2 min 15 sec');
+  assert.equal(formatChatPreviewText(completedVideo), 'Video call · 2 min 15 sec');
+  assert.equal(parseCallLogMessage('hello there'), null);
+});
+
+test('quoted reply helpers round-trip quote metadata and keep preview concise', () => {
+  const encoded = encodeQuotedReplyMessage('Umesh [Friend]:', 'K gardai chau?', 'Movie herdai xu');
+  const parsed = parseQuotedReplyMessage(encoded);
+  assert.equal(parsed.quote?.name, 'Umesh Friend');
+  assert.equal(parsed.quote?.snippet, 'K gardai chau?');
+  assert.equal(parsed.text, 'Movie herdai xu');
+  assert.equal(formatChatPreviewText(encoded), 'Movie herdai xu');
 });
 
 test('mapFirestoreMessagesToChatMessages tracks isSeen from peerLastReadAtMs and clears metadata on deleted tombstones', () => {

@@ -22,6 +22,134 @@ export const MESSAGE_REACTIONS = [
   { emoji: '😮', label: 'Wow' },
 ] as const;
 
+export const MESSENGER_QUICK_REACTIONS = [
+  { emoji: '❤️', label: 'Love' },
+  { emoji: '😆', label: 'Haha' },
+  { emoji: '😮', label: 'Wow' },
+  { emoji: '😢', label: 'Sad' },
+  { emoji: '😡', label: 'Angry' },
+  { emoji: '👍', label: 'Like' },
+] as const;
+
+export type CallLogMode = 'voice' | 'video';
+export type CallLogStatus = 'missed' | 'declined' | 'ended';
+
+export interface ParsedCallLogMessage {
+  mode: CallLogMode;
+  status: CallLogStatus;
+  durationSec: number;
+  endedAtMs: number;
+}
+
+const CALL_LOG_TOKEN_RE = /^\[\[call:(voice|video):(missed|declined|ended):(\d{1,7}):(\d{1,16})\]\]$/;
+const QUOTED_REPLY_TOKEN_RE = /^\[\[q:([^\]\n]{1,32}):([^\]\n]{1,120})\]\]\s*/;
+
+export function encodeCallLogMessage(params: {
+  mode: CallLogMode;
+  status: CallLogStatus;
+  durationSec?: number;
+  endedAtMs?: number;
+}): string {
+  const safeDuration =
+    params.status === 'ended' && Number.isFinite(params.durationSec)
+      ? Math.max(0, Math.min(86_400 * 7, Math.floor(params.durationSec || 0)))
+      : 0;
+  const safeEndedAt =
+    Number.isFinite(params.endedAtMs) && (params.endedAtMs || 0) > 0
+      ? Math.floor(params.endedAtMs || 0)
+      : Date.now();
+  return `[[call:${params.mode}:${params.status}:${safeDuration}:${safeEndedAt}]]`;
+}
+
+export function parseCallLogMessage(raw: string | undefined | null): ParsedCallLogMessage | null {
+  if (!raw) return null;
+  const match = raw.trim().match(CALL_LOG_TOKEN_RE);
+  if (!match) return null;
+  return {
+    mode: match[1] === 'video' ? 'video' : 'voice',
+    status: match[2] === 'ended' ? 'ended' : match[2] === 'declined' ? 'declined' : 'missed',
+    durationSec: Number(match[3]) || 0,
+    endedAtMs: Number(match[4]) || 0,
+  };
+}
+
+export function formatCallLogDurationLabel(durationSec: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0));
+  if (total === 0) return '';
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return mins > 0 ? `${hours} hr ${mins} min` : `${hours} hr`;
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins} min ${secs} sec` : `${mins} min`;
+  }
+  return `${secs} sec`;
+}
+
+export function formatCallLogTitle(log: ParsedCallLogMessage): string {
+  if (log.status === 'missed' || log.status === 'declined') {
+    return log.mode === 'video' ? 'Missed video call' : 'Missed audio call';
+  }
+  return log.mode === 'video' ? 'Video call' : 'Audio call';
+}
+
+export function formatCallLogSummary(log: ParsedCallLogMessage): string {
+  const title = formatCallLogTitle(log);
+  if (log.status !== 'ended' || log.durationSec <= 0) {
+    return title;
+  }
+  return `${title} · ${formatCallLogDurationLabel(log.durationSec)}`;
+}
+
+function sanitizeQuoteField(value: string, maxLen: number): string {
+  return (value || '')
+    .replace(/[\[\]:\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function encodeQuotedReplyMessage(
+  replyToName: string,
+  replySnippet: string,
+  body: string,
+): string {
+  const safeName = sanitizeQuoteField(replyToName, 28) || 'Member';
+  const safeSnippet = sanitizeQuoteField(replySnippet, 90) || 'Message';
+  const cleanBody = (body || '').trim();
+  const prefix = `[[q:${safeName}:${safeSnippet}]] `;
+  const maxBodyLen = Math.max(0, CHAT_LIMITS.TEXT_MAX - prefix.length);
+  return `${prefix}${cleanBody.slice(0, maxBodyLen)}`;
+}
+
+export function parseQuotedReplyMessage(raw: string | undefined | null): {
+  quote: { name: string; snippet: string } | null;
+  text: string;
+} {
+  const value = (raw || '').trim();
+  const match = value.match(QUOTED_REPLY_TOKEN_RE);
+  if (!match) {
+    return { quote: null, text: value };
+  }
+  return {
+    quote: {
+      name: match[1].trim() || 'Member',
+      snippet: match[2].trim() || 'Message',
+    },
+    text: value.slice(match[0].length).trim(),
+  };
+}
+
+export function formatChatPreviewText(raw: string | undefined | null): string {
+  const callLog = parseCallLogMessage(raw);
+  if (callLog) return formatCallLogSummary(callLog);
+  const quoted = parseQuotedReplyMessage(raw);
+  if (quoted.quote) return quoted.text || quoted.quote.snippet;
+  return (raw || '').trim();
+}
+
 export interface FirestoreDirectThreadDoc {
   id: string;
   uidA: string;
@@ -254,8 +382,8 @@ export function mergeFirestoreThreadsIntoConversations(params: {
       language: peerLanguage,
       isRequest: isIncomingRequest,
       awaitingRequestAccept,
-      requestNote: isIncomingRequest ? thread.lastMessageText : undefined,
-      lastMessagePreview: thread.lastMessageText,
+      requestNote: isIncomingRequest ? formatChatPreviewText(thread.lastMessageText) : undefined,
+      lastMessagePreview: formatChatPreviewText(thread.lastMessageText),
       unreadCount,
       lastActivityMinutes: computeRelativeActivityMinutes(thread.lastMessageAtMs, nowMs),
       peerLastReadAtMs,
