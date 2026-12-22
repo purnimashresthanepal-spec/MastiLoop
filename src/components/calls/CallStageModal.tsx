@@ -20,10 +20,10 @@ import type { ActiveCallSession } from '../../hooks/useCallSession';
 import type { CallParticipant, CameraFacingMode } from '../../utils/callLogic';
 import {
   clampFloatingCallPosition,
-  evaluateEarLockFromSensors,
   formatCallDuration,
   hasLiveTrackOfKind,
   resolveRemoteStreamForCall,
+  shouldLockOnAccidentalCallTouch,
   shouldMirrorLocalVideo,
 } from '../../utils/callLogic';
 import { Avatar } from '../Avatar';
@@ -239,7 +239,6 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
   const [unlockSignal, setUnlockSignal] = useState(0);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const requestedSensorPermissionRef = useRef(false);
 
   // Minimize & multitasking state (Back button minimizes instead of hanging up!)
   const [minimized, setMinimized] = useState(false);
@@ -264,20 +263,13 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
     typeof document !== 'undefined' &&
     Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
 
-  // Voice-call Ear Proximity / Screen Off Shield
+  // Voice-call Multi-Touch Screen-Off Shield (locks only on accidental multi-touch / repeated taps)
   const isVoiceCall = session.mode === 'voice' && !videoEnabled;
   const [earLocked, setEarLocked] = useState(false);
-  const [manualEarHold, setManualEarHold] = useState(false);
   const earLockedRef = useRef(false);
   earLockedRef.current = earLocked;
-  const manualEarHoldRef = useRef(false);
-  manualEarHoldRef.current = manualEarHold;
-  const sensorReadingRef = useRef<{ betaDeg: number | null; gammaDeg: number | null; lux: number | null }>({
-    betaDeg: null,
-    gammaDeg: null,
-    lux: null,
-  });
-  const sensorTimerRef = useRef<number | null>(null);
+  const recentTouchTimestampsRef = useRef<number[]>([]);
+  const unlockCooldownUntilRef = useRef<number>(0);
   const lastShieldTapRef = useRef<number>(0);
 
   const handleUnlockAudio = useCallback(() => {
@@ -287,7 +279,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
 
   const handleMinimize = useCallback(() => {
     setShowMoreMenu(false);
-    setManualEarHold(false);
+    recentTouchTimestampsRef.current = [];
     setEarLocked(false);
     setMinimized(true);
     if (!disableHistoryBackGuard && typeof window !== 'undefined' && pushedHistoryRef.current) {
@@ -321,7 +313,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       lastMinimizeSignalRef.current = minimizeSignal;
       if (!minimizedRef.current) {
         setShowMoreMenu(false);
-        setManualEarHold(false);
+        recentTouchTimestampsRef.current = [];
         setEarLocked(false);
         setMinimized(true);
       }
@@ -369,7 +361,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       }
       if (!minimizedRef.current) {
         pushedHistoryRef.current = false;
-        setManualEarHold(false);
+        recentTouchTimestampsRef.current = [];
         setEarLocked(false);
         setMinimized(true);
       }
@@ -509,121 +501,56 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
     }
   };
 
-  // Clear ear lock if video gets turned on or call is minimized
+  // Clear touch shield if video gets turned on or call is minimized
   useEffect(() => {
     if (!isVoiceCall || minimized) {
+      recentTouchTimestampsRef.current = [];
       setEarLocked(false);
-      setManualEarHold(false);
     }
   }, [isVoiceCall, minimized]);
 
-  // Auto ear-proximity detection via DeviceOrientation + AmbientLightSensor during voice calls
-  useEffect(() => {
-    if (!isVoiceCall || minimized || typeof window === 'undefined') return;
+  // Evaluate accidental multi-touch or rapid repeated non-button touches during voice calls
+  const handleStageTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!isVoiceCall || minimized || earLockedRef.current) return;
+      const nowMs = Date.now();
+      const target = e.target as HTMLElement | null;
+      const isControlTouch = Boolean(target?.closest('button, a, input, [role="menu"], [role="menuitem"]'));
+      const activeTouchCount = e.touches?.length ?? 1;
 
-    const evaluateWithDebounce = () => {
-      if (manualEarHoldRef.current) return;
-      const shouldLock = evaluateEarLockFromSensors({
-        mode: session.mode,
-        reading: sensorReadingRef.current,
-        currentlyLocked: earLockedRef.current,
-      });
-      if (shouldLock === earLockedRef.current) {
-        if (sensorTimerRef.current !== null) {
-          window.clearTimeout(sensorTimerRef.current);
-          sensorTimerRef.current = null;
-        }
+      // Ignore normal single taps on call controls; still catch simultaneous cheek/multi-finger press
+      if (isControlTouch && activeTouchCount < 2) {
         return;
       }
-      if (sensorTimerRef.current !== null) return;
-      sensorTimerRef.current = window.setTimeout(() => {
-        sensorTimerRef.current = null;
-        if (!manualEarHoldRef.current) {
-          setEarLocked(
-            evaluateEarLockFromSensors({
-              mode: session.mode,
-              reading: sensorReadingRef.current,
-              currentlyLocked: earLockedRef.current,
-            }),
-          );
-        }
-      }, shouldLock ? 380 : 280);
-    };
 
-    const handleOrientation = (event: DeviceOrientationEvent) => {
-      sensorReadingRef.current.betaDeg = event.beta ?? null;
-      sensorReadingRef.current.gammaDeg = event.gamma ?? null;
-      evaluateWithDebounce();
-    };
+      const nextList = isControlTouch
+        ? recentTouchTimestampsRef.current
+        : [...recentTouchTimestampsRef.current, nowMs];
 
-    window.addEventListener('deviceorientation', handleOrientation);
-
-    let lightSensor: { start: () => void; stop: () => void; illuminance?: number; onreading?: (() => void) | null } | null = null;
-    try {
-      const AmbientLightSensorCtor = (
-        window as unknown as {
-          AmbientLightSensor?: new () => {
-            start: () => void;
-            stop: () => void;
-            illuminance?: number;
-            onreading: (() => void) | null;
-            onerror: (() => void) | null;
-          };
-        }
-      ).AmbientLightSensor;
-      if (AmbientLightSensorCtor) {
-        const sensor = new AmbientLightSensorCtor();
-        sensor.onreading = () => {
-          sensorReadingRef.current.lux =
-            typeof sensor.illuminance === 'number' ? sensor.illuminance : null;
-          evaluateWithDebounce();
-        };
-        sensor.onerror = () => {};
-        sensor.start();
-        lightSensor = sensor;
-      }
-    } catch {
-      lightSensor = null;
-    }
-
-    return () => {
-      window.removeEventListener('deviceorientation', handleOrientation);
-      if (sensorTimerRef.current !== null) {
-        window.clearTimeout(sensorTimerRef.current);
-        sensorTimerRef.current = null;
-      }
-      if (lightSensor) {
-        try {
-          lightSensor.stop();
-        } catch {
-          // Ignore sensor cleanup failure
-        }
-      }
-    };
-  }, [isVoiceCall, minimized, session.mode]);
-
-  // Silently unlock iOS DeviceOrientation permission on the first call-screen tap
-  const requestSensorPermissionIfNeeded = useCallback(() => {
-    if (requestedSensorPermissionRef.current || !isVoiceCall) return;
-    const devOrientation =
-      typeof DeviceOrientationEvent !== 'undefined'
-        ? (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> })
-        : undefined;
-    if (devOrientation && typeof devOrientation.requestPermission === 'function') {
-      requestedSensorPermissionRef.current = true;
-      void devOrientation.requestPermission().catch(() => {
-        // User declined iOS motion permission; AmbientLightSensor (where supported) still works
+      const result = shouldLockOnAccidentalCallTouch({
+        isVoiceCall,
+        currentlyLocked: earLockedRef.current,
+        activeTouchCount,
+        recentTouchTimestamps: nextList,
+        nowMs,
+        cooldownUntilMs: unlockCooldownUntilRef.current,
       });
-    } else {
-      requestedSensorPermissionRef.current = true;
-    }
-  }, [isVoiceCall]);
+
+      recentTouchTimestampsRef.current = result.nextTimestamps;
+      if (result.shouldLock) {
+        setShowMoreMenu(false);
+        setEarLocked(true);
+      }
+    },
+    [isVoiceCall, minimized],
+  );
 
   const handleShieldTap = useCallback(() => {
     const now = Date.now();
     if (now - lastShieldTapRef.current <= 420) {
       lastShieldTapRef.current = 0;
-      setManualEarHold(false);
+      recentTouchTimestampsRef.current = [];
+      unlockCooldownUntilRef.current = now + 900;
       setEarLocked(false);
     } else {
       lastShieldTapRef.current = now;
@@ -719,10 +646,8 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
       aria-label={minimized ? `Ongoing call with ${peerName}. Tap to open.` : undefined}
       aria-labelledby={minimized ? undefined : 'active-call-title'}
       data-testid={minimized ? 'minimized-call-bubble' : 'active-call-stage'}
+      onTouchStart={!minimized && isVoiceCall ? handleStageTouchStart : undefined}
       onPointerDown={(e) => {
-        if (!minimized && isVoiceCall) {
-          requestSensorPermissionIfNeeded();
-        }
         if ((audioAutoplayBlocked || relayAudioBlocked) && speakerOn) {
           handleUnlockAudio();
         }
@@ -1249,19 +1174,20 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
         </footer>
       )}
 
-      {/* Pure-Black Proximity Touch Shield (automatic via device sensors) */}
+      {/* Pure-Black Accidental Multi-Touch Shield */}
       {earLocked && (
         <div
           onClick={handleShieldTap}
           onKeyDown={(e) => {
             if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
-              setManualEarHold(false);
+              recentTouchTimestampsRef.current = [];
+              unlockCooldownUntilRef.current = Date.now() + 900;
               setEarLocked(false);
             }
           }}
           role="button"
           tabIndex={0}
-          aria-label="Screen dimmed during voice call. Lower phone or double-tap anywhere to wake."
+          aria-label="Screen dimmed to prevent accidental touches. Double-tap anywhere to wake."
           data-testid="ear-shield-overlay"
           className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-black px-6 text-center select-none touch-none"
         >
@@ -1270,7 +1196,7 @@ export const CallStageModal: React.FC<CallStageModalProps> = ({
             {peerName}
           </p>
           <p className="mt-1.5 max-w-xs text-xs text-white/25">
-            Lower phone or double-tap to wake screen.
+            Double-tap to wake screen.
           </p>
         </div>
       )}

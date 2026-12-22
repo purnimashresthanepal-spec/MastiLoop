@@ -627,7 +627,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 <div className="px-4 pb-4">
                   <div className="-mt-8 flex flex-wrap items-end justify-between gap-3">
                     <div className="flex items-end gap-3">
-                      <div className="rounded-full border-4 border-white bg-white shadow-xs">
+                      <div className="flex shrink-0 items-center justify-center rounded-full border-4 border-white bg-white shadow-xs">
                         <Avatar
                           initials={profile.avatarInitials}
                           color={profile.avatarColor}

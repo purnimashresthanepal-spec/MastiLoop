@@ -442,19 +442,21 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                   if (storyGroup) setShowStoryViewer(true);
                 }}
                 aria-label={storyGroup ? `View ${displayName}'s story` : displayName}
-                className={`relative -mt-10 ml-1 shrink-0 rounded-full p-[3px] shadow-md transition-transform ${
+                className={`relative -mt-11 ml-0.5 flex shrink-0 items-center justify-center rounded-full p-[3px] shadow-md transition-transform ${
                   storyGroup
-                    ? 'bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#6C4CF1] hover:scale-[1.02]'
+                    ? 'bg-gradient-to-tr from-[#6C4CF1] via-[#8368F7] to-[#22C7B8] hover:scale-[1.02]'
                     : 'bg-white'
                 }`}
               >
-                <span className="block rounded-full bg-white p-[2px]">
+                <span className="flex items-center justify-center rounded-full bg-white p-[3px]">
                   <Avatar
                     initials={initials}
                     color={avatarColor}
                     photoUrl={photoURL}
                     size="xl"
+                    shape="circle"
                     alt={displayName}
+                    className="!h-[72px] !w-[72px] !text-xl"
                   />
                 </span>
                 {isOnline && (
@@ -592,12 +594,14 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                       onClick={() => setShowStoryViewer(true)}
                       className="flex w-16 shrink-0 flex-col items-center gap-1.5"
                     >
-                      <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-[#DD2A7B]/60 p-0.5">
-                        <img
-                          src={thumb}
-                          alt={st.caption || `Story ${idx + 1}`}
-                          className="h-full w-full rounded-full object-cover"
-                        />
+                      <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#6C4CF1] via-[#8368F7] to-[#22C7B8] p-[2px]">
+                        <span className="flex h-full w-full items-center justify-center rounded-full bg-white p-[2px]">
+                          <img
+                            src={thumb}
+                            alt={st.caption || `Story ${idx + 1}`}
+                            className="h-full w-full rounded-full object-cover"
+                          />
+                        </span>
                       </span>
                       <span className="w-full truncate text-center text-[11px] font-medium text-[#524E5E]">
                         {formatRelativeTime(st.createdAtMs)}
@@ -623,7 +627,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               onClick={() => setActiveTab('posts')}
               className={`flex min-h-[44px] items-center justify-center border-b-2 transition-colors ${
                 activeTab === 'posts'
-                  ? 'border-[#201C2B] text-[#201C2B]'
+                  ? 'border-[#6C4CF1] text-[#6C4CF1]'
                   : 'border-transparent text-[#8F899D] hover:text-[#201C2B]'
               }`}
             >
@@ -637,7 +641,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               onClick={() => setActiveTab('reels')}
               className={`flex min-h-[44px] items-center justify-center border-b-2 transition-colors ${
                 activeTab === 'reels'
-                  ? 'border-[#201C2B] text-[#201C2B]'
+                  ? 'border-[#6C4CF1] text-[#6C4CF1]'
                   : 'border-transparent text-[#8F899D] hover:text-[#201C2B]'
               }`}
             >
@@ -651,7 +655,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               onClick={() => setActiveTab('about')}
               className={`flex min-h-[44px] items-center justify-center border-b-2 transition-colors ${
                 activeTab === 'about'
-                  ? 'border-[#201C2B] text-[#201C2B]'
+                  ? 'border-[#6C4CF1] text-[#6C4CF1]'
                   : 'border-transparent text-[#8F899D] hover:text-[#201C2B]'
               }`}
             >
@@ -721,7 +725,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                 {remoteProfile?.streakCurrent !== undefined && remoteProfile.streakCurrent > 0 && (
                   <div className="flex items-center justify-between px-3.5 py-2.5 text-sm">
                     <span className="inline-flex items-center gap-2 text-[#716D7D]">
-                      <Flame className="h-4 w-4 text-[#FF6B70]" aria-hidden="true" />
+                      <Flame className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
                       Streak
                     </span>
                     <span className="font-semibold text-[#201C2B] tabular-nums">
@@ -844,6 +848,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                     color={avatarColor}
                     photoUrl={photoURL}
                     size="sm"
+                    shape="circle"
                     alt={displayName}
                   />
                   <div className="min-w-0">

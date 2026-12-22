@@ -47,6 +47,8 @@ import {
   getStreakSnapshot,
 } from '../utils/appLogic';
 import { canStartDirectCall } from '../utils/callLogic';
+import { pickCuteAnimalBuddy } from '../utils/animalBuddies';
+import { AnimatedAnimalBuddy } from './social/AnimatedAnimalBuddy';
 import { MESSAGE_REACTIONS } from '../utils/chatLogic';
 import { parseSharedPostLinkFromText } from '../utils/socialFeedLogic';
 import {
@@ -152,6 +154,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
   socialStatuses = [],
 }) => {
   const streak = useMemo(() => getStreakSnapshot(profile.streak), [profile.streak]);
+  const animalBuddy = useMemo(
+    () => pickCuteAnimalBuddy(profile.username || profile.displayName || profile.country),
+    [profile.country, profile.displayName, profile.username],
+  );
   const [filterTab, setFilterTab] = useState<'chats' | 'requests'>('chats');
   const [draft, setDraft] = useState('');
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
@@ -670,17 +676,14 @@ export const InboxView: React.FC<InboxViewProps> = ({
             <button
               type="button"
               onClick={onOpenProfile}
-              aria-label={`Open profile for ${profile.displayName}`}
-              className="inline-flex min-h-[42px] items-center gap-2.5 rounded-2xl border border-[#E7E3F3] bg-white px-2.5 py-1.5 text-left hover:bg-[#F3F0FF] transition-colors shrink-0"
+              aria-label={`Open profile for ${profile.displayName} (${animalBuddy.label})`}
+              title={animalBuddy.label}
+              data-testid="inbox-animal-buddy"
+              className="group inline-flex min-h-[42px] items-center gap-2 text-left transition-colors shrink-0 sm:rounded-2xl sm:border sm:border-[#E7E3F3] sm:bg-white sm:px-2.5 sm:py-1 sm:hover:bg-[#F3F0FF]"
             >
-              <Avatar
-                initials={profile.avatarInitials}
-                color={profile.avatarColor}
-                photoUrl={profile.photoURL}
-                size="sm"
-                shape="circle"
-                alt={profile.displayName}
-              />
+              <span aria-hidden="true" className="inline-flex h-[48px] w-[82px] shrink-0 items-center justify-center sm:h-[52px] sm:w-[90px]">
+                <AnimatedAnimalBuddy id={animalBuddy.id} label={animalBuddy.label} className="h-[48px] w-[82px] sm:h-[52px] sm:w-[90px]" />
+              </span>
               <span className="hidden sm:block">
                 <span className="block text-xs font-semibold text-[#201C2B] leading-tight">
                   {profile.displayName}

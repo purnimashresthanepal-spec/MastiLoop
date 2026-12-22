@@ -29,6 +29,27 @@ export const COMMENT_STICKERS: CommentStickerItem[] = [
 ];
 
 const STICKER_TOKEN_RE = /\[\[stk:([a-z0-9-]+)\]\]/i;
+const REPLY_TOKEN_RE = /^\[\[reply:([a-zA-Z0-9_-]{1,64}):([^\]\n]{1,32})\]\]\s*/;
+const MAX_STORED_COMMENT_CHARS = 400;
+
+export interface CommentReplyMeta {
+  parentId: string;
+  name: string;
+}
+
+export interface CommentThreadGroup {
+  comment: PostCommentLike;
+  replies: Array<{
+    comment: PostCommentLike;
+    replyToName: string;
+  }>;
+}
+
+interface PostCommentLike {
+  id: string;
+  text: string;
+  createdAtMs: number;
+}
 
 export function getCommentStickerById(id: string | null | undefined): CommentStickerItem | null {
   if (!id) return null;
@@ -42,16 +63,92 @@ export function encodeStickerComment(stickerId: string, text = ''): string {
   return cleanText ? `${cleanText}\n${token}` : token;
 }
 
+function sanitizeReplyName(rawName: string): string {
+  const cleaned = (rawName || 'Member')
+    .replace(/[\[\]:\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 28);
+  return cleaned || 'Member';
+}
+
+export function encodeReplyComment(
+  parentCommentId: string,
+  replyToName: string,
+  body: string,
+): string {
+  const safeParentId = (parentCommentId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  const cleanBody = (body || '').trim();
+  if (!safeParentId) {
+    return cleanBody.slice(0, MAX_STORED_COMMENT_CHARS);
+  }
+  const safeName = sanitizeReplyName(replyToName);
+  const prefix = `[[reply:${safeParentId}:${safeName}]] `;
+  const maxBodyLen = Math.max(0, MAX_STORED_COMMENT_CHARS - prefix.length);
+  return `${prefix}${cleanBody.slice(0, maxBodyLen)}`;
+}
+
 export function parseCommentContent(raw: string): {
   text: string;
   sticker: CommentStickerItem | null;
+  replyTo: CommentReplyMeta | null;
 } {
-  const value = (raw || '').trim();
-  const match = value.match(STICKER_TOKEN_RE);
-  if (!match) {
-    return { text: value, sticker: null };
+  let value = (raw || '').trim();
+  let replyTo: CommentReplyMeta | null = null;
+  const replyMatch = value.match(REPLY_TOKEN_RE);
+  if (replyMatch) {
+    replyTo = {
+      parentId: replyMatch[1],
+      name: replyMatch[2].trim() || 'Member',
+    };
+    value = value.slice(replyMatch[0].length).trim();
   }
-  const sticker = getCommentStickerById(match[1]);
+
+  const stickerMatch = value.match(STICKER_TOKEN_RE);
+  if (!stickerMatch) {
+    return { text: value, sticker: null, replyTo };
+  }
+  const sticker = getCommentStickerById(stickerMatch[1]);
   const text = value.replace(STICKER_TOKEN_RE, '').trim();
-  return { text, sticker };
+  return { text, sticker, replyTo };
+}
+
+/**
+ * Organizes flat chronological comments into Facebook-style 1-level nested threads.
+ * Replies to deleted parents stay visible as top-level items so nothing is hidden.
+ */
+export function groupCommentsIntoThreads<T extends PostCommentLike>(
+  comments: T[],
+): Array<{
+  comment: T;
+  replies: Array<{ comment: T; replyToName: string }>;
+}> {
+  const byId = new Map<string, T>();
+  for (const cmt of comments) {
+    byId.set(cmt.id, cmt);
+  }
+
+  const topLevel: T[] = [];
+  const repliesByParent = new Map<string, Array<{ comment: T; replyToName: string }>>();
+
+  for (const cmt of comments) {
+    const parsed = parseCommentContent(cmt.text);
+    const parentId = parsed.replyTo?.parentId;
+    if (parentId && parentId !== cmt.id && byId.has(parentId)) {
+      const bucket = repliesByParent.get(parentId) ?? [];
+      bucket.push({ comment: cmt, replyToName: parsed.replyTo!.name });
+      repliesByParent.set(parentId, bucket);
+    } else {
+      topLevel.push(cmt);
+    }
+  }
+
+  return topLevel.map((comment) => ({
+    comment,
+    replies: (repliesByParent.get(comment.id) ?? []).sort(
+      (a, b) => a.comment.createdAtMs - b.comment.createdAtMs,
+    ),
+  }));
 }

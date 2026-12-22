@@ -574,7 +574,80 @@ test('evaluateEarLockFromSensors locks voice calls at ear and wakes with hystere
   );
 });
 
-import { clampFloatingCallPosition } from './callLogic';
+import { clampFloatingCallPosition, shouldLockOnAccidentalCallTouch } from './callLogic';
+
+test('shouldLockOnAccidentalCallTouch dims voice call only on multi-touch or rapid repeated taps', () => {
+  // Single tap on voice call does NOT lock
+  assert.deepEqual(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: true,
+      currentlyLocked: false,
+      activeTouchCount: 1,
+      recentTouchTimestamps: [1000],
+      nowMs: 1000,
+    }),
+    { shouldLock: false, nextTimestamps: [1000] },
+  );
+
+  // Two simultaneous touches (cheek / palm / multi-touch) lock immediately
+  assert.deepEqual(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: true,
+      currentlyLocked: false,
+      activeTouchCount: 2,
+      recentTouchTimestamps: [1000],
+      nowMs: 1000,
+    }),
+    { shouldLock: true, nextTimestamps: [] },
+  );
+
+  // Three rapid non-button taps inside the window lock
+  assert.deepEqual(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: true,
+      currentlyLocked: false,
+      activeTouchCount: 1,
+      recentTouchTimestamps: [1000, 1400, 1800],
+      nowMs: 1800,
+    }),
+    { shouldLock: true, nextTimestamps: [] },
+  );
+
+  // Old taps outside window are pruned and do not lock
+  assert.deepEqual(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: true,
+      currentlyLocked: false,
+      activeTouchCount: 1,
+      recentTouchTimestamps: [1000, 1400, 4000],
+      nowMs: 4000,
+    }),
+    { shouldLock: false, nextTimestamps: [4000] },
+  );
+
+  // Never locks video calls or during wake cooldown
+  assert.equal(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: false,
+      currentlyLocked: false,
+      activeTouchCount: 3,
+      recentTouchTimestamps: [1000, 1100, 1200],
+      nowMs: 1200,
+    }).shouldLock,
+    false,
+  );
+  assert.deepEqual(
+    shouldLockOnAccidentalCallTouch({
+      isVoiceCall: true,
+      currentlyLocked: false,
+      activeTouchCount: 2,
+      recentTouchTimestamps: [1000],
+      nowMs: 1500,
+      cooldownUntilMs: 2000,
+    }),
+    { shouldLock: false, nextTimestamps: [] },
+  );
+});
 
 test('clampFloatingCallPosition keeps minimized call bubble inside safe screen margins', () => {
   assert.deepEqual(

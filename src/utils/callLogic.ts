@@ -738,6 +738,52 @@ export function evaluateEarLockFromSensors(params: {
   return params.currentlyLocked;
 }
 
+export interface CallMultiTouchCheckParams {
+  isVoiceCall: boolean;
+  currentlyLocked: boolean;
+  activeTouchCount: number;
+  recentTouchTimestamps: number[];
+  nowMs: number;
+  windowMs?: number;
+  rapidTouchThreshold?: number;
+  cooldownUntilMs?: number;
+}
+
+/**
+ * Replaces unreliable upright-phone orientation locking: during voice calls,
+ * dims the screen only on real simultaneous multi-touch (cheek/ear contact)
+ * or rapid repeated non-button touches within a short window.
+ */
+export function shouldLockOnAccidentalCallTouch(params: CallMultiTouchCheckParams): {
+  shouldLock: boolean;
+  nextTimestamps: number[];
+} {
+  const windowMs = params.windowMs ?? 1800;
+  const rapidTouchThreshold = params.rapidTouchThreshold ?? 3;
+  const recent = params.recentTouchTimestamps.filter(
+    (ts) => params.nowMs - ts <= windowMs && ts <= params.nowMs,
+  );
+
+  if (!params.isVoiceCall || params.currentlyLocked) {
+    return { shouldLock: false, nextTimestamps: recent };
+  }
+  if (params.cooldownUntilMs && params.nowMs < params.cooldownUntilMs) {
+    return { shouldLock: false, nextTimestamps: [] };
+  }
+
+  // 2+ simultaneous touches (e.g. cheek / ear / palm touching screen during voice call)
+  if (params.activeTouchCount >= 2) {
+    return { shouldLock: true, nextTimestamps: [] };
+  }
+
+  // Rapid repeated non-button taps
+  if (recent.length >= rapidTouchThreshold) {
+    return { shouldLock: true, nextTimestamps: [] };
+  }
+
+  return { shouldLock: false, nextTimestamps: recent };
+}
+
 export function clampFloatingCallPosition(params: {
   x: number;
   y: number;
