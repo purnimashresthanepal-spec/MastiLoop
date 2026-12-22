@@ -83,6 +83,7 @@ import {
 import {
   fetchPushServerConfig,
   isCurrentDevicePushSubscribed,
+  sendSelfTestWebPush,
   subscribeDeviceToWebPush,
   unsubscribeDeviceFromWebPush,
   type PushServerConfig,
@@ -245,16 +246,16 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
   useEffect(() => {
     let active = true;
-    void fetchPushServerConfig().then((cfg) => {
-      if (active) setPushConfig(cfg);
-    });
-    void isCurrentDevicePushSubscribed().then((sub) => {
+    void fetchPushServerConfig(true).then(async (cfg) => {
+      if (!active) return;
+      setPushConfig(cfg);
+      const sub = await isCurrentDevicePushSubscribed(cfg.publicKey);
       if (active) setPushSubscribed(sub);
     });
     return () => {
       active = false;
     };
-  }, [authUser?.uid]);
+  }, [authUser?.uid, open, section]);
 
   useEffect(() => {
     setDisplayName(profile.displayName);
@@ -1729,48 +1730,72 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         <span className="text-[11px] font-semibold text-[#201C2B]">
                           Background &amp; closed-app alerts
                         </span>
-                        {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
-                          <button
-                            type="button"
-                            disabled={pushBusy}
-                            onClick={async () => {
-                              setPushBusy(true);
-                              if (pushSubscribed) {
-                                await unsubscribeDeviceFromWebPush(authUser.uid);
-                                setPushSubscribed(false);
-                                setTestAlertStatus('Turned off on this device.');
-                              } else {
-                                const res = await subscribeDeviceToWebPush(authUser.uid);
-                                setPushSubscribed(res.ok);
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && pushSubscribed && (
+                            <button
+                              type="button"
+                              disabled={pushBusy}
+                              onClick={async () => {
+                                setPushBusy(true);
+                                const res = await sendSelfTestWebPush(authUser.uid);
                                 setTestAlertStatus(
                                   res.ok
-                                    ? 'Background alerts active on this device!'
-                                    : 'Could not enable alerts on this browser.',
+                                    ? 'Closed-app push sent to this device!'
+                                    : res.error || 'Could not send closed-app push.',
                                 );
-                              }
-                              setPushBusy(false);
-                              window.setTimeout(() => setTestAlertStatus(null), 3500);
-                            }}
-                            className="min-h-[30px] rounded-lg border border-[#DDD7EE] bg-white px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#F3F0FF] disabled:opacity-60"
-                          >
-                            {pushBusy
-                              ? 'Syncing…'
-                              : pushSubscribed
-                                ? 'Turn off'
-                                : 'Turn on'}
-                          </button>
-                        )}
+                                setPushBusy(false);
+                                window.setTimeout(() => setTestAlertStatus(null), 4000);
+                              }}
+                              className="min-h-[30px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-2.5 text-[11px] font-semibold text-[#175B40] hover:bg-[#E1F7EC] disabled:opacity-60"
+                            >
+                              Test push
+                            </button>
+                          )}
+                          {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
+                            <button
+                              type="button"
+                              disabled={pushBusy}
+                              onClick={async () => {
+                                setPushBusy(true);
+                                if (pushSubscribed) {
+                                  await unsubscribeDeviceFromWebPush(authUser.uid);
+                                  setPushSubscribed(false);
+                                  setTestAlertStatus('Turned off on this device.');
+                                } else {
+                                  const res = await subscribeDeviceToWebPush(authUser.uid);
+                                  setPushSubscribed(res.ok);
+                                  setTestAlertStatus(
+                                    res.ok
+                                      ? 'Background alerts active on this device!'
+                                      : 'Could not enable alerts on this browser.',
+                                  );
+                                }
+                                setPushBusy(false);
+                                window.setTimeout(() => setTestAlertStatus(null), 3500);
+                              }}
+                              className="min-h-[30px] rounded-lg border border-[#DDD7EE] bg-white px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#F3F0FF] disabled:opacity-60"
+                            >
+                              {pushBusy
+                                ? 'Syncing…'
+                                : pushSubscribed
+                                  ? 'Turn off'
+                                  : 'Turn on'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <p className="text-[11px] leading-relaxed text-[#716D7D]">
-                        {pushConfig === null
-                          ? 'Checking notification status…'
-                          : !pushConfig.configured
-                            ? 'Background alerts are not enabled on this server yet.'
-                            : !authUser?.emailVerified
-                              ? 'Sign in to automatically get call and message alerts when the app is closed.'
-                              : pushSubscribed
-                                ? 'On automatically. You will receive call and message alerts even when the app is closed.'
-                                : 'Tap Allow on the alert banner or Enable notifications above to turn on automatically.'}
+                        {notifPermission === 'unsupported'
+                          ? 'On mobile browsers (especially iPhone Safari), tap Share → Add to Home Screen, then open the installed app to enable mobile & closed-app notifications.'
+                          : pushConfig === null
+                            ? 'Checking notification status…'
+                            : !pushConfig.configured
+                              ? 'Background alerts are not enabled on this server yet.'
+                              : !authUser?.emailVerified
+                                ? 'Sign in to automatically get call and message alerts when the app is closed.'
+                                : pushSubscribed
+                                  ? 'Active on this device. You will receive call and message alerts even when the app is closed or screen is locked.'
+                                  : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
                       </p>
                     </div>
                   </div>

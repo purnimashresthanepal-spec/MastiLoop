@@ -755,10 +755,25 @@ export default function App() {
         void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
       }
     };
+    const handleSwPushSync = (event: MessageEvent) => {
+      if (
+        event.data?.type === 'PUSH_SUBSCRIPTION_CHANGED' &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibilitySync);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwPushSync);
+    }
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilitySync);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwPushSync);
+      }
       unsubUsers();
       unsubRequests();
       unsubFriendships();

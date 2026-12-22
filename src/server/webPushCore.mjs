@@ -10,6 +10,13 @@ const RATE_WINDOW_MS = 60_000;
 const senderRateBuckets = new Map();
 
 /**
+ * Generates a fresh P-256 VAPID key pair for server-side Web Push.
+ */
+export function generateServerVapidKeys() {
+  return webPush.generateVAPIDKeys();
+}
+
+/**
  * @param {Record<string, string | undefined>} [env]
  */
 export function getVapidConfig(env = process.env) {
@@ -123,7 +130,25 @@ export function sanitizePushRequest(rawBody) {
         ...(mediaType ? { mediaType } : {}),
       },
       ttl: 86_400,
-      urgency: 'normal',
+      urgency: 'high',
+    };
+  }
+
+  if (type === 'self-test') {
+    const title = cleanText(rawPayload.title, 40) || 'MastiLoop';
+    const text = cleanText(rawPayload.body ?? rawPayload.text, 140) || 'Background push notifications are working!';
+    return {
+      ok: true,
+      targetUid,
+      payload: {
+        type: 'chat-message',
+        conversationId: 'test-push',
+        senderName: title,
+        body: text,
+      },
+      ttl: 120,
+      urgency: 'high',
+      isSelfTest: true,
     };
   }
 
@@ -327,7 +352,10 @@ export async function handlePushRequest({
   if (!sanitized.ok) {
     return { status: 400, json: { error: sanitized.error } };
   }
-  if (sanitized.targetUid === verified.uid) {
+  if (sanitized.isSelfTest && sanitized.targetUid !== verified.uid) {
+    return { status: 403, json: { error: 'Self-test push can only target your own device.' } };
+  }
+  if (!sanitized.isSelfTest && sanitized.targetUid === verified.uid) {
     return { status: 200, json: { configured: true, sent: 0, failed: 0 } };
   }
 

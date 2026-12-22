@@ -73,10 +73,19 @@ test('sanitizePushRequest enforces valid types, IDs, HTTPS photo URLs, and lengt
     },
   });
   assert.equal(msgRes.ok, true);
+  assert.equal(msgRes.urgency, 'high');
   const msgPayload = msgRes.payload as Record<string, unknown>;
   assert.equal(msgPayload.type, 'chat-message');
   assert.equal(String(msgPayload.body).length, 140);
   assert.equal(msgPayload.mediaType, 'image');
+
+  const selfTestRes = sanitizePushRequest({
+    targetUid: 'me_1',
+    payload: { type: 'self-test', title: 'MastiLoop', body: 'Hello!' },
+  });
+  assert.equal(selfTestRes.ok, true);
+  assert.equal(selfTestRes.isSelfTest, true);
+  assert.equal(selfTestRes.urgency, 'high');
 
   const badType = sanitizePushRequest({
     targetUid: 'friend_42',

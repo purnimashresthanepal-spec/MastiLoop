@@ -8,7 +8,7 @@ import dotenv from 'dotenv';
 import { createTurnService } from './src/server/turnServer.ts';
 import { handleUploadRequest } from './src/server/mediaUploadCore.mjs';
 import { handlePhotoAiRequest } from './src/server/photoAiCore.mjs';
-import { handlePushRequest } from './src/server/webPushCore.mjs';
+import { generateServerVapidKeys, handlePushRequest } from './src/server/webPushCore.mjs';
 
 dotenv.config();
 
@@ -129,6 +129,59 @@ async function startServer() {
 
   app.use(express.json({ limit: '64kb' }));
 
+  const pushEnv: Record<string, string | undefined> = { ...process.env };
+  const hasEnvVapid = Boolean(
+    (pushEnv.VAPID_PUBLIC_KEY || pushEnv.VITE_VAPID_PUBLIC_KEY || '').trim() &&
+      (pushEnv.VAPID_PRIVATE_KEY || '').trim(),
+  );
+  if (!hasEnvVapid) {
+    const vapidFilePath = path.resolve(__dirname, '.data', 'vapid-keys.json');
+    try {
+      const savedRaw = fs.readFileSync(vapidFilePath, 'utf8');
+      const saved = JSON.parse(savedRaw) as {
+        publicKey?: unknown;
+        privateKey?: unknown;
+        subject?: unknown;
+      };
+      if (
+        typeof saved.publicKey === 'string' &&
+        saved.publicKey.trim() &&
+        typeof saved.privateKey === 'string' &&
+        saved.privateKey.trim()
+      ) {
+        pushEnv.VAPID_PUBLIC_KEY = saved.publicKey.trim();
+        pushEnv.VAPID_PRIVATE_KEY = saved.privateKey.trim();
+        if (!pushEnv.VAPID_SUBJECT && typeof saved.subject === 'string' && saved.subject.trim()) {
+          pushEnv.VAPID_SUBJECT = saved.subject.trim();
+        }
+      }
+    } catch {
+      try {
+        const generated = generateServerVapidKeys();
+        const subject = pushEnv.VAPID_SUBJECT || 'mailto:support@mastiloop.app';
+        fs.mkdirSync(path.dirname(vapidFilePath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          vapidFilePath,
+          JSON.stringify(
+            {
+              publicKey: generated.publicKey,
+              privateKey: generated.privateKey,
+              subject,
+            },
+            null,
+            2,
+          ),
+          { encoding: 'utf8', mode: 0o600 },
+        );
+        pushEnv.VAPID_PUBLIC_KEY = generated.publicKey;
+        pushEnv.VAPID_PRIVATE_KEY = generated.privateKey;
+        pushEnv.VAPID_SUBJECT = subject;
+      } catch {
+        // Leave unset if filesystem is read-only; env vars can still configure VAPID
+      }
+    }
+  }
+
   app.all('/api/push', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -136,7 +189,7 @@ async function startServer() {
         method: req.method,
         headers: req.headers,
         body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
-        env: process.env,
+        env: pushEnv,
         firebaseApiKey,
         projectId: firebaseProjectId,
         databaseId: firestoreDatabaseId,

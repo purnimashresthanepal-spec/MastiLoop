@@ -119,23 +119,74 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
   }
 }
 
+function applicationServerKeysMatch(
+  existingKey: ArrayBuffer | null | undefined,
+  expectedKey: Uint8Array<ArrayBuffer>,
+): boolean {
+  if (!existingKey) return true;
+  const existingBytes = new Uint8Array(existingKey);
+  if (existingBytes.length !== expectedKey.length) return false;
+  for (let i = 0; i < existingBytes.length; i += 1) {
+    if (existingBytes[i] !== expectedKey[i]) return false;
+  }
+  return true;
+}
+
+async function ensureServiceWorkerReady(
+  timeoutMs = 5000,
+): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    let existing = await navigator.serviceWorker.getRegistration('/');
+    if (!existing) {
+      existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    }
+    if (existing?.active) return existing;
+    const readyPromise = navigator.serviceWorker.ready;
+    const timerPromise = new Promise<null>((resolve) => {
+      window.setTimeout(() => resolve(null), timeoutMs);
+    });
+    return (await Promise.race([readyPromise, timerPromise])) || existing || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSyncResult> {
   if (!uid) return { ok: false, reason: 'signed-out' };
   if (!isWebPushSupported()) return { ok: false, reason: 'unsupported' };
   if (Notification.permission !== 'granted') return { ok: false, reason: 'permission-denied' };
 
-  const cfg = await fetchPushServerConfig();
+  const cfg = await fetchPushServerConfig(true);
   if (!cfg.configured || !cfg.publicKey) {
     return { ok: false, reason: 'not-configured' };
   }
 
   try {
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await ensureServiceWorkerReady();
+    if (!registration) {
+      return { ok: false, reason: 'error' };
+    }
+    const expectedKey = urlBase64ToUint8Array(cfg.publicKey);
     let subscription = await registration.pushManager.getSubscription();
+    if (
+      subscription &&
+      !applicationServerKeysMatch(subscription.options?.applicationServerKey, expectedKey)
+    ) {
+      const staleEndpoint = subscription.endpoint;
+      await subscription.unsubscribe().catch(() => {});
+      if (staleEndpoint) {
+        const staleId = await computeSubscriptionId(staleEndpoint);
+        await deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', staleId)).catch(() => {});
+      }
+      subscription = null;
+    }
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(cfg.publicKey),
+        applicationServerKey: expectedKey,
       });
     }
 
@@ -180,12 +231,20 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
   }
 }
 
-export async function isCurrentDevicePushSubscribed(): Promise<boolean> {
+export async function isCurrentDevicePushSubscribed(
+  expectedPublicKey?: string | null,
+): Promise<boolean> {
   if (!isWebPushSupported()) return false;
   try {
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await ensureServiceWorkerReady(2500);
+    if (!registration) return false;
     const sub = await registration.pushManager.getSubscription();
-    return Boolean(sub);
+    if (!sub) return false;
+    if (expectedPublicKey) {
+      const expectedKey = urlBase64ToUint8Array(expectedPublicKey);
+      return applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -194,7 +253,8 @@ export async function isCurrentDevicePushSubscribed(): Promise<boolean> {
 export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
   if (!isWebPushSupported()) return;
   try {
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await ensureServiceWorkerReady(2500);
+    if (!registration) return;
     const sub = await registration.pushManager.getSubscription();
     if (!sub) return;
     const endpoint = sub.endpoint;
@@ -205,6 +265,52 @@ export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
     }
   } catch {
     // Ignore cleanup errors
+  }
+}
+
+export async function sendSelfTestWebPush(
+  uid: string,
+): Promise<{ ok: boolean; sent: number; error?: string }> {
+  if (!uid || typeof window === 'undefined') {
+    return { ok: false, sent: 0, error: 'Sign in first to test closed-app push.' };
+  }
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || currentUser.uid !== uid) {
+    return { ok: false, sent: 0, error: 'Verify your account email first.' };
+  }
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        targetUid: uid,
+        payload: {
+          type: 'self-test',
+          title: 'MastiLoop',
+          body: 'Closed-app & mobile push notification is working!',
+        },
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      sent?: number;
+      failed?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, sent: 0, error: data.error || 'Could not send test push.' };
+    }
+    const sent = typeof data.sent === 'number' ? data.sent : 0;
+    return {
+      ok: sent > 0,
+      sent,
+      ...(sent === 0 ? { error: 'No active push subscription found for this device.' } : {}),
+    };
+  } catch {
+    return { ok: false, sent: 0, error: 'Network error sending test push.' };
   }
 }
 

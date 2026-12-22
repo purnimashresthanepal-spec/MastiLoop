@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mastiloop-shell-v6';
+const CACHE_NAME = 'mastiloop-shell-v7';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
@@ -247,7 +247,25 @@ self.addEventListener('push', (event) => {
     payload.text
   ) {
     event.waitUntil(showMessageOsNotification(payload));
+    return;
   }
+  // Always display a visible notification on push so browsers never revoke subscription
+  event.waitUntil(
+    showMessageOsNotification({
+      senderName: payload.title || 'MastiLoop',
+      body: 'You have a new notification on MastiLoop',
+    }),
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      clients.forEach((client) => {
+        client.postMessage({ type: 'PUSH_SUBSCRIPTION_CHANGED' });
+      });
+    }),
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
