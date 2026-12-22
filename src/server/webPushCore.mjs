@@ -19,13 +19,23 @@ export function generateServerVapidKeys() {
 /**
  * @param {Record<string, string | undefined>} [env]
  */
+function cleanEnvValue(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
+}
+
 export function getVapidConfig(env = process.env) {
-  const publicKey = String(env.VAPID_PUBLIC_KEY || env.VITE_VAPID_PUBLIC_KEY || '').trim();
-  const privateKey = String(env.VAPID_PRIVATE_KEY || '').trim();
-  const rawSubject = String(env.VAPID_SUBJECT || '').trim();
-  const subject = rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
-    ? rawSubject
-    : 'mailto:support@mastiloop.app';
+  const publicKey = cleanEnvValue(env.VAPID_PUBLIC_KEY || env.VITE_VAPID_PUBLIC_KEY);
+  const privateKey = cleanEnvValue(env.VAPID_PRIVATE_KEY);
+  const rawSubject = cleanEnvValue(env.VAPID_SUBJECT);
+  let subject = 'mailto:support@mastiloop.app';
+  if (rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')) {
+    subject = rawSubject;
+  } else if (rawSubject.includes('@') && !rawSubject.includes(' ')) {
+    subject = `mailto:${rawSubject}`;
+  }
 
   return {
     configured: Boolean(publicKey && privateKey),
@@ -390,6 +400,8 @@ export async function handlePushRequest({
   let sent = 0;
   let failed = 0;
   const expiredSubIds = [];
+  let lastFailureStatus = 0;
+  let lastFailureHint = '';
 
   await Promise.all(
     lookup.subscriptions.map(async (sub) => {
@@ -412,8 +424,24 @@ export async function handlePushRequest({
           err && typeof err === 'object' && 'statusCode' in err
             ? Number(err.statusCode)
             : 0;
+        const bodyText =
+          err && typeof err === 'object' && 'body' in err
+            ? String(err.body || '').slice(0, 140)
+            : '';
+        if (statusCode) {
+          lastFailureStatus = statusCode;
+        }
         if ((statusCode === 404 || statusCode === 410) && sub.id) {
           expiredSubIds.push(sub.id);
+          lastFailureHint = 'Subscription expired on this device. Turn notifications off and back on.';
+        } else if (statusCode === 401 || statusCode === 403 || /vapid|jwt/i.test(bodyText)) {
+          lastFailureHint = 'VAPID key mismatch. Turn notifications off and back on, then retest.';
+        } else if (statusCode === 400) {
+          lastFailureHint = 'Push service rejected the alert payload. Check VAPID keys.';
+        } else if (!lastFailureHint) {
+          lastFailureHint = statusCode
+            ? `Push service returned HTTP ${statusCode}.`
+            : 'Could not reach the mobile push service.';
         }
       }
     }),
@@ -426,6 +454,12 @@ export async function handlePushRequest({
       sent,
       failed,
       expiredSubIds,
+      ...(sent === 0 && failed > 0
+        ? {
+            lastFailureStatus,
+            error: lastFailureHint,
+          }
+        : {}),
     },
   };
 }

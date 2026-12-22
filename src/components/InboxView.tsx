@@ -754,8 +754,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
               data-testid="inbox-animal-buddy"
               className="group inline-flex min-h-[42px] items-center gap-2 text-left transition-colors shrink-0 sm:rounded-2xl sm:border sm:border-[#E7E3F3] sm:bg-white sm:px-2.5 sm:py-1 sm:hover:bg-[#F3F0FF]"
             >
-              <span aria-hidden="true" className="inline-flex h-[48px] w-[82px] shrink-0 items-center justify-center sm:h-[52px] sm:w-[90px]">
-                <AnimatedAnimalBuddy id={animalBuddy.id} label={animalBuddy.label} className="h-[48px] w-[82px] sm:h-[52px] sm:w-[90px]" />
+              <span aria-hidden="true" className="inline-flex h-[50px] w-[90px] shrink-0 items-center justify-center sm:h-[54px] sm:w-[98px]">
+                <AnimatedAnimalBuddy id={animalBuddy.id} label={animalBuddy.label} className="h-[50px] w-[90px] sm:h-[54px] sm:w-[98px]" />
               </span>
               <span className="hidden sm:block">
                 <span className="block text-xs font-semibold text-[#201C2B] leading-tight">

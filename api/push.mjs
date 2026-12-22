@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { handlePushRequest } from '../src/server/webPushCore.mjs';
 
 const MAX_RAW_BODY_BYTES = 32 * 1024;
@@ -8,14 +9,18 @@ let cachedFirebaseConfig;
 function resolveFirebaseConfig() {
   if (cachedFirebaseConfig !== undefined) return cachedFirebaseConfig;
   let fileCfg = {};
-  try {
-    const raw = fs.readFileSync(
-      new URL('../firebase-applet-config.json', import.meta.url),
-      'utf8',
-    );
-    fileCfg = JSON.parse(raw) || {};
-  } catch {
-    fileCfg = {};
+  const candidates = [
+    new URL('../firebase-applet-config.json', import.meta.url),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      fileCfg = JSON.parse(raw) || {};
+      if (fileCfg.projectId && fileCfg.apiKey) break;
+    } catch {
+      // Try next fallback location
+    }
   }
 
   cachedFirebaseConfig = {

@@ -1797,6 +1797,14 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   ? 'Active on this device. You will receive call and message alerts even when the app is closed or screen is locked.'
                                   : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
                       </p>
+                      {testAlertStatus && (
+                        <p
+                          role="status"
+                          className="rounded-lg border border-[#DDD7EE] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#4B3A99]"
+                        >
+                          {testAlertStatus}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>

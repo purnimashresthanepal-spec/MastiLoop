@@ -1809,8 +1809,8 @@ service cloud.firestore {
           || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
           || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
         );
-        allow list: if isVerifiedUser() && (
-          existing().ownerUid == request.auth.uid
+        allow list: if isValidId(userId) && isVerifiedUser() && (
+          request.auth.uid == userId
           || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
           || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
         );

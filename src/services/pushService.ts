@@ -301,13 +301,21 @@ export async function sendSelfTestWebPush(
       error?: string;
     };
     if (!res.ok) {
-      return { ok: false, sent: 0, error: data.error || 'Could not send test push.' };
+      return { ok: false, sent: 0, error: data.error || `Push server error (HTTP ${res.status}).` };
     }
     const sent = typeof data.sent === 'number' ? data.sent : 0;
+    const failed = typeof data.failed === 'number' ? data.failed : 0;
     return {
       ok: sent > 0,
       sent,
-      ...(sent === 0 ? { error: 'No active push subscription found for this device.' } : {}),
+      ...(sent === 0
+        ? {
+            error:
+              failed > 0
+                ? data.error || 'Push service rejected this device subscription.'
+                : 'No active push subscription found for this device. Tap Turn off then Turn on.',
+          }
+        : {}),
     };
   } catch {
     return { ok: false, sent: 0, error: 'Network error sending test push.' };
@@ -334,8 +342,18 @@ export async function sendServerWebPush(
       },
       body: JSON.stringify({ targetUid, payload }),
     });
-    if (!res.ok) return;
-    await res.json().catch(() => {});
+    const data = (await res.json().catch(() => ({}))) as {
+      sent?: number;
+      failed?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      console.warn('[MastiLoop Push] Request failed:', res.status, data.error || '');
+      return;
+    }
+    if ((data.sent ?? 0) === 0 && (data.failed ?? 0) > 0) {
+      console.warn('[MastiLoop Push] Delivery failed:', data.error || '');
+    }
   } catch {
     // Push delivery is best-effort and must never break calls or chat sends
   }

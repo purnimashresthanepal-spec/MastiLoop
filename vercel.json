@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/push.mjs": {
+      "includeFiles": "firebase-applet-config.json"
+    }
+  },
   "headers": [
     {
       "source": "/sw.js",
