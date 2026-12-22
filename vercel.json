@@ -21,6 +21,17 @@
   ],
   "rewrites": [
     {
+      "source": "/((?!api/|assets/|.*\\..*).*)",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|facebookexternalhit|Facebot|Meta-ExternalAgent|Twitterbot|TelegramBot|LinkedInBot|Slackbot|Discordbot|Instagram|Pinterest|Applebot|Signal|SkypeUriPreview|Viber).*"
+        }
+      ],
+      "destination": "/api/share"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

@@ -13,6 +13,7 @@ import {
   moderateStoryVisibility,
 } from '../../services/adminService';
 import { canPerformAdminAction, formatRelativeDateTime } from '../../utils/adminLogic';
+import { getCloudinaryVideoPosterUrl, getPlayableVideoUrl } from '../../utils/socialFeedLogic';
 import { AdminConfirmModal } from './AdminConfirmModal';
 
 interface AdminContentSectionProps {
@@ -227,7 +228,14 @@ export const AdminContentSection: React.FC<AdminContentSectionProps> = ({
                           className="h-full w-full object-cover"
                         />
                       ) : post.imageUrl && isVideo ? (
-                        <video src={post.imageUrl} className="h-full w-full object-cover" muted />
+                        <video
+                          src={getPlayableVideoUrl(post.imageUrl)}
+                          poster={getCloudinaryVideoPosterUrl(post.imageUrl) ?? undefined}
+                          className="h-full w-full object-cover"
+                          muted
+                          playsInline
+                          preload="metadata"
+                        />
                       ) : null}
                       <span
                         className={`absolute left-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${

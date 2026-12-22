@@ -73,7 +73,11 @@ import {
 } from '../../utils/musicSearch';
 import { ViralMusicPicker } from '../photo/ViralMusicPicker';
 import { playPopSound, playTapSound } from '../../utils/soundEffects';
-import { SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
+import {
+  detectVideoCodecFromBytes,
+  isLikelyBlackVideoFrame,
+  SOCIAL_LIMITS,
+} from '../../utils/socialFeedLogic';
 
 type StoryTool =
   | 'music'
@@ -157,7 +161,19 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
   const [captionText, setCaptionText] = useState(initialCaption);
-  const [videoMuted, setVideoMuted] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(true);
+  const [videoReady, setVideoReady] = useState(false);
+  const [videoPaused, setVideoPaused] = useState(false);
+  const [videoDecodeError, setVideoDecodeError] = useState(false);
+  const [videoRetryPending, setVideoRetryPending] = useState(false);
+  const [activeVideoUrl, setActiveVideoUrl] = useState<string>(videoSource?.previewUrl || '');
+  const [videoCodecInfo, setVideoCodecInfo] = useState<{
+    codecLabel: string;
+    isHevc: boolean;
+  } | null>(null);
+  const [videoErrorCode, setVideoErrorCode] = useState<number | null>(null);
+  const retriedVideoBlobUrlRef = useRef<string | null>(null);
+  const hasRetriedVideoLoadRef = useRef(false);
   const [activeTool, setActiveTool] = useState<StoryTool | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -186,7 +202,6 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   const [thumbScrubTime, setThumbScrubTime] = useState(0);
   const [editingThumbnail, setEditingThumbnail] = useState(false);
   const thumbFileInputRef = useRef<HTMLInputElement | null>(null);
-  const thumbCaptureVideoRef = useRef<HTMLVideoElement | null>(null);
   const captureReqIdRef = useRef(0);
 
   // Drag & multi-touch pinch refs
@@ -221,71 +236,280 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     };
   }, []);
 
-  const captureFrameAtTime = async (targetTime: number): Promise<ProcessedImageResult | null> => {
-    const captureVideo = thumbCaptureVideoRef.current;
-    if (!captureVideo || !videoSource) return null;
+  useEffect(() => {
+    return () => {
+      if (retriedVideoBlobUrlRef.current) {
+        URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
+        retriedVideoBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (retriedVideoBlobUrlRef.current) {
+      URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
+      retriedVideoBlobUrlRef.current = null;
+    }
+    hasRetriedVideoLoadRef.current = false;
+    setVideoRetryPending(false);
+    setVideoReady(false);
+    setVideoPaused(false);
+    setVideoDecodeError(false);
+    setVideoCodecInfo(null);
+    setVideoErrorCode(null);
+    setThumbnailResult(null);
+    setThumbnailError(null);
+    setActiveVideoUrl(videoSource?.previewUrl || '');
+  }, [videoSource?.previewUrl]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !activeVideoUrl) return;
+    el.muted = videoMuted;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        if (!el.muted) {
+          el.muted = true;
+          setVideoMuted(true);
+          el.play().catch(() => setVideoPaused(true));
+        } else {
+          setVideoPaused(true);
+        }
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideoUrl]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el) el.muted = videoMuted;
+  }, [videoMuted]);
+
+  const handleVideoLoadError = async (errCode: number | null) => {
+    setVideoErrorCode(errCode);
+    const file = videoSource?.file;
+    if (!file || hasRetriedVideoLoadRef.current) {
+      setVideoRetryPending(false);
+      setVideoDecodeError(true);
+      setVideoReady(true);
+      return;
+    }
+
+    hasRetriedVideoLoadRef.current = true;
+    setVideoRetryPending(true);
+    try {
+      // Sniff header bytes and re-wrap the File into a fresh memory-backed typed Blob.
+      // Fixes Android/Samsung content:// blob permission errors and missing/wrong MIME types.
+      const buffer = await file.arrayBuffer();
+      const detected = detectVideoCodecFromBytes(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 262_144)));
+      setVideoCodecInfo({ codecLabel: detected.codecLabel, isHevc: detected.isHevc });
+      if (detected.isHevc) {
+        // Check if this browser explicitly reports it cannot decode HEVC before retrying
+        const probe = document.createElement('video');
+        const canPlayHevc =
+          probe.canPlayType('video/mp4; codecs="hvc1"') ||
+          probe.canPlayType('video/mp4; codecs="hev1"');
+        if (!canPlayHevc) {
+          setVideoRetryPending(false);
+          setVideoDecodeError(true);
+          setVideoReady(true);
+          return;
+        }
+      }
+      const normalizedBlob = new Blob([buffer], {
+        type: detected.containerMime || 'video/mp4',
+      });
+      const retryUrl = URL.createObjectURL(normalizedBlob);
+      if (retriedVideoBlobUrlRef.current) {
+        URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
+      }
+      retriedVideoBlobUrlRef.current = retryUrl;
+      setVideoReady(false);
+      setVideoDecodeError(false);
+      setActiveVideoUrl(retryUrl);
+      setVideoRetryPending(false);
+    } catch {
+      setVideoRetryPending(false);
+      setVideoDecodeError(true);
+      setVideoReady(true);
+    }
+  };
+
+  const toggleEditorVideoPlayback = () => {
+    const el = videoRef.current;
+    if (!el || videoDecodeError) return;
+    if (el.paused) {
+      el.play()
+        .then(() => setVideoPaused(false))
+        .catch(() => setVideoPaused(true));
+    } else {
+      el.pause();
+      setVideoPaused(true);
+    }
+  };
+
+  const waitForDecodedVideoFrame = (videoEl: HTMLVideoElement): Promise<void> =>
+    new Promise((resolve) => {
+      const done = () => resolve();
+      const withRvfc = videoEl as HTMLVideoElement & {
+        requestVideoFrameCallback?: (cb: () => void) => number;
+      };
+      if (typeof withRvfc.requestVideoFrameCallback === 'function') {
+        const fallback = window.setTimeout(done, 250);
+        withRvfc.requestVideoFrameCallback(() => {
+          window.clearTimeout(fallback);
+          done();
+        });
+        return;
+      }
+      window.requestAnimationFrame(() => window.setTimeout(done, 60));
+    });
+
+  const seekCaptureVideo = (videoEl: HTMLVideoElement, targetTime: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const ensureReady = () => {
+        if (Math.abs(videoEl.currentTime - targetTime) <= 0.04 && videoEl.readyState >= 2) {
+          resolve();
+          return;
+        }
+        const timeout = window.setTimeout(() => {
+          videoEl.onseeked = null;
+          videoEl.onerror = null;
+          resolve();
+        }, 1800);
+        videoEl.onseeked = () => {
+          window.clearTimeout(timeout);
+          videoEl.onseeked = null;
+          videoEl.onerror = null;
+          resolve();
+        };
+        videoEl.onerror = () => {
+          window.clearTimeout(timeout);
+          videoEl.onseeked = null;
+          videoEl.onerror = null;
+          reject(new Error('Could not read video frame.'));
+        };
+        try {
+          videoEl.currentTime = targetTime;
+        } catch (err) {
+          window.clearTimeout(timeout);
+          videoEl.onseeked = null;
+          videoEl.onerror = null;
+          reject(err);
+        }
+      };
+
+      if (videoEl.readyState >= 2) {
+        ensureReady();
+        return;
+      }
+      const readyTimeout = window.setTimeout(ensureReady, 1500);
+      videoEl.addEventListener(
+        'loadeddata',
+        () => {
+          window.clearTimeout(readyTimeout);
+          ensureReady();
+        },
+        { once: true },
+      );
+    });
+
+  const captureCurrentVideoFrameAsBlob = async (
+    videoEl: HTMLVideoElement,
+  ): Promise<{ result: ProcessedImageResult | null; isBlack: boolean }> => {
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    if (!vw || !vh) return { result: null, isBlack: true };
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    const width = Math.max(1, Math.round(vw * scale));
+    const height = Math.max(1, Math.round(vh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { result: null, isBlack: true };
+    ctx.drawImage(videoEl, 0, 0, width, height);
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const isBlack = isLikelyBlackVideoFrame(imgData.data);
+    if (isBlack) return { result: null, isBlack: true };
+    const previewDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.84),
+    );
+    if (!blob) return { result: null, isBlack: false };
+    return {
+      result: { blob, previewDataUrl, width, height },
+      isBlack: false,
+    };
+  };
+
+  const captureFrameAtTime = async (
+    targetTime: number,
+    options?: { retryNonBlack?: boolean; skipSeek?: boolean },
+  ): Promise<ProcessedImageResult | null> => {
+    const captureVideo = videoRef.current;
+    if (!captureVideo || !videoSource || videoDecodeError) return null;
     const reqId = ++captureReqIdRef.current;
     setThumbnailBusy(true);
     setThumbnailError(null);
+    const wasPlaying = !captureVideo.paused;
     try {
-      const duration = Number.isFinite(captureVideo.duration) ? captureVideo.duration : 0;
-      const safeTime = Math.max(0, Math.min(Math.max(0, duration - 0.05), targetTime));
-      if (Math.abs(captureVideo.currentTime - safeTime) > 0.04) {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = window.setTimeout(() => {
-            captureVideo.onseeked = null;
-            resolve();
-          }, 1200);
-          captureVideo.onseeked = () => {
-            window.clearTimeout(timeout);
-            captureVideo.onseeked = null;
-            resolve();
-          };
-          captureVideo.onerror = () => {
-            window.clearTimeout(timeout);
-            captureVideo.onerror = null;
-            reject(new Error('Could not read video frame.'));
-          };
-          try {
-            captureVideo.currentTime = safeTime;
-          } catch (err) {
-            window.clearTimeout(timeout);
-            reject(err);
-          }
-        });
+      if (options?.skipSeek && captureVideo.readyState >= 2) {
+        const direct = await captureCurrentVideoFrameAsBlob(captureVideo);
+        if (reqId !== captureReqIdRef.current) return null;
+        if (direct.result && !direct.isBlack) {
+          setThumbScrubTime(captureVideo.currentTime || 0);
+          setThumbnailResult(direct.result);
+          return direct.result;
+        }
       }
-      if (reqId !== captureReqIdRef.current) return null;
-      const vw = captureVideo.videoWidth || 720;
-      const vh = captureVideo.videoHeight || 1280;
-      const maxDim = 960;
-      const scale = Math.min(1, maxDim / Math.max(vw, vh));
-      const width = Math.max(1, Math.round(vw * scale));
-      const height = Math.max(1, Math.round(vh * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      ctx.drawImage(captureVideo, 0, 0, width, height);
-      const previewDataUrl = canvas.toDataURL('image/jpeg', 0.84);
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.84),
-      );
-      if (!blob || reqId !== captureReqIdRef.current) return null;
-      const result: ProcessedImageResult = {
-        blob,
-        previewDataUrl,
-        width,
-        height,
-      };
-      setThumbnailResult(result);
-      return result;
+
+      const duration = Number.isFinite(captureVideo.duration) ? captureVideo.duration : 0;
+      const candidates = options?.retryNonBlack
+        ? Array.from(
+            new Set(
+              [
+                targetTime,
+                duration > 0.8 ? Math.min(duration - 0.1, 0.8) : 0,
+                duration > 1.8 ? Math.min(duration - 0.1, 1.8) : 0,
+                duration > 0.4 ? duration * 0.25 : 0,
+              ].map((t) => Math.max(0, Math.min(Math.max(0, duration - 0.05), t))),
+            ),
+          )
+        : [Math.max(0, Math.min(Math.max(0, duration - 0.05), targetTime))];
+
+      if (wasPlaying) captureVideo.pause();
+
+      for (const safeTime of candidates) {
+        await seekCaptureVideo(captureVideo, safeTime);
+        if (reqId !== captureReqIdRef.current) return null;
+        await waitForDecodedVideoFrame(captureVideo);
+        if (reqId !== captureReqIdRef.current) return null;
+
+        const captured = await captureCurrentVideoFrameAsBlob(captureVideo);
+        if (reqId !== captureReqIdRef.current) return null;
+        if (captured.isBlack && options?.retryNonBlack && safeTime !== candidates[candidates.length - 1]) {
+          continue;
+        }
+        if (captured.isBlack || !captured.result) {
+          return null;
+        }
+        setThumbScrubTime(safeTime);
+        setThumbnailResult(captured.result);
+        return captured.result;
+      }
+      return null;
     } catch {
       if (reqId === captureReqIdRef.current) {
         setThumbnailError('Could not capture this frame. You can upload a cover photo instead.');
       }
       return null;
     } finally {
+      if (wasPlaying && captureVideo.paused && activeTool !== 'thumbnail') {
+        captureVideo.play().catch(() => {});
+      }
       if (reqId === captureReqIdRef.current) {
         setThumbnailBusy(false);
       }
@@ -587,8 +811,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     try {
       if (videoSource) {
         let finalThumb = thumbnailResult;
-        if (!finalThumb) {
-          finalThumb = await captureFrameAtTime(thumbScrubTime || 0.2);
+        if (!finalThumb && !videoDecodeError) {
+          finalThumb = await captureFrameAtTime(thumbScrubTime || 0.25, { retryNonBlack: true });
         }
         await onShare({
           videoFile: videoSource.file,
@@ -655,6 +879,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         onClick={() => {
           setMenuOpen(false);
           setSelectedStickerId(null);
+          if (isVideoMode && !activeTool) {
+            toggleEditorVideoPlayback();
+          }
         }}
         className="relative flex-1 touch-none overflow-hidden rounded-b-[26px] bg-black"
       >
@@ -662,31 +889,77 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           <>
             <video
               ref={videoRef}
-              src={videoSource.previewUrl}
+              key={activeVideoUrl || 'empty-video'}
+              src={activeVideoUrl || undefined}
+              poster={thumbnailResult?.previewDataUrl || undefined}
               playsInline
               autoPlay
               loop
-              muted={videoMuted}
-              className="h-full w-full object-contain object-center select-none bg-black"
-            />
-            <video
-              ref={thumbCaptureVideoRef}
-              src={videoSource.previewUrl}
-              muted
-              playsInline
               preload="auto"
-              aria-hidden="true"
-              onLoadedMetadata={(e) => {
+              muted={videoMuted}
+              onLoadedData={(e) => {
+                setVideoReady(true);
+                setVideoRetryPending(false);
+                setVideoDecodeError(false);
                 const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
-                setVideoDuration(dur);
+                if (dur > 0) setVideoDuration(dur);
                 if (!thumbnailResult) {
-                  const initialT = dur > 0.5 ? 0.25 : 0;
-                  setThumbScrubTime(initialT);
-                  void captureFrameAtTime(initialT);
+                  void captureFrameAtTime(dur > 0.6 ? 0.3 : 0, {
+                    skipSeek: true,
+                    retryNonBlack: true,
+                  });
                 }
               }}
-              className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px opacity-0"
+              onCanPlay={() => setVideoReady(true)}
+              onPlay={() => setVideoPaused(false)}
+              onPause={() => setVideoPaused(true)}
+              onError={(e) => {
+                const code = e.currentTarget.error?.code ?? null;
+                void handleVideoLoadError(code);
+              }}
+              className="h-full w-full object-contain object-center select-none bg-black"
             />
+            {(!videoReady || videoRetryPending) && !videoDecodeError && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/40 text-white/85"
+              >
+                <Loader2 className="h-8 w-8 animate-spin text-white" />
+                <span className="text-xs font-medium">Loading video preview…</span>
+              </div>
+            )}
+            {videoReady && !videoRetryPending && videoPaused && !videoDecodeError && !activeTool && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+              >
+                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs shadow-lg">
+                  <Play className="h-7 w-7 fill-white translate-x-0.5" />
+                </span>
+              </div>
+            )}
+            {videoDecodeError && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center">
+                <div className="max-w-xs space-y-2 rounded-2xl border border-white/15 bg-black/75 p-4 backdrop-blur-md">
+                  <p className="text-sm font-semibold text-white">Preview unavailable on this browser</p>
+                  <p className="text-xs font-medium text-[#C6B8FF]">
+                    {videoCodecInfo?.codecLabel || videoSource.file.type || 'Video'} ·{' '}
+                    {(videoSource.file.size / (1024 * 1024)).toFixed(1)} MB
+                    {videoErrorCode ? ` (code ${videoErrorCode})` : ''}
+                  </p>
+                  <p className="text-xs leading-relaxed text-white/75">
+                    {videoCodecInfo?.isHevc
+                      ? 'This video is saved in HEVC (H.265), which Chrome cannot preview locally. Tap Share to upload — it will convert automatically to MP4.'
+                      : 'This video format cannot be previewed directly here, but you can still tap Share — it will be converted automatically after upload.'}
+                  </p>
+                  {videoCodecInfo?.isHevc && (
+                    <p className="text-[11px] leading-snug text-white/55">
+                      Tip: In camera settings, turn off “High efficiency videos” for instant preview next time.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         ) : (
           <img

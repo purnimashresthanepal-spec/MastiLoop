@@ -6,11 +6,15 @@ import {
   buildPostShareChatMessage,
   buildReelShareChatMessage,
   buildStoryReplyChatMessage,
+  detectVideoCodecFromBytes,
   extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
   filterReelPosts,
   formatRelativeTime,
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
+  isLikelyBlackVideoFrame,
   isStatusExpired,
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
@@ -194,7 +198,7 @@ test('formatRelativeTime and buildPostShareChatMessage produce clean labels', ()
 });
 
 test('isVideoPostMedia detects uploaded videos cleanly without flagging photos', () => {
-  assert.equal(MAX_POST_VIDEO_BYTES, 3 * 1024 * 1024);
+  assert.equal(MAX_POST_VIDEO_BYTES, 50 * 1024 * 1024);
   assert.equal(isVideoPostMedia('https://res.cloudinary.com/demo/video/upload/v1/chat_videos/a.mp4'), true);
   assert.equal(isVideoPostMedia('https://example.com/clip.webm?token=1', null), true);
   assert.equal(isVideoPostMedia('data:video/mp4;base64,AAAA', null), true);
@@ -314,3 +318,56 @@ test('video thumbnail caption helpers and shared link parser stay within Firesto
   assert.equal(parsed?.displayText, 'Shared a Reel from Maya: "Evening walk"');
   assert.equal(parseSharedPostLinkFromText('Just saying hi!'), null);
 });
+
+test('getPlayableVideoUrl, getCloudinaryVideoPosterUrl, and isLikelyBlackVideoFrame prevent black previews', () => {
+  const movUrl =
+    'https://res.cloudinary.com/demo/video/upload/v1730000000/mastiloop/chat_videos/u1/clip_1.mov';
+  const playable = getPlayableVideoUrl(movUrl);
+  assert.equal(
+    playable,
+    'https://res.cloudinary.com/demo/video/upload/f_mp4,vc_h264,q_auto/v1730000000/mastiloop/chat_videos/u1/clip_1.mp4',
+  );
+  // Idempotent on already transformed URLs
+  assert.equal(getPlayableVideoUrl(playable), playable);
+  // Leaves local blob and non-Cloudinary URLs untouched
+  assert.equal(getPlayableVideoUrl('blob:https://app.local/abc'), 'blob:https://app.local/abc');
+  assert.equal(getPlayableVideoUrl('https://cdn.example.com/a.mp4'), 'https://cdn.example.com/a.mp4');
+
+  // Smart poster skips existing transforms and outputs JPG
+  assert.equal(
+    getCloudinaryVideoPosterUrl(playable),
+    'https://res.cloudinary.com/demo/video/upload/so_auto,f_jpg,q_auto,w_720/v1730000000/mastiloop/chat_videos/u1/clip_1.jpg',
+  );
+  assert.equal(getCloudinaryVideoPosterUrl('blob:https://app.local/abc'), null);
+
+  // Black frame detector flags pure-black or transparent buffers, passes real frames
+  assert.equal(isLikelyBlackVideoFrame(new Uint8ClampedArray([0, 0, 0, 255, 2, 2, 2, 255])), true);
+  assert.equal(isLikelyBlackVideoFrame(new Uint8ClampedArray([0, 0, 0, 0, 0, 0, 0, 0])), true);
+  assert.equal(isLikelyBlackVideoFrame(new Uint8ClampedArray([120, 80, 40, 255, 140, 90, 50, 255])), false);
+});
+
+test('detectVideoCodecFromBytes accurately detects HEVC, H.264, AV1, and WebM headers', () => {
+  const enc = (str: string) => Uint8Array.from(str.split('').map((ch) => ch.charCodeAt(0)));
+  assert.deepEqual(detectVideoCodecFromBytes(enc('\x00\x00\x00\x18ftypisom\x00\x00\x00\x00hvc1')), {
+    containerMime: 'video/mp4',
+    codecLabel: 'HEVC (H.265)',
+    isHevc: true,
+  });
+  assert.deepEqual(detectVideoCodecFromBytes(enc('\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00avc1')), {
+    containerMime: 'video/mp4',
+    codecLabel: 'H.264 (MP4)',
+    isHevc: false,
+  });
+  assert.deepEqual(detectVideoCodecFromBytes(enc('\x00\x00\x00\x18ftypisom\x00\x00\x00\x00av01')), {
+    containerMime: 'video/mp4',
+    codecLabel: 'AV1 (MP4)',
+    isHevc: false,
+  });
+  const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0, ...enc('V_VP9')]);
+  assert.deepEqual(detectVideoCodecFromBytes(webmBytes), {
+    containerMime: 'video/webm',
+    codecLabel: 'VP9 (WebM)',
+    isHevc: false,
+  });
+});
+

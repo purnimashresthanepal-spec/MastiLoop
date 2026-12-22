@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
-  Copy,
   Edit3,
   Film,
   Flag,
@@ -28,6 +27,8 @@ import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploa
 import {
   extractThumbnailFromCaption,
   formatRelativeTime,
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
@@ -46,6 +47,7 @@ import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 import { PostMusicPill } from './PostMusicPill';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface SocialFeedSectionProps {
   profile: UserProfile;
@@ -157,7 +159,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
 
   // Share modal state
   const [sharePost, setSharePost] = useState<SocialPost | null>(null);
-  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   // Saved / bookmarked posts & feed filter (Instagram-style)
   const [savedPostIds, setSavedPostIds] = useState<string[]>(() => {
@@ -218,21 +219,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     }
   };
 
-  const handleCopyPostLink = async (post: SocialPost) => {
-    const url =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/?post=${encodeURIComponent(post.id)}`
-        : '';
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedShareLink(true);
-      window.setTimeout(() => setCopiedShareLink(false), 1800);
-    } catch {
-      setCopiedShareLink(false);
-    }
-  };
-
   useEffect(() => {
     if (!isLiveMode || !openCommentsPostId) return;
     const unsub = subscribeToPostComments(openCommentsPostId, (comments) => {
@@ -260,7 +246,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
       if (file.size > MAX_POST_VIDEO_BYTES) {
         input.value = '';
         setComposerError(
-          'Video is too large (max 3 MB). Please choose a shorter clip (about 5–10 seconds).',
+          'Video is too large (max 50 MB). Please choose a shorter or compressed clip.',
         );
         return;
       }
@@ -624,15 +610,22 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                 {isVideoPostMedia(post.imageUrl, post.storagePath) ? (
                   <div className="relative bg-black">
                     <video
-                      src={post.imageUrl}
+                      src={getPlayableVideoUrl(post.imageUrl)}
                       poster={
                         post.thumbnailUrl ||
                         extractThumbnailFromCaption(post.caption).thumbnailUrl ||
+                        getCloudinaryVideoPosterUrl(post.imageUrl) ||
                         undefined
                       }
                       controls
                       playsInline
                       preload={appSettings.dataSaver ? 'none' : 'metadata'}
+                      onError={(e) => {
+                        if (e.currentTarget.currentSrc !== post.imageUrl && e.currentTarget.dataset.rawFallback !== '1') {
+                          e.currentTarget.dataset.rawFallback = '1';
+                          e.currentTarget.src = post.imageUrl;
+                        }
+                      }}
                       aria-label={cleanCaption || post.caption || `Video shared by ${post.authorName}`}
                       className="max-h-[640px] w-full bg-black object-contain"
                     />
@@ -817,7 +810,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setCopiedShareLink(false);
                           setSharePost(post);
                         }}
                         aria-label="Share post"
@@ -904,94 +896,15 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
         </div>
       )}
 
-      {/* Share-to-friend modal */}
+      {/* Share modal with native mobile apps (FB, Instagram, WhatsApp, Telegram) + friends */}
       {sharePost && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/45 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="share-post-title"
-        >
-          <div className="w-full max-w-md rounded-[20px] border border-[#E7E3F3] bg-white p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 id="share-post-title" className="font-display text-lg font-semibold text-[#201C2B]">
-                  Share with a friend
-                </h3>
-                <p className="text-xs text-[#716D7D]">
-                  Send {sharePost.authorName}’s post to a MastiLoop chat
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSharePost(null)}
-                aria-label="Close share dialog"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handleCopyPostLink(sharePost)}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
-            >
-              {copiedShareLink ? (
-                <>
-                  <Check className="h-4 w-4 text-[#2BAE7B]" aria-hidden="true" />
-                  Link copied!
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-                  Copy post link
-                </>
-              )}
-            </button>
-
-            {friends.length === 0 ? (
-              <p className="rounded-xl bg-[#F8F7FC] p-4 text-center text-sm text-[#716D7D]">
-                Add friends first to share posts directly in Inbox.
-              </p>
-            ) : (
-              <div className="max-h-64 divide-y divide-[#F1EEF8] overflow-y-auto rounded-2xl border border-[#E7E3F3]">
-                {friends.map((friend) => (
-                  <div key={friend.id} className="flex items-center justify-between gap-3 p-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Avatar
-                        initials={friend.initials}
-                        color={friend.avatarColor}
-                        photoUrl={friend.photoURL}
-                        size="sm"
-                        shape="circle"
-                        alt={friend.name}
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#201C2B]">
-                          {friend.name}
-                        </p>
-                        <p className="truncate text-xs text-[#716D7D]">
-                          {friend.regionLabel}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void onSharePostToPerson(sharePost, friend);
-                        setSharePost(null);
-                      }}
-                      className="min-h-[38px] rounded-xl bg-[#6C4CF1] px-3.5 text-xs font-semibold text-white hover:bg-[#5738DB]"
-                    >
-                      Send
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <ShareSheetModal
+          post={sharePost}
+          isReel={isVideoPostMedia(sharePost.imageUrl, sharePost.storagePath)}
+          friends={friends}
+          onShareToFriend={onSharePostToPerson}
+          onClose={() => setSharePost(null)}
+        />
       )}
     </section>
   );

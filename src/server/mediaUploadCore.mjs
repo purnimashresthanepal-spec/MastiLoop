@@ -11,6 +11,7 @@ export const ALLOWED_UPLOAD_FOLDERS = [
 ];
 export const CLOUDINARY_PUBLIC_PREFIX = 'mastiloop';
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB decoded (fits under Vercel 4.5 MB body cap after base64)
+export const MAX_DIRECT_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct-to-Cloudinary signed video upload (bypasses Vercel 4.5 MB body cap)
 export const MAX_DOWNLOAD_URL_LENGTH = 512;
 export const MAX_STORAGE_PATH_LENGTH = 256;
 
@@ -674,6 +675,51 @@ export async function handleUploadRequest({
     return {
       status: 200,
       json: { ok: true, deleted: resultStatus === 'ok' },
+    };
+  }
+
+  // POST signed direct video upload ticket (bypasses Vercel 4.5 MB body limit so videos up to 50 MB upload directly to Cloudinary)
+  if (safeBody.action === 'sign-video-upload') {
+    const folder = String(safeBody.folder || 'chat_videos').trim();
+    if (folder !== 'chat_videos') {
+      return {
+        status: 400,
+        json: { error: 'Direct video signing is only allowed for video uploads.' },
+      };
+    }
+    let publicId;
+    try {
+      publicId = buildCloudinaryPublicId(folder, authCheck.uid, safeBody.docId);
+    } catch (err) {
+      return {
+        status: 400,
+        json: { error: err instanceof Error ? err.message : 'Invalid upload parameters.' },
+      };
+    }
+    const storagePath = `cloudinary:${publicId}`;
+    if (storagePath.length > MAX_STORAGE_PATH_LENGTH) {
+      return { status: 400, json: { error: 'Upload identifier is too long.' } };
+    }
+    const signParams = {
+      overwrite: 'true',
+      public_id: publicId,
+      timestamp,
+    };
+    const signature = signCloudinaryParams(signParams, cfg.apiSecret);
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/video/upload`,
+        apiKey: cfg.apiKey,
+        cloudName: cfg.cloudName,
+        publicId,
+        storagePath,
+        timestamp,
+        overwrite: 'true',
+        signature,
+        maxBytes: MAX_DIRECT_VIDEO_BYTES,
+      },
     };
   }
 

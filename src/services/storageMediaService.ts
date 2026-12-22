@@ -539,8 +539,10 @@ export async function uploadChatVideoToStorage(params: {
   if (!params.file || params.file.size === 0) {
     throw new Error('Selected video appears empty. Please try another clip.');
   }
-  if (params.file.size > 3 * 1024 * 1024) {
-    throw new Error('Video is too large (max 3 MB). Please choose or record a shorter clip (about 5–10 seconds).');
+  const maxBytes = 50 * 1024 * 1024;
+  if (params.file.size > maxBytes) {
+    const sizeMb = (params.file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`Video is ${sizeMb} MB (max 50 MB). Please choose or trim a slightly shorter clip.`);
   }
 
   const safeId =
@@ -548,21 +550,20 @@ export async function uploadChatVideoToStorage(params: {
       .replace(/[^a-zA-Z0-9_-]/g, '')
       .slice(0, 96) || `vid_${Date.now()}`;
 
-  const [idToken, rawDataUrl] = await Promise.all([
-    currentUser.getIdToken(),
-    blobToPreviewDataUrl(params.file),
-  ]);
+  const idToken = await currentUser.getIdToken();
 
-  let response: Response;
+  // Preferred path: request a tiny signed ticket from /api/upload and stream raw binary straight to Cloudinary
+  // (bypasses Vercel's 4.5 MB body limit and removes base64 overhead).
+  let signResponse: Response;
   try {
-    response = await fetch('/api/upload', {
+    signResponse = await fetch('/api/upload', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({
-        videoDataUrl: rawDataUrl,
+        action: 'sign-video-upload',
         folder: 'chat_videos',
         docId: safeId,
       }),
@@ -571,23 +572,102 @@ export async function uploadChatVideoToStorage(params: {
     throw new Error('Could not reach the server to upload your video. Check your connection.');
   }
 
-  let payload: { downloadUrl?: unknown; storagePath?: unknown; error?: unknown } | null = null;
-  try {
-    payload = (await response.json()) as {
-      downloadUrl?: unknown;
-      storagePath?: unknown;
-      error?: unknown;
-    };
-  } catch {
-    payload = null;
+  const signPayload = (await signResponse.json().catch(() => null)) as {
+    ok?: boolean;
+    uploadUrl?: unknown;
+    apiKey?: unknown;
+    publicId?: unknown;
+    storagePath?: unknown;
+    timestamp?: unknown;
+    overwrite?: unknown;
+    signature?: unknown;
+    error?: unknown;
+  } | null;
+
+  if (!signResponse.ok) {
+    const serverError =
+      signPayload && typeof signPayload.error === 'string' ? signPayload.error.trim() : '';
+    throw new Error(serverError || 'Could not prepare video upload right now.');
   }
 
+  if (
+    signPayload &&
+    typeof signPayload.uploadUrl === 'string' &&
+    typeof signPayload.apiKey === 'string' &&
+    typeof signPayload.publicId === 'string' &&
+    typeof signPayload.storagePath === 'string' &&
+    typeof signPayload.signature === 'string' &&
+    signPayload.uploadUrl.startsWith('https://api.cloudinary.com/')
+  ) {
+    const formData = new FormData();
+    formData.append('file', params.file);
+    formData.append('api_key', signPayload.apiKey);
+    formData.append('timestamp', String(signPayload.timestamp ?? ''));
+    formData.append('public_id', signPayload.publicId);
+    formData.append('overwrite', String(signPayload.overwrite ?? 'true'));
+    formData.append('signature', signPayload.signature);
+
+    let cloudRes: Response;
+    try {
+      cloudRes = await fetch(signPayload.uploadUrl, {
+        method: 'POST',
+        body: formData,
+      });
+    } catch {
+      throw new Error('Video upload failed or lost connection. Please try again.');
+    }
+
+    const cloudJson = (await cloudRes.json().catch(() => null)) as {
+      secure_url?: unknown;
+      error?: { message?: unknown };
+    } | null;
+
+    if (!cloudRes.ok) {
+      const providerMsg =
+        typeof cloudJson?.error?.message === 'string'
+          ? cloudJson.error.message.trim().slice(0, 180)
+          : '';
+      throw new Error(providerMsg ? `Video upload failed: ${providerMsg}` : 'Could not upload your video right now.');
+    }
+
+    const downloadUrl =
+      typeof cloudJson?.secure_url === 'string' ? cloudJson.secure_url.trim() : '';
+    if (!downloadUrl.startsWith('https://res.cloudinary.com/') || downloadUrl.length > 512) {
+      throw new Error('Video hosting returned an unexpected URL.');
+    }
+    return {
+      downloadUrl,
+      storagePath: signPayload.storagePath,
+    };
+  }
+
+  // Fallback for older servers without sign-video-upload (clips <= 3 MB only)
+  if (params.file.size > 3 * 1024 * 1024) {
+    throw new Error('Direct video upload is not available on this server yet. Redeploy to enable videos up to 50 MB.');
+  }
+  const rawDataUrl = await blobToPreviewDataUrl(params.file);
+  const response = await fetch('/api/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      videoDataUrl: rawDataUrl,
+      folder: 'chat_videos',
+      docId: safeId,
+    }),
+  });
+  const payload = (await response.json().catch(() => null)) as {
+    downloadUrl?: unknown;
+    storagePath?: unknown;
+    error?: unknown;
+  } | null;
   if (!response.ok) {
     const serverError =
       payload && typeof payload.error === 'string' ? payload.error.trim() : '';
     throw new Error(serverError || 'Could not upload your video right now.');
   }
-
   const downloadUrl =
     payload && typeof payload.downloadUrl === 'string' ? payload.downloadUrl.trim() : '';
   const storagePath =

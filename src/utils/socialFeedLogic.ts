@@ -23,7 +23,7 @@ export const SOCIAL_LIMITS = {
   COMMENTS_PAGE_SIZE: 30,
 } as const;
 
-export const MAX_POST_VIDEO_BYTES = 3 * 1024 * 1024;
+export const MAX_POST_VIDEO_BYTES = 50 * 1024 * 1024;
 
 export function isVideoPostMedia(url?: string | null, storagePath?: string | null): boolean {
   const path = (storagePath ?? '').toLowerCase();
@@ -374,3 +374,130 @@ export function parseSharedPostLinkFromText(text: string | undefined | null): {
   const displayText = raw.replace(url, '').replace(/\s+\n/g, '\n').trim();
   return { postId, isReel, url, displayText };
 }
+
+const CLOUDINARY_VIDEO_UPLOAD_REGEX =
+  /^(https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\/)(.+)$/i;
+
+/**
+ * Ensures Cloudinary video URLs deliver browser-safe H.264/MP4 streams so iPhone .MOV / HEVC
+ * recordings do not render as a black screen on Chrome, Android, or Windows browsers.
+ * Leaves local blob:, data:, and non-Cloudinary URLs untouched.
+ */
+export function getPlayableVideoUrl(url?: string | null): string {
+  const src = (url ?? '').trim();
+  if (!src || /^(blob:|data:)/i.test(src)) return src;
+  const match = src.match(CLOUDINARY_VIDEO_UPLOAD_REGEX);
+  if (!match) return src;
+  const [, prefix, rest] = match;
+  const firstSegment = rest.split('/')[0] ?? '';
+  if (!/^v\d+$/i.test(firstSegment) && /(^|,)(f|vc|q|so|w|h|c|e|br)_/i.test(firstSegment)) {
+    return src;
+  }
+  const [pathPart, suffix = ''] = rest.split(/([?#].*)/, 2);
+  const normalizedPath = pathPart.replace(/\.(mov|hevc|qt|3gp|3g2|m4v|mkv)$/i, '.mp4');
+  return `${prefix}f_mp4,vc_h264,q_auto/${normalizedPath}${suffix}`;
+}
+
+/**
+ * Generates a crisp non-black JPEG poster frame URL directly from a Cloudinary video URL
+ * using Cloudinary's smart offset (`so_auto`). Returns null for blob:/data:/non-Cloudinary URLs.
+ */
+export function getCloudinaryVideoPosterUrl(url?: string | null): string | null {
+  const src = (url ?? '').trim();
+  if (!src || /^(blob:|data:)/i.test(src)) return null;
+  const match = src.match(CLOUDINARY_VIDEO_UPLOAD_REGEX);
+  if (!match) return null;
+  const [, prefix, rest] = match;
+  const [pathOnly] = rest.split(/[?#]/, 1);
+  const vIdx = pathOnly.search(/(?:^|\/)v\d+\//);
+  const mIdx = pathOnly.indexOf('mastiloop/');
+  let targetPath = pathOnly;
+  if (vIdx !== -1) {
+    targetPath = pathOnly.slice(vIdx).replace(/^\//, '');
+  } else if (mIdx !== -1) {
+    targetPath = pathOnly.slice(mIdx);
+  }
+  const jpgPath = `${targetPath.replace(/\.(mp4|webm|mov|m4v|3gp|3g2|hevc|qt|mkv|ogg)$/i, '')}.jpg`;
+  return `${prefix}so_auto,f_jpg,q_auto,w_720/${jpgPath}`;
+}
+
+/**
+ * Detects blank / solid-black video frames captured before a decoder outputs a real image
+ * so the app never saves a pure-black thumbnail poster.
+ */
+export function isLikelyBlackVideoFrame(pixels: Uint8ClampedArray | number[]): boolean {
+  if (!pixels || pixels.length < 4) return true;
+  const totalPixels = Math.floor(pixels.length / 4);
+  if (totalPixels === 0) return true;
+  const step = Math.max(1, Math.floor(totalPixels / 256));
+  let sumLuma = 0;
+  let maxLuma = 0;
+  let sampled = 0;
+  let opaqueCount = 0;
+  for (let i = 0; i < totalPixels; i += step) {
+    const idx = i * 4;
+    const r = pixels[idx] ?? 0;
+    const g = pixels[idx + 1] ?? 0;
+    const b = pixels[idx + 2] ?? 0;
+    const a = pixels[idx + 3] ?? 255;
+    if (a > 16) opaqueCount += 1;
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    sumLuma += luma;
+    if (luma > maxLuma) maxLuma = luma;
+    sampled += 1;
+  }
+  if (opaqueCount === 0) return true;
+  const avgLuma = sumLuma / Math.max(1, sampled);
+  return avgLuma < 8 && maxLuma < 18;
+}
+
+/**
+ * Inspects the leading bytes of a video file (first ~256 KB) to detect container MIME type
+ * and common video codecs (e.g., HEVC/H.265 from Samsung/iPhone cameras) without decoding.
+ */
+export function detectVideoCodecFromBytes(bytes: Uint8Array): {
+  containerMime: string;
+  codecLabel: string;
+  isHevc: boolean;
+} {
+  if (!bytes || bytes.length < 12) {
+    return { containerMime: 'video/mp4', codecLabel: 'Video', isHevc: false };
+  }
+  const isEbml =
+    bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  const scanLen = Math.min(bytes.length, 262_144);
+  let text = '';
+  for (let i = 0; i < scanLen; i += 1) {
+    const c = bytes[i];
+    text += c >= 32 && c <= 126 ? String.fromCharCode(c) : ' ';
+  }
+
+  if (isEbml) {
+    if (text.includes('V_VP9')) {
+      return { containerMime: 'video/webm', codecLabel: 'VP9 (WebM)', isHevc: false };
+    }
+    if (text.includes('V_AV1')) {
+      return { containerMime: 'video/webm', codecLabel: 'AV1 (WebM)', isHevc: false };
+    }
+    return { containerMime: 'video/webm', codecLabel: 'WebM', isHevc: false };
+  }
+
+  if (/\b(hvc1|hev1|dvh1|dvhe)\b/.test(text) || text.includes('hvc1') || text.includes('hev1')) {
+    return { containerMime: 'video/mp4', codecLabel: 'HEVC (H.265)', isHevc: true };
+  }
+  if (text.includes('av01')) {
+    return { containerMime: 'video/mp4', codecLabel: 'AV1 (MP4)', isHevc: false };
+  }
+  if (text.includes('vp09')) {
+    return { containerMime: 'video/webm', codecLabel: 'VP9', isHevc: false };
+  }
+  if (text.includes('avc1') || text.includes('avc3')) {
+    return { containerMime: 'video/mp4', codecLabel: 'H.264 (MP4)', isHevc: false };
+  }
+  if (text.slice(4, 16).includes('ftyp')) {
+    return { containerMime: 'video/mp4', codecLabel: 'MP4', isHevc: false };
+  }
+  return { containerMime: 'video/mp4', codecLabel: 'Video', isHevc: false };
+}
+
+

@@ -9,6 +9,10 @@ import { createTurnService } from './src/server/turnServer.ts';
 import { handleUploadRequest } from './src/server/mediaUploadCore.mjs';
 import { handlePhotoAiRequest } from './src/server/photoAiCore.mjs';
 import { generateServerVapidKeys, handlePushRequest } from './src/server/webPushCore.mjs';
+import {
+  handleSharePreviewRequest,
+  isSocialCrawlerUserAgent,
+} from './src/server/sharePreviewCore.mjs';
 
 dotenv.config();
 
@@ -666,6 +670,42 @@ async function startServer() {
       activeChannels: channels.size,
       activeRelays: relayChannels.size,
     });
+  });
+
+  app.get('/api/share', (req, res) => {
+    const result = handleSharePreviewRequest({
+      headers: req.headers,
+      query: req.query as Record<string, unknown>,
+      url: req.originalUrl || req.url,
+      env: process.env,
+    });
+    for (const [key, value] of Object.entries(result.headers)) {
+      res.setHeader(key, value);
+    }
+    res.status(result.status).send(result.html);
+  });
+
+  // Serve rich absolute-URL OpenGraph logo cards when social crawlers fetch root/post/reel links
+  app.use((req, res, next) => {
+    if (
+      req.method === 'GET' &&
+      !req.path.startsWith('/api/') &&
+      !/\.[a-zA-Z0-9]+$/.test(req.path) &&
+      isSocialCrawlerUserAgent(String(req.headers['user-agent'] || ''))
+    ) {
+      const result = handleSharePreviewRequest({
+        headers: req.headers,
+        query: req.query as Record<string, unknown>,
+        url: req.originalUrl || req.url,
+        env: process.env,
+      });
+      for (const [key, value] of Object.entries(result.headers)) {
+        res.setHeader(key, value);
+      }
+      res.status(result.status).send(result.html);
+      return;
+    }
+    next();
   });
 
   app.get('/api/calls/channels/:channelId', (req, res) => {

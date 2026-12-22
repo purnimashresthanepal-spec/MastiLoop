@@ -9,6 +9,7 @@ import {
   getCloudinaryConfig,
   handleUploadRequest,
   isOwnedCloudinaryPublicId,
+  MAX_DIRECT_VIDEO_BYTES,
   MAX_UPLOAD_BYTES,
   parseAudioDataInput,
   parseImageDataInput,
@@ -311,3 +312,65 @@ test('audio magic-byte validation and signed voice upload route to Cloudinary /v
   assert.equal(res.json?.storagePath, 'cloudinary:mastiloop/voices/owner_1/voice_1');
   assert.match(urls[1], /\/video\/upload$/);
 });
+
+test('sign-video-upload returns signed direct Cloudinary ticket bound to verified UID without leaking secret', async () => {
+  const validTicketRes = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    nowMs: 1700000000000,
+    body: {
+      action: 'sign-video-upload',
+      folder: 'chat_videos',
+      uid: 'spoofed_uid',
+      docId: 'vid_42',
+    },
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+
+  assert.equal(validTicketRes.status, 200);
+  assert.equal(validTicketRes.json?.ok, true);
+  assert.equal(validTicketRes.json?.maxBytes, MAX_DIRECT_VIDEO_BYTES);
+  assert.equal(MAX_DIRECT_VIDEO_BYTES, 50 * 1024 * 1024);
+  assert.equal(
+    validTicketRes.json?.uploadUrl,
+    'https://api.cloudinary.com/v1_1/demo-cloud/video/upload',
+  );
+  assert.equal(validTicketRes.json?.publicId, 'mastiloop/chat_videos/owner_1/vid_42');
+  assert.equal(
+    validTicketRes.json?.storagePath,
+    'cloudinary:mastiloop/chat_videos/owner_1/vid_42',
+  );
+  assert.equal(
+    validTicketRes.json?.signature,
+    signCloudinaryParams(
+      {
+        overwrite: 'true',
+        public_id: 'mastiloop/chat_videos/owner_1/vid_42',
+        timestamp: 1700000000,
+      },
+      TEST_ENV.CLOUDINARY_API_SECRET,
+    ),
+  );
+  assert.equal(
+    JSON.stringify(validTicketRes.json).includes(TEST_ENV.CLOUDINARY_API_SECRET),
+    false,
+  );
+
+  // Non-chat_videos folder must be rejected
+  const wrongFolderRes = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    body: {
+      action: 'sign-video-upload',
+      folder: 'posts',
+      docId: 'vid_42',
+    },
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+  assert.equal(wrongFolderRes.status, 400);
+});
+

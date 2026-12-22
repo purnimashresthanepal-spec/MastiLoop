@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   Film,
   Flag,
   Globe,
@@ -35,6 +34,8 @@ import {
   extractThumbnailFromCaption,
   filterReelPosts,
   formatRelativeTime,
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
   SAVED_POSTS_STORAGE_KEY,
@@ -52,6 +53,7 @@ import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
 import { PostMusicPill } from './PostMusicPill';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface ReelsViewProps {
   profile: UserProfile;
@@ -132,6 +134,20 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   const [captionExpanded, setCaptionExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [useRawVideoFallback, setUseRawVideoFallback] = useState(false);
+
+  const playableVideoUrl = useMemo(
+    () => (useRawVideoFallback ? reel.imageUrl : getPlayableVideoUrl(reel.imageUrl)),
+    [reel.imageUrl, useRawVideoFallback],
+  );
+  const reelPosterUrl = useMemo(
+    () =>
+      reel.thumbnailUrl ||
+      extractThumbnailFromCaption(reel.caption).thumbnailUrl ||
+      getCloudinaryVideoPosterUrl(reel.imageUrl) ||
+      undefined,
+    [reel.imageUrl, reel.thumbnailUrl, reel.caption],
+  );
 
   const { cleanCaption: cleanedCaption, label: musicLabel } = useMemo(
     () => extractMusicTagFromCaption(reel.caption),
@@ -261,16 +277,17 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black select-none">
       <video
         ref={videoRef}
-        src={reel.imageUrl}
-        poster={
-          reel.thumbnailUrl ||
-          extractThumbnailFromCaption(reel.caption).thumbnailUrl ||
-          undefined
-        }
+        src={playableVideoUrl}
+        poster={reelPosterUrl}
         loop
         playsInline
         muted={isMuted}
-        preload={dataSaver ? 'none' : 'metadata'}
+        preload={dataSaver ? 'none' : isActive ? 'auto' : 'metadata'}
+        onError={() => {
+          if (!useRawVideoFallback && playableVideoUrl !== reel.imageUrl) {
+            setUseRawVideoFallback(true);
+          }
+        }}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           if (el.duration > 0 && Number.isFinite(el.duration)) {
@@ -598,8 +615,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const [commentBusy, setCommentBusy] = useState(false);
 
   const [shareReel, setShareReel] = useState<SocialPost | null>(null);
-  const [shareBusyId, setShareBusyId] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
 
   const allReels = useMemo(() => filterReelPosts(posts), [posts]);
   const savedReelCount = useMemo(
@@ -757,7 +772,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     if (file.size > MAX_POST_VIDEO_BYTES) {
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
       setUploadError(
-        `This clip is ${sizeMb} MB. Please pick a short Reel under 3 MB so it uploads cleanly.`,
+        `This clip is ${sizeMb} MB. Please pick a Reel under 50 MB so it uploads cleanly.`,
       );
       return;
     }
@@ -768,22 +783,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     const previewUrl = URL.createObjectURL(file);
     activePreviewUrlRef.current = previewUrl;
     setEditorVideoSource({ file, previewUrl });
-  };
-
-  const handleCopyReelLink = async (reel: SocialPost) => {
-    const url = `${window.location.origin}${window.location.pathname}?reel=${encodeURIComponent(reel.id)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = url;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 2000);
   };
 
   const commentsReel = commentsReelId
@@ -888,7 +887,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
             <p className="text-sm leading-relaxed text-white/70">
               {filterMode === 'saved'
                 ? 'Tap the bookmark icon on any Reel to keep it right here.'
-                : 'Upload a short video clip (under 3 MB), add music, stickers, or captions, and share it with everyone.'}
+                : 'Upload a video clip (under 50 MB), add music, stickers, or captions, and share it with everyone.'}
             </p>
           </div>
           {filterMode === 'saved' ? (
@@ -966,7 +965,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                     setCommentsReelId(reel.id);
                   }}
                   onOpenShare={() => {
-                    setCopiedLink(false);
                     setShareReel(reel);
                   }}
                   onDelete={() => onDeletePost(reel)}
@@ -1081,94 +1079,15 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         />
       )}
 
-      {/* Share Reel modal */}
+      {/* Share Reel modal with native mobile apps (FB, Instagram, WhatsApp, Telegram) + friends */}
       {shareReel && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-4 backdrop-blur-xs sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Share reel"
-          onClick={() => setShareReel(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl border border-[#E7E3F3] bg-white p-5 text-[#201C2B] shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold">Share Reel</h2>
-              <button
-                type="button"
-                onClick={() => setShareReel(null)}
-                aria-label="Close share dialog"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full hover:bg-[#F3F0FF]"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handleCopyReelLink(shareReel)}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
-            >
-              {copiedLink ? (
-                <>
-                  <Check className="h-4 w-4 text-[#175B40]" aria-hidden="true" />
-                  Link copied!
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-                  Copy Reel link
-                </>
-              )}
-            </button>
-
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-[#716D7D]">Send to a friend</p>
-              {friends.length === 0 ? (
-                <p className="rounded-2xl bg-[#F8F7FC] p-4 text-center text-sm text-[#716D7D]">
-                  Connect with friends to send Reels directly in chat.
-                </p>
-              ) : (
-                <div className="max-h-60 divide-y divide-[#F1EEF8] overflow-y-auto rounded-2xl border border-[#E7E3F3]">
-                  {friends.map((friend) => (
-                    <div key={friend.id} className="flex items-center justify-between gap-3 p-3">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Avatar
-                          initials={friend.initials}
-                          color={friend.avatarColor}
-                          photoUrl={friend.photoURL}
-                          size="sm"
-                          alt={friend.name}
-                        />
-                        <span className="truncate text-sm font-semibold text-[#201C2B]">
-                          {friend.name}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={shareBusyId === friend.id}
-                        onClick={async () => {
-                          setShareBusyId(friend.id);
-                          try {
-                            await onSharePostToPerson(shareReel, friend);
-                            setShareReel(null);
-                          } finally {
-                            setShareBusyId(null);
-                          }
-                        }}
-                        className="min-h-[38px] rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
-                      >
-                        {shareBusyId === friend.id ? 'Sending…' : 'Send'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <ShareSheetModal
+          post={shareReel}
+          isReel
+          friends={friends}
+          onShareToFriend={onSharePostToPerson}
+          onClose={() => setShareReel(null)}
+        />
       )}
     </div>
   );

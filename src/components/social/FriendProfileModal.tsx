@@ -38,6 +38,8 @@ import { fetchAuthorPostsFromFirestore } from '../../services/socialService';
 import {
   extractThumbnailFromCaption,
   formatRelativeTime,
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
   isStatusExpired,
   isVideoPostMedia,
 } from '../../utils/socialFeedLogic';
@@ -789,16 +791,16 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                     className="group relative aspect-square w-full overflow-hidden bg-[#181523] focus:outline-none"
                   >
                     {isVideo ? (
-                      thumbnailUrl ? (
+                      thumbnailUrl || getCloudinaryVideoPosterUrl(post.imageUrl) ? (
                         <img
-                          src={thumbnailUrl}
+                          src={thumbnailUrl || getCloudinaryVideoPosterUrl(post.imageUrl) || undefined}
                           alt={cleanCaption || 'Video thumbnail'}
                           loading="lazy"
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                         />
                       ) : (
                         <video
-                          src={post.imageUrl}
+                          src={getPlayableVideoUrl(post.imageUrl)}
                           muted
                           playsInline
                           preload="metadata"
@@ -871,11 +873,20 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               <div className="flex max-h-[60dvh] items-center justify-center bg-black">
                 {isVideo ? (
                   <video
-                    src={selectedPost.imageUrl}
-                    poster={thumbnailUrl ?? undefined}
+                    src={getPlayableVideoUrl(selectedPost.imageUrl)}
+                    poster={thumbnailUrl || getCloudinaryVideoPosterUrl(selectedPost.imageUrl) || undefined}
                     controls
                     autoPlay
                     playsInline
+                    onError={(e) => {
+                      if (
+                        e.currentTarget.currentSrc !== selectedPost.imageUrl &&
+                        e.currentTarget.dataset.rawFallback !== '1'
+                      ) {
+                        e.currentTarget.dataset.rawFallback = '1';
+                        e.currentTarget.src = selectedPost.imageUrl;
+                      }
+                    }}
                     className="max-h-[60dvh] w-full object-contain"
                   />
                 ) : (

@@ -63,7 +63,11 @@ import {
   parseCallLogMessage,
   parseQuotedReplyMessage,
 } from '../utils/chatLogic';
-import { parseSharedPostLinkFromText } from '../utils/socialFeedLogic';
+import {
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
+  parseSharedPostLinkFromText,
+} from '../utils/socialFeedLogic';
 import {
   getFriendRequestId,
   getRelationshipStatus,
@@ -634,8 +638,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
     try {
       if (isVideo) {
-        if (file.size > 3 * 1024 * 1024) {
-          setMediaError('Video is too large (max 3 MB). Please choose or record a shorter clip.');
+        if (file.size > 50 * 1024 * 1024) {
+          setMediaError('Video is too large (max 50 MB). Please choose or record a shorter clip.');
           return;
         }
         setUploadingMedia('video');
@@ -1523,10 +1527,21 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                 if (msg.mediaType === 'video' && msg.mediaUrl) {
                                   return (
                                     <video
-                                      src={msg.mediaUrl}
+                                      src={getPlayableVideoUrl(msg.mediaUrl)}
+                                      poster={getCloudinaryVideoPosterUrl(msg.mediaUrl) ?? undefined}
                                       controls
                                       playsInline
                                       preload="metadata"
+                                      onError={(e) => {
+                                        if (
+                                          msg.mediaUrl &&
+                                          e.currentTarget.currentSrc !== msg.mediaUrl &&
+                                          e.currentTarget.dataset.rawFallback !== '1'
+                                        ) {
+                                          e.currentTarget.dataset.rawFallback = '1';
+                                          e.currentTarget.src = msg.mediaUrl;
+                                        }
+                                      }}
                                       className="max-h-[320px] w-full max-w-[260px] rounded-xl bg-black"
                                     />
                                   );
