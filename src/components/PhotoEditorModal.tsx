@@ -1143,7 +1143,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                       onPointerMove={handleStickerResizeHandleMove}
                       onPointerUp={handleStickerResizeHandleUp}
                       onPointerCancel={handleStickerResizeHandleUp}
-                      className="absolute -bottom-3 -right-3 flex h-7 w-7 cursor-nwse-resize items-center justify-center rounded-full bg-white text-[#16121F] shadow-lg ring-2 ring-[#2DD4BF] touch-none"
+                      className="keep-light-surface absolute -bottom-3 -right-3 flex h-7 w-7 cursor-nwse-resize items-center justify-center rounded-full bg-white text-[#16121F] shadow-lg ring-2 ring-[#2DD4BF] touch-none"
                     >
                       <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </div>
@@ -1259,7 +1259,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                     onPointerMove={handleTextResizeHandleMove}
                     onPointerUp={handleTextResizeHandleUp}
                     onPointerCancel={handleTextResizeHandleUp}
-                    className="absolute -bottom-3 -right-3 flex h-7 w-7 cursor-nwse-resize items-center justify-center rounded-full bg-white text-[#16121F] shadow-lg ring-2 ring-[#2DD4BF] touch-none"
+                    className="keep-light-surface absolute -bottom-3 -right-3 flex h-7 w-7 cursor-nwse-resize items-center justify-center rounded-full bg-white text-[#16121F] shadow-lg ring-2 ring-[#2DD4BF] touch-none"
                   >
                     <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </div>
@@ -1330,7 +1330,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                   onPointerCancel={handleCropPointerUp}
                   className={`absolute ${edge.pos} flex items-center justify-center touch-none ${edge.cursor}`}
                 >
-                  <div className={`${edge.bar} rounded-full bg-white shadow`} />
+                  <div className={`${edge.bar} keep-light-surface rounded-full bg-white shadow`} />
                 </div>
               ))}
             </div>

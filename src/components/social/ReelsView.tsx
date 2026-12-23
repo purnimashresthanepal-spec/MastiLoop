@@ -576,7 +576,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-0.5 bg-white/25"
       >
         <div
-          className="h-full origin-left bg-white transition-transform duration-150 linear"
+          className="keep-light-surface h-full origin-left bg-white transition-transform duration-150 linear"
           style={{ transform: `scaleX(${progress})` }}
         />
       </div>
@@ -840,7 +840,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                 onClick={() => setFilterMode('all')}
                 className={`min-h-[32px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   filterMode === 'all'
-                    ? 'bg-white text-[#201C2B]'
+                    ? 'keep-light-surface bg-white text-[#201C2B]'
                     : 'text-white/85 hover:text-white'
                 }`}
               >
@@ -851,7 +851,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                 onClick={() => setFilterMode('saved')}
                 className={`min-h-[32px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterMode === 'saved'
-                    ? 'bg-white text-[#201C2B]'
+                    ? 'keep-light-surface bg-white text-[#201C2B]'
                     : 'text-white/85 hover:text-white'
                 }`}
               >
@@ -928,7 +928,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
             <button
               type="button"
               onClick={() => setFilterMode('all')}
-              className="min-h-[44px] rounded-full bg-white px-5 text-sm font-semibold text-[#201C2B] hover:bg-white/90"
+              className="keep-light-surface min-h-[44px] rounded-full bg-white px-5 text-sm font-semibold text-[#201C2B] hover:opacity-90"
             >
               Browse all Reels
             </button>
@@ -1014,7 +1014,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                   type="button"
                   onClick={onLoadMorePosts}
                   disabled={loadingMorePosts}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-[#201C2B] hover:bg-white/90 disabled:opacity-60"
+                  className="keep-light-surface inline-flex min-h-[44px] items-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-[#201C2B] hover:opacity-90 disabled:opacity-60"
                 >
                   {loadingMorePosts && (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

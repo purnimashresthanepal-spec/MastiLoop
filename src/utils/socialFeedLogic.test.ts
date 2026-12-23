@@ -20,6 +20,7 @@ import {
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
   parseSharedPostLinkFromText,
+  selectActiveViewportPostId,
   SOCIAL_LIMITS,
   STORY_AUTO_ADVANCE_MS,
   STORY_QUICK_REACTIONS,
@@ -371,3 +372,50 @@ test('detectVideoCodecFromBytes accurately detects HEVC, H.264, AV1, and WebM he
   });
 });
 
+test('selectActiveViewportPostId tracks centered videos, photos, and tall mobile clips cleanly', () => {
+  const vh = 800;
+  // Video A centered on screen
+  assert.equal(
+    selectActiveViewportPostId(
+      [
+        { id: 'vid-a', top: 100, bottom: 700 },
+        { id: 'photo-b', top: 720, bottom: 1300 },
+      ],
+      vh,
+    ),
+    'vid-a',
+  );
+  // Swiped down so photo B is now centered and video A is mostly off-screen
+  assert.equal(
+    selectActiveViewportPostId(
+      [
+        { id: 'vid-a', top: -480, bottom: 120 },
+        { id: 'photo-b', top: 140, bottom: 740 },
+      ],
+      vh,
+    ),
+    'photo-b',
+  );
+  // Swiped further so tall video C fills >45% of mobile viewport even though element ratio < 45%
+  assert.equal(
+    selectActiveViewportPostId(
+      [
+        { id: 'photo-b', top: -700, bottom: 80 },
+        { id: 'vid-c', top: 100, bottom: 2000 },
+      ],
+      vh,
+    ),
+    'vid-c',
+  );
+  // Nothing sufficiently visible returns null
+  assert.equal(
+    selectActiveViewportPostId(
+      [
+        { id: 'vid-a', top: -700, bottom: 100 },
+        { id: 'vid-b', top: 710, bottom: 1400 },
+      ],
+      vh,
+    ),
+    null,
+  );
+});

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AtSign,
   Bookmark,
   Check,
   Edit3,
@@ -33,11 +34,17 @@ import {
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
   SAVED_POSTS_STORAGE_KEY,
+  selectActiveViewportPostId,
   SOCIAL_LIMITS,
   toggleSavedPostId,
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
+import {
+  extractMentionUsernames,
+  parseTextWithMentions,
+  toggleMentionInCaption,
+} from '../../utils/notificationLogic';
 import {
   loadUserAppSettings,
   subscribeUserAppSettings,
@@ -78,6 +85,7 @@ interface SocialFeedSectionProps {
   onSharePostToPerson: (post: SocialPost, person: Person) => Promise<void> | void;
   onReportPost: (post: SocialPost) => void;
   onOpenReels?: () => void;
+  onMentionClick?: (username: string) => void;
 }
 
 export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
@@ -101,6 +109,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onSharePostToPerson,
   onReportPost,
   onOpenReels,
+  onMentionClick,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -108,6 +117,8 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   // Composer state
   const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
   const [captionDraft, setCaptionDraft] = useState('');
+  const [showTagPicker, setShowTagPicker] = useState(false);
+  const [tagQuery, setTagQuery] = useState('');
   const [visibility, setVisibility] = useState<PostVisibility>(
     () => loadUserAppSettings().defaultPostVisibility,
   );
@@ -181,7 +192,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(null);
   const [playingVideoPostId, setPlayingVideoPostId] = useState<string | null>(null);
   const articleRefs = useRef<Record<string, HTMLElement | null>>({});
-  const visibilityRatiosRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return () => {
@@ -189,34 +199,68 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     };
   }, []);
 
-  // Observe visible feed posts so image posts with a song auto-play cleanly when scrolled into view
+  // Observe visible feed posts so centered videos & photo music autoplay smoothly while swiping
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.postId;
-          if (!id) continue;
-          visibilityRatiosRef.current[id] = entry.isIntersecting ? entry.intersectionRatio : 0;
-        }
-        let bestId: string | null = null;
-        let bestRatio = 0.45;
-        for (const [id, ratio] of Object.entries(visibilityRatiosRef.current)) {
-          if (ratio > bestRatio) {
-            bestRatio = ratio;
-            bestId = id;
-          }
-        }
-        setActiveAudioPostId((cur) => (cur === bestId ? cur : bestId));
-      },
-      { threshold: [0, 0.25, 0.45, 0.65, 0.85] },
-    );
+    if (typeof window === 'undefined') return;
+    let rafId: number | null = null;
 
-    const nodes = Object.values(articleRefs.current);
-    for (const node of nodes) {
-      if (node) observer.observe(node);
+    const recomputeActivePost = () => {
+      rafId = null;
+      if (typeof document !== 'undefined' && document.hidden) {
+        setActiveAudioPostId((cur) => (cur === null ? cur : null));
+        return;
+      }
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+      const rects: { id: string; top: number; bottom: number }[] = [];
+      for (const [id, node] of Object.entries(articleRefs.current)) {
+        if (!node || !node.isConnected) continue;
+        const r = node.getBoundingClientRect();
+        rects.push({ id, top: r.top, bottom: r.bottom });
+      }
+      const bestId = selectActiveViewportPostId(rects, viewportHeight, 0.45);
+      setActiveAudioPostId((cur) => (cur === bestId ? cur : bestId));
+    };
+
+    const scheduleRecompute = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(recomputeActivePost);
+    };
+
+    // Prune stale refs not in DOM
+    for (const [id, node] of Object.entries(articleRefs.current)) {
+      if (!node || !node.isConnected) {
+        delete articleRefs.current[id];
+      }
     }
-    return () => observer.disconnect();
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            () => {
+              scheduleRecompute();
+            },
+            { threshold: [0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1] },
+          )
+        : null;
+
+    if (observer) {
+      for (const node of Object.values(articleRefs.current)) {
+        if (node) observer.observe(node);
+      }
+    }
+
+    window.addEventListener('scroll', scheduleRecompute, { passive: true });
+    window.addEventListener('resize', scheduleRecompute, { passive: true });
+    document.addEventListener('visibilitychange', scheduleRecompute);
+    scheduleRecompute();
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('scroll', scheduleRecompute);
+      window.removeEventListener('resize', scheduleRecompute);
+      document.removeEventListener('visibilitychange', scheduleRecompute);
+    };
   }, [posts, feedFilter, savedPostIds]);
 
   const handleToggleSavePost = (postId: string) => {
@@ -375,6 +419,21 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           />
           <button
             type="button"
+            onClick={() => setShowTagPicker((prev) => !prev)}
+            disabled={composerBusy}
+            aria-label="Tag friends"
+            title="Tag friends (@mention)"
+            data-testid="post-tag-picker"
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60 ${
+              showTagPicker || extractMentionUsernames(captionDraft).length > 0
+                ? 'border-[#6C4CF1] bg-[#6C4CF1] text-white'
+                : 'border-[#DDD7EE] bg-[#F8F7FC] text-[#6C4CF1] hover:bg-[#F3F0FF]'
+            }`}
+          >
+            <AtSign className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={composerBusy}
             aria-label="Choose a photo to post"
@@ -421,6 +480,73 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           />
         </div>
 
+        {showTagPicker && (() => {
+          const activeMentions = extractMentionUsernames(captionDraft);
+          const q = tagQuery.trim().toLowerCase().replace(/^@/, '');
+          const taggable = friends.filter((p) => {
+            const u = (p.username ?? '').toLowerCase();
+            if (!u || u.length < 3) return false;
+            if (!q) return true;
+            return u.includes(q) || p.name.toLowerCase().includes(q);
+          });
+          return (
+            <div className="space-y-2 rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-2.5">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={tagQuery}
+                  onChange={(e) => setTagQuery(e.target.value)}
+                  placeholder="Search friends to tag (@username)…"
+                  className="flex-1 rounded-xl border border-[#DDD7EE] bg-white px-3 py-1.5 text-xs text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowTagPicker(false)}
+                  aria-label="Close tag picker"
+                  className="h-7 w-7 rounded-full text-[#716D7D] hover:bg-black/5 flex items-center justify-center"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {taggable.length === 0 ? (
+                <p className="text-xs text-[#716D7D] px-1">
+                  {friends.length === 0
+                    ? 'Add friends to tag them in posts.'
+                    : 'No matching friends found.'}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {taggable.slice(0, 20).map((person) => {
+                    const uname = (person.username ?? '').toLowerCase();
+                    const tagged = activeMentions.includes(uname);
+                    return (
+                      <button
+                        key={person.uid || person.id}
+                        type="button"
+                        onClick={() =>
+                          setCaptionDraft((prev) =>
+                            toggleMentionInCaption(prev, uname, SOCIAL_LIMITS.POST_CAPTION_MAX),
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                          tagged
+                            ? 'bg-[#6C4CF1] text-white'
+                            : 'bg-white border border-[#DDD7EE] text-[#201C2B] hover:border-[#6C4CF1]'
+                        }`}
+                      >
+                        <span>{person.name}</span>
+                        <span className={tagged ? 'text-white/80 text-[10.5px]' : 'text-[#716D7D] text-[10.5px]'}>
+                          @{uname}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {composerError && (
           <p
             role="alert"
@@ -437,6 +563,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           sourceImage={editorSource}
           videoSource={editorVideoSource}
           initialCaption={captionDraft}
+          taggablePeople={friends}
           visibility={visibility}
           onChangeVisibility={setVisibility}
           onCancel={() => {
@@ -688,7 +815,11 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     lyrics={postLyrics}
                     videoVolume={postVideoVolume}
                     musicVolume={postMusicVolume}
-                    isExternallyPlaying={playingVideoPostId === post.id}
+                    autoPlayWhenVisible={!appSettings.dataSaver && activeAudioPostId === post.id}
+                    isExternallyPlaying={
+                      playingVideoPostId === post.id ||
+                      (!appSettings.dataSaver && activeAudioPostId === post.id)
+                    }
                     onPlayStateChange={(id, isPlaying) => {
                       setPlayingVideoPostId((cur) => {
                         if (isPlaying) return id;
@@ -880,9 +1011,24 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                         <span className="mr-1.5 font-semibold text-[#201C2B]">
                           {authorHandle}
                         </span>
-                        {isLongCaption && !captionExpanded
-                          ? `${captionBody.slice(0, 96)}…`
-                          : captionBody}
+                        {parseTextWithMentions(
+                          isLongCaption && !captionExpanded
+                            ? `${captionBody.slice(0, 96)}…`
+                            : captionBody,
+                        ).map((seg, idx) =>
+                          seg.type === 'mention' && seg.username ? (
+                            <button
+                              key={`${seg.username}-${idx}`}
+                              type="button"
+                              onClick={() => onMentionClick?.(seg.username!)}
+                              className="font-semibold text-[#6C4CF1] hover:underline cursor-pointer"
+                            >
+                              {seg.value}
+                            </button>
+                          ) : (
+                            <React.Fragment key={idx}>{seg.value}</React.Fragment>
+                          ),
+                        )}
                         {isLongCaption && (
                           <button
                             type="button"

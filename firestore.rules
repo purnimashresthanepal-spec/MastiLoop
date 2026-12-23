@@ -1232,6 +1232,77 @@ service cloud.firestore {
       && data.viewedAt is timestamp;
     }
 
+    function isValidUserNotification(data, userId, notificationId) {
+      return data.keys().hasAll([
+        'id',
+        'recipientUid',
+        'actorUid',
+        'actorName',
+        'actorInitials',
+        'actorColor',
+        'type',
+        'targetId',
+        'snippet',
+        'read',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'recipientUid',
+        'actorUid',
+        'actorName',
+        'actorUsername',
+        'actorInitials',
+        'actorColor',
+        'actorPhotoURL',
+        'type',
+        'targetId',
+        'targetPreviewUrl',
+        'snippet',
+        'read',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == notificationId
+      && data.id.size() <= 128
+      && isValidId(data.id)
+      && data.recipientUid is string
+      && data.recipientUid == userId
+      && data.recipientUid.size() <= 128
+      && isValidId(data.recipientUid)
+      && data.actorUid is string
+      && data.actorUid.size() <= 128
+      && isValidId(data.actorUid)
+      && data.actorUid != data.recipientUid
+      && data.actorName is string
+      && data.actorName.size() >= 1
+      && data.actorName.size() <= 28
+      && (!('actorUsername' in data) || isValidUsername(data.actorUsername))
+      && data.actorInitials is string
+      && data.actorInitials.size() >= 1
+      && data.actorInitials.size() <= 4
+      && isValidHexColor(data.actorColor)
+      && (!('actorPhotoURL' in data) || (data.actorPhotoURL is string && data.actorPhotoURL.size() <= 512))
+      && data.type in [
+        'post_like',
+        'post_comment',
+        'friend_request',
+        'friend_accept',
+        'friend_post',
+        'post_mention',
+        'story_mention'
+      ]
+      && data.targetId is string
+      && data.targetId.size() >= 1
+      && data.targetId.size() <= 128
+      && isValidId(data.targetId)
+      && (!('targetPreviewUrl' in data) || (data.targetPreviewUrl is string && data.targetPreviewUrl.size() <= 512))
+      && data.snippet is string
+      && data.snippet.size() <= 140
+      && data.read is bool
+      && data.createdAt is timestamp;
+    }
+
     function isValidGameSession(data, sessionId) {
       return data.keys().hasAll([
         'id',
@@ -1837,6 +1908,33 @@ service cloud.firestore {
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(notificationId)
+          && isVerifiedUser()
+          && userId != request.auth.uid
+          && isValidUserNotification(incoming(), userId, notificationId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().read == false
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && !exists(/databases/$(database)/documents/users/$(userId)/blocks/$(request.auth.uid));
+        allow update: if isValidId(userId)
+          && isValidId(notificationId)
+          && isOwner(userId)
+          && isValidUserNotification(incoming(), userId, notificationId)
+          && incoming().id == existing().id
+          && incoming().recipientUid == existing().recipientUid
+          && incoming().actorUid == existing().actorUid
+          && incoming().type == existing().type
+          && incoming().targetId == existing().targetId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
       }
     }
 

@@ -22,6 +22,7 @@ import {
   STORY_QUICK_REACTIONS,
 } from '../../utils/socialFeedLogic';
 import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
+import { parseTextWithMentions } from '../../utils/notificationLogic';
 import { playPopSound } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
 import { LyricsOverlay } from './LyricsOverlay';
@@ -35,6 +36,7 @@ interface StoryViewerModalProps {
   onDeleteStatus: (status: ImageStatus) => Promise<void>;
   onLoadViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
   onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
+  onMentionClick?: (username: string) => void;
 }
 
 export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
@@ -45,6 +47,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onDeleteStatus,
   onLoadViewers,
   onReplyToStatus,
+  onMentionClick,
 }) => {
   const [index, setIndex] = useState(0);
   const [loadedStatusId, setLoadedStatusId] = useState<string | null>(null);
@@ -424,7 +427,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 >
                   <div
                     style={{ width: `${fillWidth}%` }}
-                    className="h-full rounded-full bg-white transition-[width] duration-75 ease-linear"
+                    className="keep-light-surface h-full rounded-full bg-white transition-[width] duration-75 ease-linear"
                   />
                 </div>
               );
@@ -553,7 +556,23 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
           {statusCleanCaption && (
             <p className="text-center text-sm font-medium leading-relaxed text-white drop-shadow-sm">
-              {statusCleanCaption}
+              {parseTextWithMentions(statusCleanCaption).map((seg, i) =>
+                seg.type === 'mention' && seg.username ? (
+                  <button
+                    key={`${seg.username}-${i}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMentionClick?.(seg.username!);
+                    }}
+                    className="inline rounded-md bg-white/20 px-1.5 py-0.5 font-semibold text-white backdrop-blur-xs hover:bg-white/30 transition cursor-pointer"
+                  >
+                    {seg.value}
+                  </button>
+                ) : (
+                  <React.Fragment key={i}>{seg.value}</React.Fragment>
+                ),
+              )}
             </p>
           )}
 

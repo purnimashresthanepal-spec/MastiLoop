@@ -1504,7 +1504,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                   className={`mb-1.5 rounded-lg border-l-[3px] px-2.5 py-1 text-xs ${
                                     isSelf
                                       ? 'border-white/75 bg-black/15 text-white/95'
-                                      : 'border-[#00A884] bg-black/5 text-[#1f1c24]'
+                                      : 'border-[#00A884] bg-black/10 text-inherit'
                                   }`}
                                 >
                                   <span className="block font-semibold truncate">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Compass,
@@ -108,6 +108,9 @@ interface HomeViewProps {
   onMessagePerson: (person: Person) => void;
   onCallPerson?: (person: Person, mode: 'voice' | 'video') => void;
   onOpenProfile: () => void;
+  onMentionClick?: (username: string) => void;
+  openStoryAuthorUid?: string | null;
+  onConsumeOpenStory?: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -161,9 +164,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onMessagePerson,
   onCallPerson,
   onOpenProfile,
+  onMentionClick,
+  openStoryAuthorUid = null,
+  onConsumeOpenStory,
 }) => {
   const [replyDraft, setReplyDraft] = useState('');
   const [activeStoryAuthorUid, setActiveStoryAuthorUid] = useState<string | null>(null);
+  useEffect(() => {
+    if (!openStoryAuthorUid) return;
+    setActiveStoryAuthorUid(openStoryAuthorUid);
+    onConsumeOpenStory?.();
+  }, [openStoryAuthorUid, onConsumeOpenStory]);
   const activeStoryGroup = activeStoryAuthorUid
     ? statusGroups.find((g) => g.authorUid === activeStoryAuthorUid) ?? null
     : null;
@@ -220,6 +231,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <StoriesBar
           profile={profile}
           statusGroups={statusGroups}
+          taggablePeople={activeFriends.length > 0 ? activeFriends : people}
           selfUid={selfUid ?? 'local-self'}
           onSelectGroup={(group) => setActiveStoryAuthorUid(group.authorUid)}
           onPublishStatus={onPublishStatus}
@@ -248,6 +260,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onSharePostToPerson={onSharePostToPerson}
           onReportPost={onReportPost}
           onOpenReels={() => onNavigate('reels')}
+          onMentionClick={onMentionClick}
         />
       )}
 
@@ -813,6 +826,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onDeleteStatus={onDeleteStatus}
           onLoadViewers={onLoadStatusViewers}
           onReplyToStatus={onReplyToStatus}
+          onMentionClick={(username) => {
+            setActiveStoryAuthorUid(null);
+            onMentionClick?.(username);
+          }}
         />
       )}
     </div>

@@ -290,6 +290,32 @@ export interface StatusGroup {
   hasUnviewed: boolean;
 }
 
+export type UserNotificationType =
+  | 'post_like'
+  | 'post_comment'
+  | 'friend_request'
+  | 'friend_accept'
+  | 'friend_post'
+  | 'post_mention'
+  | 'story_mention';
+
+export interface UserNotification {
+  id: string;
+  recipientUid: string;
+  actorUid: string;
+  actorName: string;
+  actorUsername?: string;
+  actorInitials: string;
+  actorColor: string;
+  actorPhotoURL?: string;
+  type: UserNotificationType;
+  targetId: string;
+  targetPreviewUrl?: string;
+  snippet: string;
+  read: boolean;
+  createdAtMs: number;
+}
+
 export interface ToastNotice {
   id: string;
   message: string;

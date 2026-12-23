@@ -500,4 +500,53 @@ export function detectVideoCodecFromBytes(bytes: Uint8Array): {
   return { containerMime: 'video/mp4', codecLabel: 'Video', isHevc: false };
 }
 
+export interface ViewportPostRect {
+  id: string;
+  top: number;
+  bottom: number;
+}
 
+/**
+ * Selects the single feed post most in focus inside the viewport for autoplay.
+ * Supports tall mobile videos by considering either >=45% of the card visible OR
+ * >=45% of the viewport filled by the card, preferring the card closest to viewport center.
+ */
+export function selectActiveViewportPostId(
+  items: ViewportPostRect[],
+  viewportHeight: number,
+  minRatio = 0.45,
+): string | null {
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0 || items.length === 0) {
+    return null;
+  }
+
+  const vpCenter = viewportHeight / 2;
+  let bestId: string | null = null;
+  let bestScore = -Infinity;
+
+  for (const item of items) {
+    const height = item.bottom - item.top;
+    if (height <= 0) continue;
+
+    const visibleTop = Math.max(item.top, 0);
+    const visibleBottom = Math.min(item.bottom, viewportHeight);
+    const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+    if (visibleHeight <= 0) continue;
+
+    const elementRatio = visibleHeight / height;
+    const viewportRatio = visibleHeight / viewportHeight;
+    if (elementRatio < minRatio && viewportRatio < minRatio) continue;
+
+    const cardCenter = (item.top + item.bottom) / 2;
+    const centerDistance = Math.abs(cardCenter - vpCenter) / viewportHeight;
+    // Center proximity dominates so swiping from video A -> photo -> video B switches cleanly
+    const score = Math.max(elementRatio, viewportRatio) * 0.45 - centerDistance;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = item.id;
+    }
+  }
+
+  return bestId;
+}

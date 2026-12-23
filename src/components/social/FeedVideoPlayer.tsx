@@ -19,6 +19,8 @@ interface FeedVideoPlayerProps {
   /** Saved mix volume 0..100 for added song */
   musicVolume: number;
   isExternallyPlaying: boolean;
+  /** True when this video post is the centered visible post in the feed viewport */
+  autoPlayWhenVisible?: boolean;
   onPlayStateChange: (postId: string, playing: boolean) => void;
 }
 
@@ -43,11 +45,13 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
   videoVolume,
   musicVolume,
   isExternallyPlaying,
+  autoPlayWhenVisible = false,
   onPlayStateChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastNonZeroMasterVolRef = useRef(1);
+  const userPausedRef = useRef(false);
 
   const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -81,12 +85,67 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
     el.volume = effectiveVideoVolume;
   }, [masterMuted, hasOriginalAudio, effectiveVideoVolume]);
 
-  // If another feed video starts playing, pause this one cleanly
+  const tryStartPlayback = (el: HTMLVideoElement, allowMutedFallback: boolean) => {
+    el.muted = masterMuted || !hasOriginalAudio;
+    el.volume = effectiveVideoVolume;
+    const promise = el.play();
+    if (promise && typeof promise.catch === 'function') {
+      promise.catch(() => {
+        if (!allowMutedFallback) return;
+        // Browser blocked unmuted autoplay before gesture: fall back to muted autoplay so video always plays
+        el.muted = true;
+        setMasterMuted(true);
+        el.play().catch(() => {});
+      });
+    }
+  };
+
+  // Autoplay when video scrolls into center of screen; pause immediately when scrolled/swiped away
   useEffect(() => {
-    if (!isExternallyPlaying && playing) {
+    const el = videoRef.current;
+    if (!el) return;
+
+    if (!autoPlayWhenVisible) {
+      userPausedRef.current = false;
+      if (!el.paused) {
+        el.pause();
+      }
+      return;
+    }
+
+    if (userPausedRef.current || (typeof document !== 'undefined' && document.hidden)) {
+      return;
+    }
+
+    if (el.paused || el.ended) {
+      if (el.ended) el.currentTime = 0;
+      tryStartPlayback(el, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPlayWhenVisible]);
+
+  // Pause cleanly if browser tab goes to background, resume if still active in view
+  useEffect(() => {
+    const handleVisibility = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      if (document.hidden) {
+        if (!el.paused) el.pause();
+      } else if (autoPlayWhenVisible && !userPausedRef.current && el.paused) {
+        tryStartPlayback(el, true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPlayWhenVisible, masterMuted, hasOriginalAudio, effectiveVideoVolume]);
+
+  // If another feed video starts playing manually, pause this one cleanly
+  useEffect(() => {
+    if (!isExternallyPlaying && playing && !autoPlayWhenVisible) {
       videoRef.current?.pause();
     }
-  }, [isExternallyPlaying, playing]);
+  }, [isExternallyPlaying, playing, autoPlayWhenVisible]);
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -111,19 +170,12 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused || el.ended) {
+      userPausedRef.current = false;
       if (el.ended) el.currentTime = 0;
-      el.muted = masterMuted || !hasOriginalAudio;
-      el.volume = effectiveVideoVolume;
-      const promise = el.play();
-      if (promise && typeof promise.catch === 'function') {
-        promise.catch(() => {
-          // If unmuted autoplay blocked, still start video cleanly
-          el.muted = true;
-          el.play().catch(() => {});
-        });
-      }
+      tryStartPlayback(el, true);
       revealControlsTemporarily(true);
     } else {
+      userPausedRef.current = true;
       el.pause();
       revealControlsTemporarily(false);
     }
@@ -194,6 +246,7 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
         src={src}
         poster={poster}
         playsInline
+        loop
         preload={preload}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
@@ -359,7 +412,7 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
           <div className="pointer-events-none h-1 w-full overflow-hidden rounded-full bg-white/30">
             <div
               style={{ width: `${progressPct}%` }}
-              className="h-full rounded-full bg-white transition-[width] duration-100 ease-linear"
+              className="keep-light-surface h-full rounded-full bg-white transition-[width] duration-100 ease-linear"
             />
           </div>
           <input

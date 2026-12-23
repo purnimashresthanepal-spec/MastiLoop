@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { PostVisibility, StatusGroup, UserProfile } from '../../types';
+import type { Person, PostVisibility, StatusGroup, UserProfile } from '../../types';
 import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
@@ -11,6 +11,7 @@ import { FbStoryEditor } from './FbStoryEditor';
 interface StoriesBarProps {
   profile: UserProfile;
   statusGroups: StatusGroup[];
+  taggablePeople?: Person[];
   selfUid?: string;
   onSelectGroup: (group: StatusGroup) => void;
   onPublishStatus: (params: {
@@ -25,6 +26,7 @@ interface StoriesBarProps {
 export const StoriesBar: React.FC<StoriesBarProps> = ({
   profile,
   statusGroups,
+  taggablePeople = [],
   selfUid,
   onSelectGroup,
   onPublishStatus,
@@ -193,6 +195,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           mode="story"
           sourceImage={editorSource}
           videoSource={editorVideoSource}
+          taggablePeople={taggablePeople}
           visibility={visibility}
           onChangeVisibility={setVisibility}
           onCancel={() => {

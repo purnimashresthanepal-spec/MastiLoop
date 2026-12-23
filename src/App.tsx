@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
   Film,
   Gamepad2,
   Home,
@@ -38,6 +39,7 @@ import type {
   TabId,
   ToastNotice,
   TwoTruthsItem,
+  UserNotification,
   UserProfile,
 } from './types';
 import {
@@ -243,6 +245,21 @@ import {
   endGameSessionInFirestore,
   subscribeToUserGameSessions,
 } from './services/gameSessionService';
+import {
+  createUserNotification,
+  deleteUserNotification,
+  fanoutNotificationsBatch,
+  markAllNotificationsRead,
+  markNotificationRead,
+  subscribeToUserNotifications,
+  type CreateNotificationInput,
+} from './services/notificationService';
+import {
+  countUnreadNotifications,
+  NOTIFICATION_LIMITS,
+  resolveMentionedPeople,
+} from './utils/notificationLogic';
+import { NotificationsModal } from './components/social/NotificationsModal';
 
 const STORAGE_KEY = 'mastiloop_state_v1';
 
@@ -369,6 +386,10 @@ export default function App() {
   const [liveLikedPostIds, setLiveLikedPostIds] = useState<string[]>([]);
   const [liveStatuses, setLiveStatuses] = useState<ImageStatus[]>([]);
   const [liveViewedStatusIds, setLiveViewedStatusIds] = useState<string[]>([]);
+  const [liveNotifications, setLiveNotifications] = useState<UserNotification[]>([]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [openStoryAuthorUid, setOpenStoryAuthorUid] = useState<string | null>(null);
+  const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const [loadingLivePosts, setLoadingLivePosts] = useState(false);
   const [loadingMoreLivePosts, setLoadingMoreLivePosts] = useState(false);
   const [hasMoreLivePosts, setHasMoreLivePosts] = useState(false);
@@ -668,6 +689,23 @@ export default function App() {
     const unsubBlocks = subscribeToBlocks(verifiedAuthUser.uid, (blocks) => {
       setBlockedRecords(blocks);
     });
+    seenNotificationIdsRef.current = null;
+    const unsubNotifications = subscribeToUserNotifications(verifiedAuthUser.uid, (items) => {
+      setLiveNotifications(items);
+      const prevSeen = seenNotificationIdsRef.current;
+      const nextSeen = new Set(items.map((n) => n.id));
+      seenNotificationIdsRef.current = nextSeen;
+      if (!prevSeen) return;
+      const newestUnread = items.find((n) => !n.read && !prevSeen.has(n.id));
+      if (newestUnread) {
+        try {
+          playPopSound();
+        } catch {
+          // Audio may be blocked prior to gesture
+        }
+        showToast(`${newestUnread.actorName} sent you a notification`, 'info');
+      }
+    });
     seenThreadSnapshotsRef.current = null;
     const unsubThreads = subscribeToDirectThreads(verifiedAuthUser.uid, (threads) => {
       setLiveThreads(threads);
@@ -778,6 +816,7 @@ export default function App() {
       unsubRequests();
       unsubFriendships();
       unsubBlocks();
+      unsubNotifications();
       unsubThreads();
       unsubPollVotes();
       unsubDailyNotes();
@@ -1532,6 +1571,21 @@ export default function App() {
       void sendFriendRequestToUser(verifiedAuthUser.uid, state.profile, personPayload)
         .then(() => {
           showToast('Friend request sent!');
+          const recipientUid = target?.uid ?? personId;
+          if (recipientUid && recipientUid !== verifiedAuthUser.uid) {
+            void createUserNotification({
+              recipientUid,
+              actorUid: verifiedAuthUser.uid,
+              actorName: state.profile.displayName,
+              actorUsername: state.profile.username,
+              actorInitials: state.profile.avatarInitials,
+              actorColor: state.profile.avatarColor,
+              actorPhotoURL: state.profile.photoURL,
+              type: 'friend_request',
+              targetId: verifiedAuthUser.uid,
+              snippet: '',
+            });
+          }
         })
         .catch((error) => {
           const msg = formatFirebaseErrorMessage(error, 'Unable to send friend request.');
@@ -1553,6 +1607,20 @@ export default function App() {
     void acceptFriendRequestDoc(req)
       .then(() => {
         showToast(`You and ${req.fromName} are now friends!`);
+        if (verifiedAuthUser && req.fromUid && req.fromUid !== verifiedAuthUser.uid) {
+          void createUserNotification({
+            recipientUid: req.fromUid,
+            actorUid: verifiedAuthUser.uid,
+            actorName: state.profile.displayName,
+            actorUsername: state.profile.username,
+            actorInitials: state.profile.avatarInitials,
+            actorColor: state.profile.avatarColor,
+            actorPhotoURL: state.profile.photoURL,
+            type: 'friend_accept',
+            targetId: verifiedAuthUser.uid,
+            snippet: '',
+          });
+        }
       })
       .catch((error) => {
         const msg = formatFirebaseErrorMessage(error, 'Could not accept friend request.');
@@ -2638,6 +2706,48 @@ export default function App() {
         profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       }));
       showToast(isVideo ? 'Your video post is live!' : 'Your photo post is live!');
+
+      // Best-effort notifications: @mentions + friends' new-post feed alert
+      const previewUrl = uploadedThumbUrl || (!isVideo ? uploaded.downloadUrl : undefined);
+      const mentioned = resolveMentionedPeople(finalCaption, effectivePeople, verifiedAuthUser.uid);
+      const mentionedUids = new Set(mentioned.map((m) => m.uid ?? m.id));
+      const postAlerts: CreateNotificationInput[] = [];
+      for (const m of mentioned) {
+        const rUid = m.uid ?? m.id;
+        if (!rUid) continue;
+        postAlerts.push({
+          recipientUid: rUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName: state.profile.displayName,
+          actorUsername: state.profile.username,
+          actorInitials: state.profile.avatarInitials,
+          actorColor: state.profile.avatarColor,
+          actorPhotoURL: state.profile.photoURL,
+          type: 'post_mention',
+          targetId: created.id,
+          targetPreviewUrl: previewUrl,
+          snippet: finalCaption,
+        });
+      }
+      for (const friendUid of liveFriendUids.slice(0, NOTIFICATION_LIMITS.MAX_FRIEND_POST_FANOUT)) {
+        if (!friendUid || friendUid === verifiedAuthUser.uid || mentionedUids.has(friendUid)) continue;
+        postAlerts.push({
+          recipientUid: friendUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName: state.profile.displayName,
+          actorUsername: state.profile.username,
+          actorInitials: state.profile.avatarInitials,
+          actorColor: state.profile.avatarColor,
+          actorPhotoURL: state.profile.photoURL,
+          type: 'friend_post',
+          targetId: created.id,
+          targetPreviewUrl: previewUrl,
+          snippet: finalCaption,
+        });
+      }
+      if (postAlerts.length > 0) {
+        void fanoutNotificationsBatch(postAlerts);
+      }
       return;
     }
 
@@ -2731,6 +2841,26 @@ export default function App() {
           ? Array.from(new Set([...prev, post.id]))
           : prev.filter((id) => id !== post.id),
       );
+      if (res.liked && post.authorUid && post.authorUid !== verifiedAuthUser.uid) {
+        const previewUrl =
+          post.thumbnailUrl ||
+          (!post.storagePath?.includes('chat_videos') && !post.imageUrl.includes('/video/upload/')
+            ? post.imageUrl
+            : undefined);
+        void createUserNotification({
+          recipientUid: post.authorUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName: state.profile.displayName,
+          actorUsername: state.profile.username,
+          actorInitials: state.profile.avatarInitials,
+          actorColor: state.profile.avatarColor,
+          actorPhotoURL: state.profile.photoURL,
+          type: 'post_like',
+          targetId: post.id,
+          targetPreviewUrl: previewUrl,
+          snippet: post.caption,
+        });
+      }
       return;
     }
 
@@ -2764,6 +2894,54 @@ export default function App() {
       setLivePosts((prev) =>
         prev.map((p) => (p.id === postId ? { ...p, commentsCount: nextCount } : p)),
       );
+      const targetPost = livePosts.find((p) => p.id === postId);
+      const previewUrl =
+        targetPost?.thumbnailUrl ||
+        (targetPost &&
+        !targetPost.storagePath?.includes('chat_videos') &&
+        !targetPost.imageUrl.includes('/video/upload/')
+          ? targetPost.imageUrl
+          : undefined);
+      const commentAlerts: CreateNotificationInput[] = [];
+      const notifiedUids = new Set<string>();
+      if (targetPost && targetPost.authorUid && targetPost.authorUid !== verifiedAuthUser.uid) {
+        notifiedUids.add(targetPost.authorUid);
+        commentAlerts.push({
+          recipientUid: targetPost.authorUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName: state.profile.displayName,
+          actorUsername: state.profile.username,
+          actorInitials: state.profile.avatarInitials,
+          actorColor: state.profile.avatarColor,
+          actorPhotoURL: state.profile.photoURL,
+          type: 'post_comment',
+          targetId: postId,
+          targetPreviewUrl: previewUrl,
+          snippet: text,
+        });
+      }
+      const mentioned = resolveMentionedPeople(text, effectivePeople, verifiedAuthUser.uid);
+      for (const m of mentioned) {
+        const rUid = m.uid ?? m.id;
+        if (!rUid || notifiedUids.has(rUid)) continue;
+        notifiedUids.add(rUid);
+        commentAlerts.push({
+          recipientUid: rUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName: state.profile.displayName,
+          actorUsername: state.profile.username,
+          actorInitials: state.profile.avatarInitials,
+          actorColor: state.profile.avatarColor,
+          actorPhotoURL: state.profile.photoURL,
+          type: 'post_mention',
+          targetId: postId,
+          targetPreviewUrl: previewUrl,
+          snippet: text,
+        });
+      }
+      if (commentAlerts.length > 0) {
+        void fanoutNotificationsBatch(commentAlerts);
+      }
       return;
     }
 
@@ -3026,6 +3204,26 @@ export default function App() {
       });
       setLiveStatuses((prev) => [...prev, created]);
       showToast('Story shared!');
+
+      const mentioned = resolveMentionedPeople(params.caption, effectivePeople, verifiedAuthUser.uid);
+      if (mentioned.length > 0) {
+        const storyPreview = !params.videoFile ? mediaUrl : undefined;
+        void fanoutNotificationsBatch(
+          mentioned.map((m) => ({
+            recipientUid: m.uid ?? m.id,
+            actorUid: verifiedAuthUser.uid,
+            actorName: state.profile.displayName,
+            actorUsername: state.profile.username,
+            actorInitials: state.profile.avatarInitials,
+            actorColor: state.profile.avatarColor,
+            actorPhotoURL: state.profile.photoURL,
+            type: 'story_mention',
+            targetId: verifiedAuthUser.uid,
+            targetPreviewUrl: storyPreview,
+            snippet: params.caption,
+          })),
+        );
+      }
       return;
     }
 
@@ -3650,6 +3848,25 @@ export default function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setNotificationsOpen(true)}
+            data-testid="desktop-notifications-button"
+            className="flex min-h-[46px] w-full items-center justify-between rounded-[14px] px-3.5 text-[15px] font-semibold text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B] transition-colors whitespace-nowrap"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Bell className="h-5 w-5" aria-hidden="true" />
+              Notifications
+            </span>
+            {countUnreadNotifications(liveNotifications) > 0 && (
+              <span
+                aria-label={`${countUnreadNotifications(liveNotifications)} unread notifications`}
+                className="relative unread-badge-pulse inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1.5 text-xs font-semibold text-white tabular-nums"
+              >
+                {countUnreadNotifications(liveNotifications)}
+              </span>
+            )}
+          </button>
         </nav>
 
         <div className="border-t border-[#EFEBF9] pt-4 space-y-2">
@@ -3727,6 +3944,20 @@ export default function App() {
           <OrbitLogo size="sm" />
           <div className="flex items-center gap-1.5">
             <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label={`Notifications (${countUnreadNotifications(liveNotifications)} unread)`}
+              data-testid="mobile-notifications-button"
+              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+            >
+              <Bell className="h-5 w-5" aria-hidden="true" />
+              {countUnreadNotifications(liveNotifications) > 0 && (
+                <span className="unread-badge-pulse absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {countUnreadNotifications(liveNotifications)}
+                </span>
+              )}
+            </button>
             {unreadTotal > 0 && (
               <button
                 type="button"
@@ -3915,6 +4146,18 @@ export default function App() {
               onMessagePerson={handleMessagePerson}
               onCallPerson={(person, mode) => void handleCallPerson(person, mode)}
               onOpenProfile={() => setProfileOpen(true)}
+              openStoryAuthorUid={openStoryAuthorUid}
+              onConsumeOpenStory={() => setOpenStoryAuthorUid(null)}
+              onMentionClick={(username) => {
+                const match = effectivePeople.find(
+                  (p) => (p.username ?? '').toLowerCase() === username.toLowerCase(),
+                );
+                if (match) {
+                  handleMessagePerson(match);
+                } else {
+                  showToast(`@${username}`, 'info');
+                }
+              }}
             />
           )}
 
@@ -4321,6 +4564,66 @@ export default function App() {
             onDecline={handleDeclineGameInvite}
           />
         )}
+
+      <NotificationsModal
+        open={notificationsOpen}
+        notifications={liveNotifications}
+        incomingRequestByFromUid={Object.fromEntries(
+          liveSplitRequests.incomingPending.map((r) => [r.fromUid, r.id]),
+        )}
+        onClose={() => setNotificationsOpen(false)}
+        onOpenNotification={(notif) => {
+          setNotificationsOpen(false);
+          if (verifiedAuthUser && !notif.read) {
+            setLiveNotifications((prev) =>
+              prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)),
+            );
+            void markNotificationRead(verifiedAuthUser.uid, notif.id).catch(() => {});
+          }
+          if (notif.type === 'story_mention') {
+            handleNavigate('home');
+            setOpenStoryAuthorUid(notif.actorUid);
+          } else if (notif.type === 'friend_request' || notif.type === 'friend_accept') {
+            const match = effectivePeople.find((p) => (p.uid ?? p.id) === notif.actorUid);
+            if (match && notif.type === 'friend_accept') {
+              handleMessagePerson(match);
+            } else {
+              handleNavigate('home');
+            }
+          } else {
+            handleNavigate('home');
+          }
+        }}
+        onMarkAllRead={() => {
+          if (!verifiedAuthUser) return;
+          const unreadIds = liveNotifications.filter((n) => !n.read).map((n) => n.id);
+          if (unreadIds.length === 0) return;
+          setLiveNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+          void markAllNotificationsRead(verifiedAuthUser.uid, unreadIds).catch(() => {});
+        }}
+        onDeleteNotification={(notificationId) => {
+          if (!verifiedAuthUser) return;
+          setLiveNotifications((prev) => prev.filter((n) => n.id !== notificationId));
+          void deleteUserNotification(verifiedAuthUser.uid, notificationId).catch(() => {});
+        }}
+        onAcceptFriendRequest={(requestId, notif) => {
+          const req = liveSplitRequests.incomingPending.find((r) => r.id === requestId);
+          if (req) handleAcceptFriendRequest(req);
+          if (verifiedAuthUser && !notif.read) {
+            setLiveNotifications((prev) =>
+              prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)),
+            );
+            void markNotificationRead(verifiedAuthUser.uid, notif.id).catch(() => {});
+          }
+        }}
+        onRejectFriendRequest={(requestId, notif) => {
+          handleRejectFriendRequest(requestId);
+          if (verifiedAuthUser) {
+            setLiveNotifications((prev) => prev.filter((n) => n.id !== notif.id));
+            void deleteUserNotification(verifiedAuthUser.uid, notif.id).catch(() => {});
+          }
+        }}
+      />
 
       <OfflineIndicator />
       <ToastStack toasts={toasts} inCall={Boolean(callSession.activeCall)} />

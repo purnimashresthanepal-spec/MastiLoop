@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AtSign,
   Check,
   ChevronLeft,
   Crop,
@@ -29,7 +30,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { PostVisibility } from '../../types';
+import type { Person, PostVisibility } from '../../types';
 import {
   compressImageFileToBlob,
   type ProcessedImageResult,
@@ -91,12 +92,17 @@ import {
   isLikelyBlackVideoFrame,
   SOCIAL_LIMITS,
 } from '../../utils/socialFeedLogic';
+import {
+  extractMentionUsernames,
+  toggleMentionInCaption,
+} from '../../utils/notificationLogic';
 
 type StoryTool =
   | 'music'
   | 'lyrics'
   | 'thumbnail'
   | 'caption'
+  | 'tag'
   | 'stickers'
   | 'text'
   | 'effects'
@@ -109,6 +115,7 @@ interface FbStoryEditorProps {
   sourceImage?: ProcessedImageResult | null;
   videoSource?: { file: File; previewUrl: string } | null;
   initialCaption?: string;
+  taggablePeople?: Person[];
   visibility: PostVisibility;
   shareButtonLabel?: string;
   hideVisibilityToggle?: boolean;
@@ -131,6 +138,7 @@ interface FbStoryEditorProps {
 const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'music', label: 'Music', icon: Music },
   { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
+  { id: 'tag', label: 'Tag', icon: AtSign },
   { id: 'stickers', label: 'Stickers', icon: Smile },
   { id: 'text', label: 'Text', icon: Type },
   { id: 'effects', label: 'Effects', icon: Sparkles },
@@ -143,6 +151,7 @@ const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
   [
     { id: 'music', label: 'Music', icon: Music },
     { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
+    { id: 'tag', label: 'Tag', icon: AtSign },
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
     { id: 'stickers', label: 'Stickers', icon: Smile },
     { id: 'text', label: 'Text', icon: Type },
@@ -156,6 +165,7 @@ const POST_VIDEO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
   [
     { id: 'music', label: 'Music', icon: Music },
     { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
+    { id: 'tag', label: 'Tag', icon: AtSign },
     { id: 'thumbnail', label: 'Thumbnail', icon: ImageIcon },
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
   ];
@@ -165,6 +175,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   sourceImage = null,
   videoSource = null,
   initialCaption = '',
+  taggablePeople = [],
   visibility,
   shareButtonLabel,
   hideVisibilityToggle = false,
@@ -182,6 +193,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
   const [captionText, setCaptionText] = useState(initialCaption);
+  const [tagSearch, setTagSearch] = useState('');
   const [videoMuted, setVideoMuted] = useState(false);
   const [videoVolume, setVideoVolume] = useState(100);
   const lastNonZeroVideoVolRef = useRef(100);
@@ -1113,7 +1125,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       : null;
     const resolvedCaption = isPostMode
       ? captionText.trim() || aiCaption || edit.overlayText || undefined
-      : aiCaption || edit.overlayText || undefined;
+      : captionText.trim() || aiCaption || edit.overlayText || undefined;
     const finalLyrics =
       lyricsOverlay && lyricsOverlay.text.trim() ? clampLyricsOverlay(lyricsOverlay) : null;
 
@@ -1850,7 +1862,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                         }}
                         className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                           musicDrawerTab === 'songs'
-                            ? 'bg-white text-[#151122] shadow-xs'
+                            ? 'keep-light-surface bg-white text-[#151122] shadow-xs'
                             : 'text-white/75 hover:text-white'
                         }`}
                       >
@@ -1864,7 +1876,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                         }}
                         className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                           musicDrawerTab === 'mix'
-                            ? 'bg-white text-[#151122] shadow-xs'
+                            ? 'keep-light-surface bg-white text-[#151122] shadow-xs'
                             : 'text-white/75 hover:text-white'
                         }`}
                       >
@@ -2139,7 +2151,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                             }}
                             className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                               lyricsDrawerTab === tab.id
-                                ? 'bg-white text-[#151122] shadow-xs'
+                                ? 'keep-light-surface bg-white text-[#151122] shadow-xs'
                                 : 'text-white/75 hover:text-white'
                             }`}
                           >
@@ -2276,7 +2288,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                                     }}
                                     className={`rounded-xl py-2 text-xs font-semibold transition-colors ${
                                       lyricsOverlay.style === st.id
-                                        ? 'bg-white text-[#151122]'
+                                        ? 'keep-light-surface bg-white text-[#151122]'
                                         : 'bg-white/10 text-white/80 hover:bg-white/20'
                                     }`}
                                   >
@@ -2478,6 +2490,101 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 </div>
               )}
 
+              {activeTool === 'tag' && (() => {
+                const maxLen = isPostMode
+                  ? SOCIAL_LIMITS.POST_CAPTION_MAX
+                  : SOCIAL_LIMITS.STATUS_CAPTION_MAX;
+                const activeMentions = extractMentionUsernames(captionText);
+                const q = tagSearch.trim().toLowerCase().replace(/^@/, '');
+                const candidates = taggablePeople.filter((p) => {
+                  const u = (p.username ?? '').toLowerCase();
+                  if (!u || u.length < 3) return false;
+                  if (!q) return true;
+                  return u.includes(q) || p.name.toLowerCase().includes(q);
+                });
+                const sorted = [...candidates].sort((a, b) => {
+                  const aTagged = activeMentions.includes((a.username ?? '').toLowerCase()) ? 1 : 0;
+                  const bTagged = activeMentions.includes((b.username ?? '').toLowerCase()) ? 1 : 0;
+                  if (aTagged !== bTagged) return bTagged - aTagged;
+                  if (Boolean(a.isFriend) !== Boolean(b.isFriend)) return a.isFriend ? -1 : 1;
+                  return a.name.localeCompare(b.name);
+                });
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={tagSearch}
+                        onChange={(e) => setTagSearch(e.target.value)}
+                        placeholder="Search friends to @mention…"
+                        className="flex-1 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder:text-white/50 focus:border-[#22C7B8] focus:outline-none"
+                      />
+                      <span className="shrink-0 text-[11px] font-semibold text-white/70 tabular-nums">
+                        {activeMentions.length} tagged
+                      </span>
+                    </div>
+
+                    {activeMentions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeMentions.map((u) => (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() =>
+                              setCaptionText((prev) => toggleMentionInCaption(prev, u, maxLen))
+                            }
+                            className="inline-flex items-center gap-1 rounded-full bg-[#6C4CF1] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5837DC] transition cursor-pointer"
+                          >
+                            <span>@{u}</span>
+                            <X className="h-3 w-3" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {sorted.length === 0 ? (
+                      <p className="py-3 text-center text-xs text-white/60">
+                        {taggablePeople.length === 0
+                          ? 'Add friends to tag or mention them here.'
+                          : 'No matching friends with a @username found.'}
+                      </p>
+                    ) : (
+                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                        {sorted.slice(0, 24).map((person) => {
+                          const uname = (person.username ?? '').toLowerCase();
+                          const isSelected = activeMentions.includes(uname);
+                          return (
+                            <button
+                              key={person.uid || person.id}
+                              type="button"
+                              onClick={() => {
+                                setCaptionText((prev) =>
+                                  toggleMentionInCaption(prev, uname, maxLen),
+                                );
+                                playTapSound();
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#22C7B8] text-[#111827] shadow-sm'
+                                  : 'bg-white/12 text-white hover:bg-white/20'
+                              }`}
+                            >
+                              <span className="truncate max-w-[110px]">{person.name}</span>
+                              <span className={isSelected ? 'text-[#111827]/75 text-[10.5px]' : 'text-white/60 text-[10.5px]'}>
+                                @{uname}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-white/55">
+                      Tagged friends will get a notification when you share this {isPostMode ? 'post' : 'story'}.
+                    </p>
+                  </div>
+                );
+              })()}
+
               {activeTool === 'stickers' && !isVideoMode && (
                 <div className="space-y-2.5">
                   <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -2589,7 +2696,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                         style={{ fontFamily: f.cssFamily }}
                         className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${
                           edit.textFont === f.id
-                            ? 'bg-white text-[#151122]'
+                            ? 'keep-light-surface bg-white text-[#151122]'
                             : 'bg-white/10 text-white/80'
                         }`}
                       >

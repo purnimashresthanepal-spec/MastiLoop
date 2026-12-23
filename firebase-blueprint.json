@@ -2414,6 +2414,81 @@
         }
       },
       "required": ["id", "maintenanceMode", "allowNewRegistrations", "allowPublicPosts", "allowStories", "allowVoiceVideoCalls", "reportAutoReviewThreshold", "supportEmail", "announcementBanner", "updatedByUid", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Facebook-style activity notification stored per recipient at /users/{userId}/notifications/{notificationId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "actorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "actorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "actorColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "actorPhotoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "type": {
+          "type": "string",
+          "enum": ["post_like", "post_comment", "friend_request", "friend_accept", "friend_post", "post_mention", "story_mention"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetPreviewUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "recipientUid", "actorUid", "actorName", "actorInitials", "actorColor", "type", "targetId", "snippet", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -2440,6 +2515,10 @@
     "/users/{userId}/pushSubscriptions/{subId}": {
       "schema": "PushSubscription",
       "description": "Device Web Push (VAPID) subscriptions for closed-app call and message alerts."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": "UserNotification",
+      "description": "Recipient-owned Facebook-style activity notifications for likes, comments, friend requests, friend posts, and post/story mentions."
     },
     "/friendships/{friendshipId}": {
       "schema": "Friendship",

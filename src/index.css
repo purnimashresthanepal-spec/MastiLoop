@@ -103,7 +103,7 @@
   .bg-\[\#F8F7FC\]\/80 {
     background-color: #0f0d18 !important;
   }
-  .bg-white:not(.keep-light-surface),
+  .bg-white:not(.keep-light-surface):not(.text-\[\#151122\]):not(.text-\[\#16121F\]):not(.text-\[\#181524\]):not(.text-\[\#111827\]):not(.text-black):not(.text-slate-950):not(.text-slate-900):not(.text-zinc-900):not(.text-neutral-900):not(.text-gray-900),
   .lg\:bg-white:not(.keep-light-surface) {
     background-color: #181524 !important;
   }
@@ -208,7 +208,7 @@
   }
 
   /* Text / ink hierarchy (preserve dark ink on bright sunshine/aqua pills) */
-  .text-\[\#201C2B\]:not(.bg-\[\#FFC857\]) {
+  .text-\[\#201C2B\]:not(.bg-\[\#FFC857\]):not(.keep-light-surface) {
     color: #f2effa !important;
   }
   .text-\[\#524E5E\] {
