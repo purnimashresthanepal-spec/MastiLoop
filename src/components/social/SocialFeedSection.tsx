@@ -9,7 +9,7 @@ import {
   Heart,
   ImagePlus,
   MessageCircle,
-  Share2,
+  Send,
   Trash2,
   Users,
   X,
@@ -37,7 +37,7 @@ import {
   toggleSavedPostId,
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
-import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
 import {
   loadUserAppSettings,
   subscribeUserAppSettings,
@@ -45,6 +45,7 @@ import {
 } from '../../utils/userSettings';
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
+import { FeedVideoPlayer } from './FeedVideoPlayer';
 import { PostMusicPill } from './PostMusicPill';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
 import { ShareSheetModal } from './ShareSheetModal';
@@ -175,14 +176,48 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const lastMediaTapRef = useRef<{ postId: string; timeMs: number } | null>(null);
   const burstTimerRef = useRef<number | null>(null);
 
-  // Image loaded tracking
+  // Image loaded tracking + active audio / playing video coordination
   const [loadedImageIds, setLoadedImageIds] = useState<Record<string, boolean>>({});
+  const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(null);
+  const [playingVideoPostId, setPlayingVideoPostId] = useState<string | null>(null);
+  const articleRefs = useRef<Record<string, HTMLElement | null>>({});
+  const visibilityRatiosRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return () => {
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
     };
   }, []);
+
+  // Observe visible feed posts so image posts with a song auto-play cleanly when scrolled into view
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.postId;
+          if (!id) continue;
+          visibilityRatiosRef.current[id] = entry.isIntersecting ? entry.intersectionRatio : 0;
+        }
+        let bestId: string | null = null;
+        let bestRatio = 0.45;
+        for (const [id, ratio] of Object.entries(visibilityRatiosRef.current)) {
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestId = id;
+          }
+        }
+        setActiveAudioPostId((cur) => (cur === bestId ? cur : bestId));
+      },
+      { threshold: [0, 0.25, 0.45, 0.65, 0.85] },
+    );
+
+    const nodes = Object.values(articleRefs.current);
+    for (const node of nodes) {
+      if (node) observer.observe(node);
+    }
+    return () => observer.disconnect();
+  }, [posts, feedFilter, savedPostIds]);
 
   const handleToggleSavePost = (postId: string) => {
     setSavedPostIds((prev) => {
@@ -237,14 +272,15 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     const file = input.files?.[0];
     if (!file) return;
 
-    if (file.type.startsWith('video/')) {
+    const looksLikeVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(file.name);
+    if (looksLikeVideo) {
       if (file.size === 0) {
-        input.value = '';
         setComposerError('Selected video appears empty. Please try another clip.');
         return;
       }
       if (file.size > MAX_POST_VIDEO_BYTES) {
-        input.value = '';
         setComposerError(
           'Video is too large (max 50 MB). Please choose a shorter or compressed clip.',
         );
@@ -256,7 +292,6 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
       activeVideoUrlRef.current = previewUrl;
       setEditorSource(null);
       setEditorVideoSource({ file, previewUrl });
-      input.value = '';
       return;
     }
 
@@ -364,6 +399,9 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             ref={fileInputRef}
             type="file"
             accept="image/*,video/*"
+            onClick={(e) => {
+              e.currentTarget.value = '';
+            }}
             onChange={(e) => void handleSelectPostMedia(e)}
             className="hidden"
             aria-label="Upload post photo or video"
@@ -373,6 +411,9 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             ref={videoFileInputRef}
             type="file"
             accept="video/*"
+            onClick={(e) => {
+              e.currentTarget.value = '';
+            }}
             onChange={(e) => void handleSelectPostMedia(e)}
             className="hidden"
             aria-label="Upload video from gallery"
@@ -402,12 +443,30 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             setEditorSource(null);
             clearVideoEditor(true);
           }}
-          onShare={async ({ image, videoFile, thumbnailImage, suggestedCaption, musicId, musicLabel }) => {
+          onShare={async ({
+            image,
+            videoFile,
+            thumbnailImage,
+            suggestedCaption,
+            musicId,
+            musicLabel,
+            showMusicDetails,
+            lyrics,
+            videoVolume,
+            musicVolume,
+          }) => {
             const baseCaption = (suggestedCaption ?? captionDraft).trim().slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
             const finalCaption = appendCustomMusicTagToCaption(
               baseCaption,
               musicId ?? null,
               musicLabel ?? null,
+              {
+                showMusicDetails,
+                lyrics: videoFile ? lyrics ?? null : null,
+                videoVolume: videoFile ? videoVolume : undefined,
+                musicVolume,
+                maxLength: SOCIAL_LIMITS.POST_CAPTION_MAX,
+              },
             ).slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
 
             setComposerError(null);
@@ -470,20 +529,20 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
 
       {/* Feed list */}
       {loadingPosts && posts.length === 0 ? (
-        <div className="space-y-4">
+        <div className="-mx-4 space-y-2 sm:mx-0 sm:space-y-5">
           {[1, 2].map((key) => (
             <div
               key={key}
-              className="rounded-[20px] border border-[#E7E3F3] bg-white p-5 space-y-3"
+              className="border-b border-[#E7E3F3] bg-white py-3 space-y-3 sm:rounded-[20px] sm:border sm:p-5"
             >
-              <div className="flex items-center gap-3">
-                <div className="h-11 w-11 rounded-full animate-pulse bg-[#E7E3F3]" />
+              <div className="flex items-center gap-2.5 px-3 sm:px-0">
+                <div className="h-9 w-9 rounded-full animate-pulse bg-[#E7E3F3]" />
                 <div className="space-y-1.5 flex-1">
-                  <div className="h-3.5 w-32 rounded animate-pulse bg-[#E7E3F3]" />
-                  <div className="h-3 w-20 rounded animate-pulse bg-[#F1EEF8]" />
+                  <div className="h-3.5 w-28 rounded animate-pulse bg-[#E7E3F3]" />
+                  <div className="h-2.5 w-16 rounded animate-pulse bg-[#F1EEF8]" />
                 </div>
               </div>
-              <div className="h-60 w-full rounded-2xl animate-pulse bg-[#F1EEF8]" />
+              <div className="h-72 w-full animate-pulse bg-[#F1EEF8] sm:rounded-2xl" />
             </div>
           ))}
         </div>
@@ -509,68 +568,72 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           );
         }
         return (
-        <div className="space-y-5" data-testid="social-feed-list">
+        <div className="-mx-4 space-y-2 sm:mx-0 sm:space-y-5" data-testid="social-feed-list">
           {visiblePosts.map((post) => {
             const isOwner = resolveIsOwner(post.authorUid);
             const isLiked = likedSet.has(post.id);
             const isSaved = savedPostIds.includes(post.id);
             const commentsOpen = openCommentsPostId === post.id;
             const imageLoaded = Boolean(loadedImageIds[post.id]);
-            const { label: postMusicLabel, cleanCaption } = extractMusicTagFromCaption(
-              post.caption || '',
-            );
-            const captionBody = cleanCaption || post.caption || '';
-            const isLongCaption = captionBody.length > 180;
+            const {
+              label: postMusicLabel,
+              cleanCaption,
+              hideDetails: hideMusicDetails,
+              lyrics: postLyrics,
+              videoVolume: postVideoVolume,
+              musicVolume: postMusicVolume,
+            } = extractMusicMetaFromCaption(post.caption || '');
+            const captionBody = cleanCaption;
+            const isLongCaption = captionBody.length > 96;
             const captionExpanded = Boolean(expandedCaptionIds[post.id]);
+            const authorHandle = post.authorUsername || post.authorName;
 
             return (
               <article
                 key={post.id}
+                ref={(el) => {
+                  articleRefs.current[post.id] = el;
+                }}
+                data-post-id={post.id}
                 data-testid={`social-post-card-${post.id}`}
-                className="overflow-hidden rounded-[20px] border border-[#E7E3F3] bg-white shadow-xs"
+                className="overflow-hidden border-b border-[#EFEBF9] bg-white sm:rounded-[20px] sm:border sm:border-[#E7E3F3] sm:shadow-xs"
               >
                 {/* Header */}
-                <div className="flex items-center justify-between gap-2 px-3.5 py-3 sm:gap-3 sm:px-5 sm:py-3.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <Avatar
                       initials={post.authorInitials}
                       color={post.avatarColor}
                       photoUrl={post.authorPhotoURL}
-                      size="md"
+                      size="sm"
                       shape="circle"
                       alt={post.authorName}
+                      className="!h-9 !w-9 shrink-0"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="truncate text-[15px] font-semibold text-[#201C2B]">
+                        <span className="truncate text-[14px] font-semibold leading-tight text-[#201C2B]">
                           {post.authorName}
                         </span>
-                        {post.authorUsername && (
-                          <span className="truncate text-xs text-[#716D7D]">
-                            @{post.authorUsername}
-                          </span>
+                        {post.visibility === 'friends' && (
+                          <Users className="h-3 w-3 shrink-0 text-[#716D7D]" aria-label="Friends only" />
                         )}
                       </div>
-                      <p className="flex flex-nowrap items-center gap-1 text-[11px] sm:gap-1.5 sm:text-xs text-[#716D7D] whitespace-nowrap overflow-hidden">
-                        <span className="truncate min-w-0">{post.regionLabel}</span>
-                        <span className="shrink-0" aria-hidden="true">·</span>
-                        <span className="shrink-0 whitespace-nowrap">
-                          {formatRelativeTime(post.createdAtMs)}
-                        </span>
-                        <span className="shrink-0" aria-hidden="true">·</span>
-                        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                          {post.visibility === 'public' ? (
-                            <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          ) : (
-                            <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      {post.regionLabel && (
+                        <p className="flex items-center gap-1 truncate text-[11px] leading-tight text-[#716D7D]">
+                          <span className="truncate">{post.regionLabel}</span>
+                          {post.visibility === 'public' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <Globe className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                            </>
                           )}
-                          {post.visibility === 'public' ? 'Public' : 'Friends'}
-                        </span>
-                      </p>
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     {isOwner ? (
                       <>
                         <button
@@ -578,7 +641,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           onClick={() => startEditing(post)}
                           aria-label={`Edit post caption by ${post.authorName}`}
                           data-testid={`edit-post-${post.id}`}
-                          className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
                         >
                           <Edit3 className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -587,7 +650,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                           onClick={() => void onDeletePost(post)}
                           aria-label={`Delete post by ${post.authorName}`}
                           data-testid={`delete-post-${post.id}`}
-                          className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
                         >
                           <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -598,7 +661,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                         onClick={() => onReportPost(post)}
                         aria-label={`Report post by ${post.authorName}`}
                         data-testid={`report-post-${post.id}`}
-                        className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#716D7D] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
                       >
                         <Flag className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -606,37 +669,33 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Media (Photo or Video full-display) */}
+                {/* Edge-to-edge Media */}
                 {isVideoPostMedia(post.imageUrl, post.storagePath) ? (
-                  <div className="relative bg-black">
-                    <video
-                      src={getPlayableVideoUrl(post.imageUrl)}
-                      poster={
-                        post.thumbnailUrl ||
-                        extractThumbnailFromCaption(post.caption).thumbnailUrl ||
-                        getCloudinaryVideoPosterUrl(post.imageUrl) ||
-                        undefined
-                      }
-                      controls
-                      playsInline
-                      preload={appSettings.dataSaver ? 'none' : 'metadata'}
-                      onError={(e) => {
-                        if (e.currentTarget.currentSrc !== post.imageUrl && e.currentTarget.dataset.rawFallback !== '1') {
-                          e.currentTarget.dataset.rawFallback = '1';
-                          e.currentTarget.src = post.imageUrl;
-                        }
-                      }}
-                      aria-label={cleanCaption || post.caption || `Video shared by ${post.authorName}`}
-                      className="max-h-[640px] w-full bg-black object-contain"
-                    />
-                    {postMusicLabel && (
-                      <div className="pointer-events-none absolute top-3 left-3 right-3 flex justify-start">
-                        <div className="pointer-events-auto">
-                          <PostMusicPill label={postMusicLabel} />
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  <FeedVideoPlayer
+                    postId={post.id}
+                    src={getPlayableVideoUrl(post.imageUrl)}
+                    fallbackSrc={post.imageUrl}
+                    poster={
+                      post.thumbnailUrl ||
+                      extractThumbnailFromCaption(post.caption).thumbnailUrl ||
+                      getCloudinaryVideoPosterUrl(post.imageUrl) ||
+                      undefined
+                    }
+                    ariaLabel={cleanCaption || `Video shared by ${post.authorName}`}
+                    preload={appSettings.dataSaver ? 'none' : 'metadata'}
+                    musicLabel={postMusicLabel}
+                    hideMusicDetails={hideMusicDetails}
+                    lyrics={postLyrics}
+                    videoVolume={postVideoVolume}
+                    musicVolume={postMusicVolume}
+                    isExternallyPlaying={playingVideoPostId === post.id}
+                    onPlayStateChange={(id, isPlaying) => {
+                      setPlayingVideoPostId((cur) => {
+                        if (isPlaying) return id;
+                        return cur === id ? null : cur;
+                      });
+                    }}
+                  />
                 ) : (
                   <div
                     onDoubleClick={() => triggerDoubleTapLike(post)}
@@ -644,14 +703,14 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     className="relative select-none bg-[#F3F0FF] cursor-pointer"
                   >
                     {!imageLoaded && (
-                      <div className="aspect-[16/10] w-full animate-pulse bg-[#E7E3F3]" />
+                      <div className="aspect-[4/3] w-full animate-pulse bg-[#E7E3F3]" />
                     )}
                     <img
                       src={post.imageUrl}
-                      alt={cleanCaption || post.caption || `Photo shared by ${post.authorName}`}
+                      alt={cleanCaption || `Photo shared by ${post.authorName}`}
                       referrerPolicy="no-referrer"
                       onLoad={() => setLoadedImageIds((prev) => ({ ...prev, [post.id]: true }))}
-                      className={`max-h-[600px] w-full object-cover transition-opacity duration-200 ${
+                      className={`max-h-[620px] w-full object-cover transition-opacity duration-200 ${
                         imageLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
                       }`}
                     />
@@ -667,16 +726,98 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     {postMusicLabel && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute bottom-3 left-3 right-3 flex justify-start"
+                        className={`absolute bottom-3 left-3 right-3 z-10 flex ${
+                          hideMusicDetails ? 'justify-end' : 'justify-start'
+                        }`}
                       >
-                        <PostMusicPill label={postMusicLabel} />
+                        <PostMusicPill
+                          label={postMusicLabel}
+                          autoPlay={activeAudioPostId === post.id && !playingVideoPostId}
+                          volume={Math.max(0, Math.min(1, postMusicVolume / 100))}
+                          muted={postMusicVolume === 0}
+                          compactHidden={hideMusicDetails}
+                        />
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Caption or Inline Edit */}
-                <div className="px-4 py-3 sm:px-5 space-y-2.5">
+                {/* Instagram-style Actions Bar immediately below media */}
+                <div className="px-3 pt-1.5 pb-3 sm:px-4 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => void onToggleLike(post)}
+                        aria-pressed={isLiked}
+                        aria-label={isLiked ? 'Unlike post' : 'Like post'}
+                        data-testid={`like-post-${post.id}`}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
+                      >
+                        <Heart
+                          className={`h-[24px] w-[24px] shrink-0 transition-colors ${
+                            isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {post.likesCount > 0 && (
+                          <span className="tabular-nums text-[13px] font-semibold text-[#201C2B]">
+                            {post.likesCount.toLocaleString()}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenCommentsPostId((cur) => (cur === post.id ? null : post.id))
+                        }
+                        aria-expanded={commentsOpen}
+                        aria-label="Open comments"
+                        data-testid={`comment-toggle-${post.id}`}
+                        className={`inline-flex min-h-[38px] items-center gap-1.5 bg-transparent transition-transform active:scale-90 hover:opacity-75 ${
+                          commentsOpen ? 'text-[#6C4CF1]' : 'text-[#201C2B]'
+                        }`}
+                      >
+                        <MessageCircle className="h-[24px] w-[24px] shrink-0" aria-hidden="true" />
+                        {post.commentsCount > 0 && (
+                          <span className="tabular-nums text-[13px] font-semibold text-[#201C2B]">
+                            {post.commentsCount.toLocaleString()}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSharePost(post);
+                        }}
+                        aria-label="Share post"
+                        data-testid={`share-post-${post.id}`}
+                        className="inline-flex min-h-[38px] items-center bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
+                      >
+                        <Send className="h-[22px] w-[22px] shrink-0 -rotate-12" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSavePost(post.id)}
+                      aria-pressed={isSaved}
+                      aria-label={isSaved ? 'Remove from saved' : 'Save post'}
+                      data-testid={`save-post-${post.id}`}
+                      className="inline-flex h-9 w-9 items-center justify-center bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
+                    >
+                      <Bookmark
+                        className={`h-[24px] w-[24px] transition-colors ${
+                          isSaved ? 'fill-current text-[#201C2B]' : 'text-[#201C2B]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+
+                  {/* Caption or Inline Edit */}
                   {editingPostId === post.id ? (
                     <div className="space-y-2.5 rounded-2xl border border-[#DDD7EE] bg-[#F8F7FC] p-3">
                       <textarea
@@ -734,108 +875,35 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       </div>
                     </div>
                   ) : (
-                    (cleanCaption || !postMusicLabel) &&
-                    post.caption && (
-                      <div className="flex items-baseline justify-between gap-3">
-                        <p className="text-[15px] leading-relaxed text-[#201C2B] min-w-0 break-words">
-                          {isLongCaption && !captionExpanded
-                            ? `${captionBody.slice(0, 180)}… `
-                            : captionBody}
-                          {isLongCaption && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedCaptionIds((prev) => ({
-                                  ...prev,
-                                  [post.id]: !prev[post.id],
-                                }))
-                              }
-                              className="ml-1 text-xs font-semibold text-[#6C4CF1] hover:underline"
-                            >
-                              {captionExpanded ? 'Show less' : 'See more'}
-                            </button>
-                          )}
-                        </p>
-                        <span className="shrink-0 text-xs text-[#716D7D] whitespace-nowrap">
-                          {formatRelativeTime(post.createdAtMs)}
+                    cleanCaption && (
+                      <p className="text-[13.5px] leading-snug text-[#201C2B] break-words">
+                        <span className="mr-1.5 font-semibold text-[#201C2B]">
+                          {authorHandle}
                         </span>
-                      </div>
+                        {isLongCaption && !captionExpanded
+                          ? `${captionBody.slice(0, 96)}…`
+                          : captionBody}
+                        {isLongCaption && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCaptionIds((prev) => ({
+                                ...prev,
+                                [post.id]: !prev[post.id],
+                              }))
+                            }
+                            className="ml-1 text-[13px] font-medium text-[#716D7D] hover:text-[#201C2B]"
+                          >
+                            {captionExpanded ? 'less' : 'more'}
+                          </button>
+                        )}
+                      </p>
                     )
                   )}
 
-                  {/* Instagram-style icon-only Like / Comment / Share + Bookmark bar */}
-                  <div className="flex items-center justify-between gap-2 border-t border-[#F1EEF8] pt-1.5">
-                    <div className="flex items-center gap-3 sm:gap-4">
-                      <button
-                        type="button"
-                        onClick={() => void onToggleLike(post)}
-                        aria-pressed={isLiked}
-                        aria-label={isLiked ? 'Unlike post' : 'Like post'}
-                        data-testid={`like-post-${post.id}`}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 bg-transparent px-1 text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
-                      >
-                        <Heart
-                          className={`h-6 w-6 shrink-0 transition-colors ${
-                            isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        {post.likesCount > 0 && (
-                          <span className="tabular-nums text-sm font-semibold text-[#201C2B]">
-                            {post.likesCount.toLocaleString()}
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenCommentsPostId((cur) => (cur === post.id ? null : post.id))
-                        }
-                        aria-expanded={commentsOpen}
-                        aria-label="Open comments"
-                        data-testid={`comment-toggle-${post.id}`}
-                        className={`inline-flex min-h-[40px] items-center gap-1.5 bg-transparent px-1 transition-transform active:scale-90 hover:opacity-75 ${
-                          commentsOpen ? 'text-[#6C4CF1]' : 'text-[#201C2B]'
-                        }`}
-                      >
-                        <MessageCircle className="h-6 w-6 shrink-0" aria-hidden="true" />
-                        {post.commentsCount > 0 && (
-                          <span className="tabular-nums text-sm font-semibold text-[#201C2B]">
-                            {post.commentsCount.toLocaleString()}
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSharePost(post);
-                        }}
-                        aria-label="Share post"
-                        data-testid={`share-post-${post.id}`}
-                        className="inline-flex min-h-[40px] items-center bg-transparent px-1 text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
-                      >
-                        <Share2 className="h-[22px] w-[22px] shrink-0" aria-hidden="true" />
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSavePost(post.id)}
-                      aria-pressed={isSaved}
-                      aria-label={isSaved ? 'Remove from saved' : 'Save post'}
-                      data-testid={`save-post-${post.id}`}
-                      className="inline-flex h-10 w-10 items-center justify-center bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
-                    >
-                      <Bookmark
-                        className={`h-6 w-6 transition-colors ${
-                          isSaved ? 'fill-current text-[#201C2B]' : 'text-[#201C2B]'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
+                  <p className="text-[11px] font-normal text-[#716D7D]">
+                    {formatRelativeTime(post.createdAtMs)}
+                  </p>
                 </div>
 
                 {/* Comments now open in FullPageCommentsSheet */}

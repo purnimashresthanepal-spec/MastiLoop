@@ -2985,29 +2985,57 @@ export default function App() {
   };
 
   const handlePublishStatus = async (params: {
-    imageResult: ProcessedImageResult;
+    imageResult?: ProcessedImageResult;
+    videoFile?: File;
+    videoPreviewUrl?: string;
     caption: string;
     visibility: PostVisibility;
   }) => {
     if (verifiedAuthUser) {
-      const docId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const uploaded = await uploadCompressedImageToStorage({
-        blob: params.imageResult.blob,
-        folder: 'statuses',
-        uid: verifiedAuthUser.uid,
-        docId,
-      });
+      let mediaUrl = '';
+      let storagePath = '';
+      if (params.videoFile) {
+        const docId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const uploadedVideo = await uploadChatVideoToStorage({
+          file: params.videoFile,
+          docId,
+        });
+        mediaUrl = uploadedVideo.downloadUrl;
+        storagePath = uploadedVideo.storagePath;
+      } else if (params.imageResult) {
+        const docId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const uploaded = await uploadCompressedImageToStorage({
+          blob: params.imageResult.blob,
+          folder: 'statuses',
+          uid: verifiedAuthUser.uid,
+          docId,
+        });
+        mediaUrl = uploaded.downloadUrl;
+        storagePath = uploaded.storagePath;
+      } else {
+        throw new Error('Please choose a photo or video for your story.');
+      }
+
       const created = await createImageStatusInFirestore({
         authorUid: verifiedAuthUser.uid,
         profile: state.profile,
-        imageUrl: uploaded.downloadUrl,
-        storagePath: uploaded.storagePath,
+        imageUrl: mediaUrl,
+        storagePath,
         caption: params.caption,
         visibility: params.visibility,
       });
       setLiveStatuses((prev) => [...prev, created]);
-      showToast('Status shared! It will disappear after 24 hours.');
+      showToast('Story shared!');
       return;
+    }
+
+    const localUrl =
+      params.videoPreviewUrl ||
+      (params.videoFile ? URL.createObjectURL(params.videoFile) : '') ||
+      params.imageResult?.previewDataUrl ||
+      '';
+    if (!localUrl) {
+      throw new Error('Please choose a photo or video for your story.');
     }
 
     const now = Date.now();
@@ -3018,7 +3046,8 @@ export default function App() {
       authorInitials: state.profile.avatarInitials,
       avatarColor: state.profile.avatarColor,
       authorPhotoURL: state.profile.photoURL,
-      imageUrl: params.imageResult.previewDataUrl,
+      imageUrl: localUrl,
+      storagePath: params.videoFile ? `chat_videos/local_${now}.mp4` : undefined,
       caption: params.caption,
       visibility: params.visibility,
       viewsCount: 0,

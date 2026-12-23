@@ -4,6 +4,8 @@ import {
   Check,
   ChevronLeft,
   Crop,
+  Eye,
+  EyeOff,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -63,13 +65,24 @@ import {
   type StickerBadgePreset,
   type StickerCategoryId,
 } from '../../utils/photoEditorLogic';
-import { playAmbientMusic, stopAmbientMusic } from '../../utils/ambientMusicPlayer';
 import {
+  playAmbientMusic,
+  setAmbientMusicVolume,
+  stopAmbientMusic,
+} from '../../utils/ambientMusicPlayer';
+import {
+  LYRICS_TRANSITIONS,
   cacheResolvedSongPreview,
+  clampLyricsOverlay,
+  fetchSongLyrics,
   formatSongBadgeLabel,
   playExternalSongPreview,
+  setExternalSongVolume,
   stopExternalSongPreview,
   type ExternalSongTrack,
+  type SongLyricsOverlay,
+  type SongLyricsStyle,
+  type SongLyricsTransition,
 } from '../../utils/musicSearch';
 import { ViralMusicPicker } from '../photo/ViralMusicPicker';
 import { playPopSound, playTapSound } from '../../utils/soundEffects';
@@ -81,6 +94,7 @@ import {
 
 type StoryTool =
   | 'music'
+  | 'lyrics'
   | 'thumbnail'
   | 'caption'
   | 'stickers'
@@ -107,11 +121,16 @@ interface FbStoryEditorProps {
     suggestedCaption?: string;
     musicId?: PhotoMusicId | null;
     musicLabel?: string | null;
+    showMusicDetails?: boolean;
+    lyrics?: SongLyricsOverlay | null;
+    videoVolume?: number;
+    musicVolume?: number;
   }) => Promise<void> | void;
 }
 
 const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'music', label: 'Music', icon: Music },
+  { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
   { id: 'stickers', label: 'Stickers', icon: Smile },
   { id: 'text', label: 'Text', icon: Type },
   { id: 'effects', label: 'Effects', icon: Sparkles },
@@ -123,6 +142,7 @@ const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: 
 const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
   [
     { id: 'music', label: 'Music', icon: Music },
+    { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
     { id: 'stickers', label: 'Stickers', icon: Smile },
     { id: 'text', label: 'Text', icon: Type },
@@ -135,6 +155,7 @@ const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
 const POST_VIDEO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
   [
     { id: 'music', label: 'Music', icon: Music },
+    { id: 'lyrics', label: 'Lyrics', icon: MessageSquareText },
     { id: 'thumbnail', label: 'Thumbnail', icon: ImageIcon },
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
   ];
@@ -161,7 +182,10 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
   const [edit, setEdit] = useState<PhotoEditState>(DEFAULT_PHOTO_EDIT_STATE);
   const [captionText, setCaptionText] = useState(initialCaption);
-  const [videoMuted, setVideoMuted] = useState(true);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [videoVolume, setVideoVolume] = useState(100);
+  const lastNonZeroVideoVolRef = useRef(100);
+  const [musicVolume, setMusicVolume] = useState(85);
   const [videoReady, setVideoReady] = useState(false);
   const [videoPaused, setVideoPaused] = useState(false);
   const [videoDecodeError, setVideoDecodeError] = useState(false);
@@ -172,17 +196,48 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     isHevc: boolean;
   } | null>(null);
   const [videoErrorCode, setVideoErrorCode] = useState<number | null>(null);
+  const [videoReadError, setVideoReadError] = useState<string | null>(null);
   const retriedVideoBlobUrlRef = useRef<string | null>(null);
-  const hasRetriedVideoLoadRef = useRef(false);
+  const videoRetryStageRef = useRef<0 | 1 | 2>(0);
+  const cachedVideoBufferRef = useRef<{ buffer: ArrayBuffer; mime: string; isHevc: boolean } | null>(null);
   const [activeTool, setActiveTool] = useState<StoryTool | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
 
-  // Music state
+  // Music & lyrics state
   const [playingMusicId, setPlayingMusicId] = useState<PhotoMusicId | null>(null);
   const [selectedExternalSong, setSelectedExternalSong] = useState<ExternalSongTrack | null>(null);
   const [playingExternalId, setPlayingExternalId] = useState<string | null>(null);
+  const [showMusicDetails, setShowMusicDetails] = useState(true);
+  const [lyricsLines, setLyricsLines] = useState<string[]>([]);
+  const [lyricsMatchMeta, setLyricsMatchMeta] = useState<{
+    trackName: string;
+    artistName: string;
+    hasSynced: boolean;
+    hookIndex: number;
+  } | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsNotFound, setLyricsNotFound] = useState(false);
+  const [lyricsOverlay, setLyricsOverlay] = useState<SongLyricsOverlay | null>(null);
+  const [lyricsActive, setLyricsActive] = useState(false);
+  const [lyricsAnimKey, setLyricsAnimKey] = useState(0);
+  const [musicDrawerTab, setMusicDrawerTab] = useState<'songs' | 'mix'>('songs');
+  const [lyricsDrawerTab, setLyricsDrawerTab] = useState<'lines' | 'style' | 'motion'>('lines');
+
+  // Keep live editor preview audio levels synced with sliders
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.volume = Math.max(0, Math.min(1, videoVolume / 100));
+    el.muted = videoMuted || videoVolume === 0;
+  }, [videoVolume, videoMuted, activeVideoUrl]);
+
+  useEffect(() => {
+    const vol = Math.max(0, Math.min(1, musicVolume / 100));
+    setExternalSongVolume(vol);
+    setAmbientMusicVolume(vol);
+  }, [musicVolume]);
 
   // Sticker state
   const [stickerCategory, setStickerCategory] = useState<StickerCategoryId>('featured');
@@ -217,14 +272,34 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     moved: boolean;
     pinched: boolean;
   } | null>(null);
+  const lyricsGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    moved: boolean;
+    pinched: boolean;
+  } | null>(null);
+  const mediaPanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
   const pinchRef = useRef<{
-    target: 'text' | 'sticker';
+    target: 'text' | 'sticker' | 'lyrics' | 'media';
     stickerId: string | null;
     startDist: number;
     startSize: number;
   } | null>(null);
   const draggingStickerRef = useRef<{ id: string } | null>(null);
   const [isTextActive, setIsTextActive] = useState(false);
+  const mediaZoom = edit.mediaZoom ?? 1;
+  const mediaPanX = edit.mediaPanX ?? 0;
+  const mediaPanY = edit.mediaPanY ?? 0;
+  const didPinchMediaRef = useRef(false);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -250,13 +325,15 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
       retriedVideoBlobUrlRef.current = null;
     }
-    hasRetriedVideoLoadRef.current = false;
+    videoRetryStageRef.current = 0;
+    cachedVideoBufferRef.current = null;
     setVideoRetryPending(false);
     setVideoReady(false);
     setVideoPaused(false);
     setVideoDecodeError(false);
     setVideoCodecInfo(null);
     setVideoErrorCode(null);
+    setVideoReadError(null);
     setThumbnailResult(null);
     setThumbnailError(null);
     setActiveVideoUrl(videoSource?.previewUrl || '');
@@ -286,54 +363,186 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     if (el) el.muted = videoMuted;
   }, [videoMuted]);
 
+  // Auto-fetch real synced song lyrics whenever an external song is selected
+  useEffect(() => {
+    if (!selectedExternalSong) {
+      setLyricsLines([]);
+      setLyricsMatchMeta(null);
+      setLyricsNotFound(false);
+      setLyricsLoading(false);
+      setLyricsOverlay(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLyricsLoading(true);
+    setLyricsNotFound(false);
+    setLyricsLines([]);
+    setLyricsMatchMeta(null);
+    // Reset old song's lyrics immediately so mismatched words never linger when changing songs
+    setLyricsOverlay(null);
+    fetchSongLyrics({
+      title: selectedExternalSong.title,
+      artist: selectedExternalSong.artist,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setLyricsLoading(false);
+        if (res.found && res.lines.length > 0) {
+          const hookIdx =
+            typeof res.hookIndex === 'number' && res.hookIndex >= 0 && res.hookIndex < res.lines.length
+              ? res.hookIndex
+              : 0;
+          setLyricsLines(res.lines);
+          setLyricsMatchMeta({
+            trackName: res.trackName || selectedExternalSong.title,
+            artistName: res.artistName || selectedExternalSong.artist,
+            hasSynced: Boolean(res.hasSynced),
+            hookIndex: hookIdx,
+          });
+          // Start on the recognizable chorus/hook instead of the song's quiet intro
+          const snippet = res.lines.slice(hookIdx, hookIdx + 2).join('\n').slice(0, 95);
+          setLyricsOverlay({
+            text: snippet,
+            x: 0.5,
+            y: isVideoMode ? 0.68 : 0.72,
+            size: 18,
+            style: 'glass',
+          });
+        } else {
+          setLyricsNotFound(true);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setLyricsLoading(false);
+          setLyricsNotFound(true);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [selectedExternalSong, isVideoMode]);
+
+  const readFileBytesSafely = async (file: File): Promise<ArrayBuffer> => {
+    try {
+      return await file.arrayBuffer();
+    } catch {
+      return await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result instanceof ArrayBuffer) {
+            resolve(reader.result);
+          } else {
+            reject(new Error('Could not read file bytes.'));
+          }
+        };
+        reader.onerror = () => {
+          reject(reader.error || new Error('FileReader failed.'));
+        };
+        reader.readAsArrayBuffer(file);
+      });
+    }
+  };
+
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') resolve(reader.result);
+        else reject(new Error('Data URL conversion failed.'));
+      };
+      reader.onerror = () => reject(reader.error || new Error('Data URL read failed.'));
+      reader.readAsDataURL(blob);
+    });
+
   const handleVideoLoadError = async (errCode: number | null) => {
     setVideoErrorCode(errCode);
     const file = videoSource?.file;
-    if (!file || hasRetriedVideoLoadRef.current) {
+    if (!file) {
       setVideoRetryPending(false);
       setVideoDecodeError(true);
       setVideoReady(true);
       return;
     }
 
-    hasRetriedVideoLoadRef.current = true;
-    setVideoRetryPending(true);
-    try {
-      // Sniff header bytes and re-wrap the File into a fresh memory-backed typed Blob.
-      // Fixes Android/Samsung content:// blob permission errors and missing/wrong MIME types.
-      const buffer = await file.arrayBuffer();
-      const detected = detectVideoCodecFromBytes(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 262_144)));
-      setVideoCodecInfo({ codecLabel: detected.codecLabel, isHevc: detected.isHevc });
-      if (detected.isHevc) {
-        // Check if this browser explicitly reports it cannot decode HEVC before retrying
-        const probe = document.createElement('video');
-        const canPlayHevc =
-          probe.canPlayType('video/mp4; codecs="hvc1"') ||
-          probe.canPlayType('video/mp4; codecs="hev1"');
-        if (!canPlayHevc) {
-          setVideoRetryPending(false);
-          setVideoDecodeError(true);
-          setVideoReady(true);
-          return;
+    // Stage 0 -> Stage 1: read bytes (with FileReader fallback), sniff codec, retry fresh typed Blob URL
+    if (videoRetryStageRef.current === 0) {
+      videoRetryStageRef.current = 1;
+      setVideoRetryPending(true);
+      try {
+        const buffer = await readFileBytesSafely(file);
+        const detected = detectVideoCodecFromBytes(
+          new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 262_144)),
+        );
+        const mime = detected.containerMime || 'video/mp4';
+        cachedVideoBufferRef.current = { buffer, mime, isHevc: detected.isHevc };
+        setVideoCodecInfo({ codecLabel: detected.codecLabel, isHevc: detected.isHevc });
+
+        if (detected.isHevc) {
+          const probe = document.createElement('video');
+          const canPlayHevc =
+            probe.canPlayType('video/mp4; codecs="hvc1"') ||
+            probe.canPlayType('video/mp4; codecs="hev1"');
+          if (!canPlayHevc) {
+            setVideoRetryPending(false);
+            setVideoDecodeError(true);
+            setVideoReady(true);
+            return;
+          }
         }
+
+        const normalizedBlob = new Blob([buffer], { type: mime });
+        const retryUrl = URL.createObjectURL(normalizedBlob);
+        if (retriedVideoBlobUrlRef.current) {
+          URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
+        }
+        retriedVideoBlobUrlRef.current = retryUrl;
+        setVideoReady(false);
+        setVideoDecodeError(false);
+        setActiveVideoUrl(retryUrl);
+        setVideoRetryPending(false);
+        return;
+      } catch (err) {
+        const errName =
+          err && typeof err === 'object' && 'name' in err && typeof err.name === 'string'
+            ? err.name
+            : 'ReadError';
+        setVideoReadError(errName);
+        setVideoRetryPending(false);
+        setVideoDecodeError(true);
+        setVideoReady(true);
+        return;
       }
-      const normalizedBlob = new Blob([buffer], {
-        type: detected.containerMime || 'video/mp4',
-      });
-      const retryUrl = URL.createObjectURL(normalizedBlob);
-      if (retriedVideoBlobUrlRef.current) {
-        URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
-      }
-      retriedVideoBlobUrlRef.current = retryUrl;
-      setVideoReady(false);
-      setVideoDecodeError(false);
-      setActiveVideoUrl(retryUrl);
-      setVideoRetryPending(false);
-    } catch {
-      setVideoRetryPending(false);
-      setVideoDecodeError(true);
-      setVideoReady(true);
     }
+
+    // Stage 1 -> Stage 2: if blob: URL still fails in a nested Android iframe, retry once via data: URL (<= 12 MB)
+    const cached = cachedVideoBufferRef.current;
+    if (
+      videoRetryStageRef.current === 1 &&
+      cached &&
+      !cached.isHevc &&
+      cached.buffer.byteLength > 0 &&
+      cached.buffer.byteLength <= 12 * 1024 * 1024
+    ) {
+      videoRetryStageRef.current = 2;
+      setVideoRetryPending(true);
+      try {
+        const dataUrl = await blobToDataUrl(new Blob([cached.buffer], { type: cached.mime }));
+        setVideoReady(false);
+        setVideoDecodeError(false);
+        setActiveVideoUrl(dataUrl);
+        setVideoRetryPending(false);
+        return;
+      } catch {
+        // Fall through to decode error card
+      }
+    }
+
+    setVideoRetryPending(false);
+    setVideoDecodeError(true);
+    setVideoReady(true);
   };
 
   const toggleEditorVideoPlayback = () => {
@@ -554,10 +763,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     stopExternalSongPreview();
     setPlayingExternalId(null);
     setSelectedExternalSong(null);
-    const ok = playAmbientMusic(musicId);
+    const ok = playAmbientMusic(musicId, Math.max(0, Math.min(1, musicVolume / 100)));
     setPlayingMusicId(ok ? musicId : null);
     setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
-    if (isVideoMode && ok) setVideoMuted(true);
   };
 
   const handleToggleExternal = (track: ExternalSongTrack) => {
@@ -573,11 +781,11 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     setEdit((prev) => ({ ...prev, musicId: null, musicLabel: label }));
     const started = playExternalSongPreview(track.previewUrl, {
       loop: true,
+      volume: Math.max(0, Math.min(1, musicVolume / 100)),
       onEnded: () => setPlayingExternalId(null),
       onError: () => setPlayingExternalId(null),
     });
     setPlayingExternalId(started ? track.id : null);
-    if (isVideoMode && started) setVideoMuted(true);
   };
 
   const handleAddEmojiSticker = (emoji: string) => {
@@ -671,18 +879,17 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   };
 
   const startPinchIfPossible = () => {
-    if (isVideoMode) return;
     const pts = Array.from(stagePointersRef.current.values());
     if (pts.length < 2) return;
     const dist = getPointerDistance(pts[0], pts[1]);
     if (dist <= 0) return;
 
     draggingStickerRef.current = null;
-    if (textGestureRef.current) {
-      textGestureRef.current.pinched = true;
-    }
+    mediaPanRef.current = null;
+    if (textGestureRef.current) textGestureRef.current.pinched = true;
+    if (lyricsGestureRef.current) lyricsGestureRef.current.pinched = true;
 
-    if (selectedStickerId) {
+    if (!isVideoMode && selectedStickerId) {
       const stk = edit.stickers.find((item) => item.id === selectedStickerId);
       if (stk) {
         pinchRef.current = {
@@ -695,21 +902,54 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       }
     }
 
-    if (edit.overlayText.trim()) {
+    if (lyricsActive && lyricsOverlay?.text.trim()) {
+      pinchRef.current = {
+        target: 'lyrics',
+        stickerId: null,
+        startDist: dist,
+        startSize: lyricsOverlay.size,
+      };
+      return;
+    }
+
+    if (!isVideoMode && isTextActive && edit.overlayText.trim()) {
       pinchRef.current = {
         target: 'text',
         stickerId: null,
         startDist: dist,
         startSize: edit.textSize,
       };
-      setIsTextActive(true);
+      return;
     }
+
+    // Default 2-finger pinch zooms the photo or video itself IN / OUT!
+    didPinchMediaRef.current = true;
+    pinchRef.current = {
+      target: 'media',
+      stickerId: null,
+      startDist: dist,
+      startSize: edit.mediaZoom ?? 1,
+    };
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     stagePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (stagePointersRef.current.size >= 2) {
       startPinchIfPossible();
+    } else if (
+      stagePointersRef.current.size === 1 &&
+      (edit.mediaZoom ?? 1) > 1.02 &&
+      !textGestureRef.current &&
+      !lyricsGestureRef.current &&
+      !draggingStickerRef.current
+    ) {
+      mediaPanRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: edit.mediaPanX ?? 0,
+        startPanY: edit.mediaPanY ?? 0,
+      };
     }
   };
 
@@ -722,7 +962,15 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       const pts = Array.from(stagePointersRef.current.values());
       const dist = getPointerDistance(pts[0], pts[1]);
       const activePinch = pinchRef.current;
-      if (activePinch.target === 'sticker' && activePinch.stickerId) {
+      if (activePinch.target === 'media') {
+        const ratio = activePinch.startDist > 0 ? dist / activePinch.startDist : 1;
+        const nextZoom = Math.max(0.6, Math.min(4, Number((activePinch.startSize * ratio).toFixed(2))));
+        setEdit((prev) => ({
+          ...prev,
+          mediaZoom: nextZoom,
+          ...(nextZoom <= 1.02 ? { mediaPanX: 0, mediaPanY: 0 } : {}),
+        }));
+      } else if (activePinch.target === 'sticker' && activePinch.stickerId) {
         const nextSize = clampPinchSize(
           activePinch.startSize,
           activePinch.startDist,
@@ -736,6 +984,15 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             item.id === activePinch.stickerId ? { ...item, size: nextSize } : item,
           ),
         }));
+      } else if (activePinch.target === 'lyrics') {
+        const nextSize = clampPinchSize(
+          activePinch.startSize,
+          activePinch.startDist,
+          dist,
+          12,
+          40,
+        );
+        setLyricsOverlay((prev) => (prev ? { ...prev, size: nextSize } : prev));
       } else {
         const nextSize = clampPinchSize(
           activePinch.startSize,
@@ -745,6 +1002,43 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           TEXT_SIZE_MAX,
         );
         setEdit((prev) => ({ ...prev, textSize: nextSize }));
+      }
+      return;
+    }
+
+    // 1-finger pan when zoomed into photo or video
+    const pan = mediaPanRef.current;
+    if (stagePointersRef.current.size === 1 && pan && pan.pointerId === e.pointerId) {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const dxNorm = (e.clientX - pan.startX) / rect.width;
+        const dyNorm = (e.clientY - pan.startY) / rect.height;
+        const maxPan = Math.min(0.65, Math.max(0.1, ((edit.mediaZoom ?? 1) - 1) * 0.5));
+        const nextPanX = Math.max(-maxPan, Math.min(maxPan, pan.startPanX + dxNorm));
+        const nextPanY = Math.max(-maxPan, Math.min(maxPan, pan.startPanY + dyNorm));
+        setEdit((prev) => ({ ...prev, mediaPanX: nextPanX, mediaPanY: nextPanY }));
+      }
+      return;
+    }
+
+    const lyrGesture = lyricsGestureRef.current;
+    if (
+      stagePointersRef.current.size === 1 &&
+      lyrGesture &&
+      lyrGesture.pointerId === e.pointerId &&
+      !lyrGesture.pinched
+    ) {
+      const dx = e.clientX - lyrGesture.startX;
+      const dy = e.clientY - lyrGesture.startY;
+      if (!lyrGesture.moved && !isTapGesture(dx, dy, 8)) {
+        lyrGesture.moved = true;
+        setLyricsActive(true);
+      }
+      if (lyrGesture.moved) {
+        const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
+        if (!raw) return;
+        const clamped = clampTextPosition(raw.x + lyrGesture.offsetX, raw.y + lyrGesture.offsetY);
+        setLyricsOverlay((prev) => (prev ? { ...prev, x: clamped.x, y: clamped.y } : prev));
       }
       return;
     }
@@ -777,8 +1071,21 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       pinchRef.current = null;
     }
 
+    if (mediaPanRef.current?.pointerId === e.pointerId) {
+      mediaPanRef.current = null;
+    }
+
     if (draggingStickerRef.current && stagePointersRef.current.size === 0) {
       draggingStickerRef.current = null;
+    }
+
+    const lyrGesture = lyricsGestureRef.current;
+    if (hadPointer && lyrGesture && lyrGesture.pointerId === e.pointerId) {
+      if (!lyrGesture.moved && !lyrGesture.pinched && e.type === 'pointerup') {
+        setActiveTool('lyrics');
+        playTapSound();
+      }
+      lyricsGestureRef.current = null;
     }
 
     const textGesture = textGestureRef.current;
@@ -807,6 +1114,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     const resolvedCaption = isPostMode
       ? captionText.trim() || aiCaption || edit.overlayText || undefined
       : aiCaption || edit.overlayText || undefined;
+    const finalLyrics =
+      lyricsOverlay && lyricsOverlay.text.trim() ? clampLyricsOverlay(lyricsOverlay) : null;
 
     try {
       if (videoSource) {
@@ -820,6 +1129,10 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           suggestedCaption: resolvedCaption,
           musicId: resolvedMusicLabel ? null : edit.musicId,
           musicLabel: resolvedMusicLabel,
+          showMusicDetails,
+          lyrics: finalLyrics,
+          videoVolume: videoMuted ? 0 : videoVolume,
+          musicVolume,
         });
         return;
       }
@@ -829,7 +1142,12 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       try {
         rendered = await renderEditedPhotoToResult({
           sourceDataUrl: sourceImage.previewDataUrl,
-          editState: { ...edit, musicLabel: resolvedMusicLabel },
+          editState: {
+            ...edit,
+            musicLabel: resolvedMusicLabel,
+            showMusicDetails,
+            lyrics: finalLyrics,
+          },
           maxDimension: 1280,
         });
       } catch {
@@ -841,6 +1159,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         suggestedCaption: resolvedCaption,
         musicId: resolvedMusicLabel ? null : edit.musicId,
         musicLabel: resolvedMusicLabel,
+        showMusicDetails,
+        lyrics: finalLyrics,
+        musicVolume,
       });
     } catch (error) {
       setShareError(
@@ -879,6 +1200,11 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         onClick={() => {
           setMenuOpen(false);
           setSelectedStickerId(null);
+          setLyricsActive(false);
+          if (didPinchMediaRef.current) {
+            didPinchMediaRef.current = false;
+            return;
+          }
           if (isVideoMode && !activeTool) {
             toggleEditorVideoPlayback();
           }
@@ -896,8 +1222,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               autoPlay
               loop
               preload="auto"
-              muted={videoMuted}
+              muted={videoMuted || videoVolume === 0}
               onLoadedData={(e) => {
+                e.currentTarget.volume = Math.max(0, Math.min(1, videoVolume / 100));
                 setVideoReady(true);
                 setVideoRetryPending(false);
                 setVideoDecodeError(false);
@@ -916,6 +1243,10 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               onError={(e) => {
                 const code = e.currentTarget.error?.code ?? null;
                 void handleVideoLoadError(code);
+              }}
+              style={{
+                transform: `translate(${mediaPanX * 100}%, ${mediaPanY * 100}%) scale(${mediaZoom})`,
+                transformOrigin: 'center center',
               }}
               className="h-full w-full object-contain object-center select-none bg-black"
             />
@@ -941,16 +1272,24 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             {videoDecodeError && (
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center">
                 <div className="max-w-xs space-y-2 rounded-2xl border border-white/15 bg-black/75 p-4 backdrop-blur-md">
-                  <p className="text-sm font-semibold text-white">Preview unavailable on this browser</p>
+                  <p className="text-sm font-semibold text-white">
+                    {videoReadError ? 'Could not read video file' : 'Preview unavailable on this browser'}
+                  </p>
                   <p className="text-xs font-medium text-[#C6B8FF]">
                     {videoCodecInfo?.codecLabel || videoSource.file.type || 'Video'} ·{' '}
                     {(videoSource.file.size / (1024 * 1024)).toFixed(1)} MB
-                    {videoErrorCode ? ` (code ${videoErrorCode})` : ''}
+                    {videoReadError
+                      ? ` (${videoReadError})`
+                      : videoErrorCode
+                        ? ` (code ${videoErrorCode})`
+                        : ''}
                   </p>
                   <p className="text-xs leading-relaxed text-white/75">
-                    {videoCodecInfo?.isHevc
-                      ? 'This video is saved in HEVC (H.265), which Chrome cannot preview locally. Tap Share to upload — it will convert automatically to MP4.'
-                      : 'This video format cannot be previewed directly here, but you can still tap Share — it will be converted automatically after upload.'}
+                    {videoReadError
+                      ? 'Your gallery did not share this file cleanly (it may be cloud-only). Try saving it to phone storage or picking it from Files/Videos.'
+                      : videoCodecInfo?.isHevc
+                        ? 'This video is saved in HEVC (H.265), which Chrome cannot preview locally. Tap Share to upload — it will convert automatically to MP4.'
+                        : 'This video format cannot be previewed directly here, but you can still tap Share — it will be converted automatically after upload.'}
                   </p>
                   {videoCodecInfo?.isHevc && (
                     <p className="text-[11px] leading-snug text-white/55">
@@ -968,7 +1307,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             draggable={false}
             style={{
               filter: cssFilter,
-              transform: `rotate(${edit.rotationDeg}deg) scaleX(${edit.flipX ? -1 : 1})`,
+              transform: `translate(${mediaPanX * 100}%, ${mediaPanY * 100}%) scale(${mediaZoom}) rotate(${edit.rotationDeg}deg) scaleX(${edit.flipX ? -1 : 1})`,
+              transformOrigin: 'center center',
             }}
             className="h-full w-full object-cover object-center select-none transition-[filter] duration-150"
           />
@@ -1135,6 +1475,90 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           </div>
         )}
 
+        {/* Draggable, pinch-resizable Song Lyrics overlay (works for BOTH photos & videos!) */}
+        {lyricsOverlay && lyricsOverlay.text.trim() && (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Adjust song lyrics"
+            data-testid="editor-lyrics-overlay"
+            onPointerDown={(e) => {
+              const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
+              setLyricsActive(true);
+              setSelectedStickerId(null);
+              if (stagePointersRef.current.size === 0) {
+                lyricsGestureRef.current = {
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  offsetX: raw ? lyricsOverlay.x - raw.x : 0,
+                  offsetY: raw ? lyricsOverlay.y - raw.y : 0,
+                  moved: false,
+                  pinched: false,
+                };
+              } else if (lyricsGestureRef.current) {
+                lyricsGestureRef.current.pinched = true;
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              left: `${lyricsOverlay.x * 100}%`,
+              top: `${lyricsOverlay.y * 100}%`,
+              transform: 'translate(-50%, -50%)',
+              fontSize: `${lyricsOverlay.size}px`,
+              ...(lyricsOverlay.style === 'glass'
+                ? {
+                    backgroundColor: 'rgba(18, 13, 30, 0.58)',
+                    border: '1px solid rgba(255, 255, 255, 0.32)',
+                    backdropFilter: 'blur(10px)',
+                    WebkitBackdropFilter: 'blur(10px)',
+                  }
+                : lyricsOverlay.style === 'pill'
+                  ? {
+                      backgroundColor: 'rgba(18, 13, 30, 0.92)',
+                    }
+                  : {}),
+              ...(lyricsOverlay.style === 'outline'
+                ? {
+                    WebkitTextStroke: '1.2px #120E1D',
+                    paintOrder: 'stroke fill',
+                  }
+                : {
+                    textShadow: '0 2px 10px rgba(0,0,0,0.65)',
+                  }),
+            }}
+            className={`absolute z-10 max-w-[88%] cursor-grab touch-none select-none overflow-hidden whitespace-pre-wrap text-center font-bold leading-snug text-white active:cursor-grabbing ${
+              lyricsOverlay.style === 'glass' || lyricsOverlay.style === 'pill'
+                ? 'rounded-2xl px-3.5 py-2 shadow-lg'
+                : 'px-2 py-0.5'
+            } ${lyricsActive || activeTool === 'lyrics' ? 'ring-1 ring-dashed ring-[#22C7B8]' : ''}`}
+          >
+            <span
+              key={`${lyricsOverlay.transition || 'fade'}-${lyricsAnimKey}`}
+              className={`block lyr-anim-${lyricsOverlay.transition || 'fade'}`}
+            >
+              {lyricsOverlay.text}
+            </span>
+          </div>
+        )}
+
+        {/* Zoom indicator & quick reset pill when user pinches photo/video */}
+        {Math.abs(mediaZoom - 1) > 0.04 && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEdit((prev) => ({ ...prev, mediaZoom: 1, mediaPanX: 0, mediaPanY: 0 }));
+              playTapSound();
+            }}
+            className="absolute right-3 top-[max(4.5rem,calc(env(safe-area-inset-top)+3.75rem))] z-20 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-semibold text-white shadow backdrop-blur-md hover:bg-black/80"
+          >
+            <span className="tabular-nums">{mediaZoom.toFixed(1)}×</span>
+            <span className="text-[#22C7B8]">Reset</span>
+          </button>
+        )}
+
         {/* Subtle top & bottom gradients for ultra-clean floating controls */}
         <div
           aria-hidden="true"
@@ -1207,8 +1631,31 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  setShowMusicDetails((prev) => !prev);
+                  playTapSound();
+                }}
+                aria-label={showMusicDetails ? 'Hide song details on post' : 'Show song details on post'}
+                title={showMusicDetails ? 'Song details shown (tap to hide)' : 'Song details hidden (tap to show)'}
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-white transition-colors ${
+                  showMusicDetails
+                    ? 'border-[#22C7B8]/70 bg-[#22C7B8]/25 hover:bg-[#22C7B8]/40'
+                    : 'border-white/40 bg-white/10 opacity-75 hover:bg-white/20'
+                }`}
+              >
+                {showMusicDetails ? (
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
                   stopAllMusic();
                   setSelectedExternalSong(null);
+                  setLyricsOverlay(null);
+                  setLyricsLines([]);
                   setEdit((prev) => ({ ...prev, musicId: null, musicLabel: null }));
                 }}
                 aria-label="Remove song"
@@ -1241,6 +1688,16 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                   onClick={() => {
                     stopAllMusic();
                     setSelectedExternalSong(null);
+                    setShowMusicDetails(true);
+                    setVideoMuted(false);
+                    setVideoVolume(100);
+                    lastNonZeroVideoVolRef.current = 100;
+                    setMusicVolume(85);
+                    setLyricsLines([]);
+                    setLyricsMatchMeta(null);
+                    setLyricsNotFound(false);
+                    setLyricsOverlay(null);
+                    setLyricsActive(false);
                     setEdit(DEFAULT_PHOTO_EDIT_STATE);
                     setAiCaption(null);
                     setShareError(null);
@@ -1328,21 +1785,29 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setVideoMuted((muted) => !muted);
+                  if (videoMuted || videoVolume === 0) {
+                    const restore = Math.max(20, lastNonZeroVideoVolRef.current || 100);
+                    setVideoVolume(restore);
+                    setVideoMuted(false);
+                  } else {
+                    lastNonZeroVideoVolRef.current = videoVolume;
+                    setVideoVolume(0);
+                    setVideoMuted(true);
+                  }
                   playTapSound();
                 }}
-                aria-pressed={videoMuted}
+                aria-pressed={videoMuted || videoVolume === 0}
                 className="flex min-w-[54px] shrink-0 flex-col items-center gap-1.5 text-center transition-transform active:scale-95"
               >
                 <span className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white shadow-md backdrop-blur-sm hover:bg-black/65">
-                  {videoMuted ? (
+                  {videoMuted || videoVolume === 0 ? (
                     <VolumeX className="h-5 w-5" aria-hidden="true" />
                   ) : (
                     <Volume2 className="h-5 w-5" aria-hidden="true" />
                   )}
                 </span>
                 <span className="text-[11px] font-medium text-white drop-shadow-sm whitespace-nowrap">
-                  {videoMuted ? 'Muted' : 'Sound'}
+                  {videoMuted || videoVolume === 0 ? 'No audio' : 'Orig. on'}
                 </span>
               </button>
             )}
@@ -1373,43 +1838,528 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
             <div className="flex-1 overflow-y-auto pr-0.5">
               {activeTool === 'music' && (
-                <ViralMusicPicker
-                  selectedMusicId={edit.musicId}
-                  selectedExternalSong={selectedExternalSong}
-                  playingKey={playingExternalId || playingMusicId}
-                  onSelectBuiltIn={(musicId) => {
-                    setSelectedExternalSong(null);
-                    setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
-                    if (!musicId) stopAllMusic();
-                    else {
-                      stopExternalSongPreview();
-                      setPlayingExternalId(null);
-                      playPopSound();
-                    }
-                  }}
-                  onToggleBuiltInPreview={handleToggleBuiltIn}
-                  onSelectExternal={(track) => {
-                    if (!track) {
-                      setSelectedExternalSong(null);
-                      setEdit((prev) => ({ ...prev, musicLabel: null }));
-                      stopAllMusic();
-                      return;
-                    }
-                    stopAmbientMusic();
-                    setPlayingMusicId(null);
-                    const label = formatSongBadgeLabel(track.title, track.artist);
-                    cacheResolvedSongPreview(label, track);
-                    setSelectedExternalSong(track);
-                    setEdit((prev) => ({ ...prev, musicId: null, musicLabel: label }));
-                    playPopSound();
-                  }}
-                  onToggleExternalPreview={handleToggleExternal}
-                  onClearAll={() => {
-                    stopAllMusic();
-                    setSelectedExternalSong(null);
-                    setEdit((prev) => ({ ...prev, musicId: null, musicLabel: null }));
-                  }}
-                />
+                <div className="space-y-3 pb-1">
+                  {/* Compact segmented switcher separating Song Library from Volume & Display settings */}
+                  {(isVideoMode || selectedExternalSong || attachedTrack) && (
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/8 p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMusicDrawerTab('songs');
+                          playTapSound();
+                        }}
+                        className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                          musicDrawerTab === 'songs'
+                            ? 'bg-white text-[#151122] shadow-xs'
+                            : 'text-white/75 hover:text-white'
+                        }`}
+                      >
+                        Songs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMusicDrawerTab('mix');
+                          playTapSound();
+                        }}
+                        className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                          musicDrawerTab === 'mix'
+                            ? 'bg-white text-[#151122] shadow-xs'
+                            : 'text-white/75 hover:text-white'
+                        }`}
+                      >
+                        Mix &amp; Display
+                      </button>
+                    </div>
+                  )}
+
+                  {musicDrawerTab === 'mix' && (isVideoMode || selectedExternalSong || attachedTrack) ? (
+                    <div className="space-y-3">
+                      <div className="space-y-3.5 rounded-2xl border border-white/12 bg-white/6 p-3.5">
+                        {isVideoMode && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white">
+                                Original video sound
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (videoMuted || videoVolume === 0) {
+                                    const restore = Math.max(20, lastNonZeroVideoVolRef.current || 100);
+                                    setVideoVolume(restore);
+                                    setVideoMuted(false);
+                                  } else {
+                                    lastNonZeroVideoVolRef.current = videoVolume;
+                                    setVideoVolume(0);
+                                    setVideoMuted(true);
+                                  }
+                                  playTapSound();
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                  videoMuted || videoVolume === 0
+                                    ? 'bg-white/15 text-white/80 hover:bg-white/25'
+                                    : 'bg-[#22C7B8] text-[#111827]'
+                                }`}
+                              >
+                                {videoMuted || videoVolume === 0 ? (
+                                  <>
+                                    <VolumeX className="h-3 w-3" aria-hidden="true" />
+                                    Off
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 className="h-3 w-3" aria-hidden="true" />
+                                    {videoVolume}%
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={videoMuted ? 0 : videoVolume}
+                              aria-label="Original video sound volume"
+                              onChange={(e) => {
+                                const next = Number(e.target.value);
+                                setVideoVolume(next);
+                                if (next === 0) {
+                                  setVideoMuted(true);
+                                } else {
+                                  lastNonZeroVideoVolRef.current = next;
+                                  setVideoMuted(false);
+                                }
+                              }}
+                              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/20 accent-[#22C7B8]"
+                            />
+                          </div>
+                        )}
+
+                        {(selectedExternalSong || attachedTrack) && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white">
+                                Added song volume
+                              </span>
+                              <span className="rounded-full bg-[#6C4CF1]/25 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#DDD4FF]">
+                                {musicVolume}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={musicVolume}
+                              aria-label="Added song volume"
+                              onChange={(e) => setMusicVolume(Number(e.target.value))}
+                              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/20 accent-[#6C4CF1]"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {(selectedExternalSong || attachedTrack) && (
+                        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/12 bg-white/6 px-3.5 py-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white">Show song details</p>
+                            <p className="text-[11px] text-white/60">
+                              {showMusicDetails
+                                ? 'Song title badge visible on post'
+                                : 'Badge hidden (song still plays)'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMusicDetails((prev) => !prev);
+                              playTapSound();
+                            }}
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              showMusicDetails
+                                ? 'bg-[#22C7B8] text-[#111827]'
+                                : 'bg-white/15 text-white hover:bg-white/25'
+                            }`}
+                          >
+                            {showMusicDetails ? (
+                              <>
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                On
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                                Off
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <ViralMusicPicker
+                      selectedMusicId={edit.musicId}
+                      selectedExternalSong={selectedExternalSong}
+                      playingKey={playingExternalId || playingMusicId}
+                      onSelectBuiltIn={(musicId) => {
+                        setSelectedExternalSong(null);
+                        setEdit((prev) => ({ ...prev, musicId, musicLabel: null }));
+                        if (!musicId) stopAllMusic();
+                        else {
+                          stopExternalSongPreview();
+                          setPlayingExternalId(null);
+                          playPopSound();
+                        }
+                      }}
+                      onToggleBuiltInPreview={handleToggleBuiltIn}
+                      onSelectExternal={(track) => {
+                        if (!track) {
+                          setSelectedExternalSong(null);
+                          setEdit((prev) => ({ ...prev, musicLabel: null }));
+                          stopAllMusic();
+                          return;
+                        }
+                        stopAmbientMusic();
+                        setPlayingMusicId(null);
+                        const label = formatSongBadgeLabel(track.title, track.artist);
+                        cacheResolvedSongPreview(label, track);
+                        setSelectedExternalSong(track);
+                        setEdit((prev) => ({ ...prev, musicId: null, musicLabel: label }));
+                        playPopSound();
+                      }}
+                      onToggleExternalPreview={handleToggleExternal}
+                      onClearAll={() => {
+                        stopAllMusic();
+                        setSelectedExternalSong(null);
+                        setLyricsOverlay(null);
+                        setLyricsLines([]);
+                        setLyricsMatchMeta(null);
+                        setMusicDrawerTab('songs');
+                        setEdit((prev) => ({ ...prev, musicId: null, musicLabel: null }));
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
+              {activeTool === 'lyrics' && (
+                <div className="space-y-3 pb-1">
+                  {!selectedExternalSong && !attachedTrack ? (
+                    <div className="rounded-2xl border border-white/12 bg-white/6 p-4 text-center space-y-2.5">
+                      <p className="text-xs font-semibold text-white">Select a song first to add lyrics</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMusicDrawerTab('songs');
+                          setActiveTool('music');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#5738DB]"
+                      >
+                        <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                        Choose song
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Single calm header line with song match + Keep/Remove action */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-white">
+                            {lyricsLoading
+                              ? 'Finding lyrics…'
+                              : lyricsMatchMeta
+                                ? lyricsMatchMeta.trackName
+                                : lyricsNotFound
+                                  ? 'No auto lyrics found'
+                                  : selectedExternalSong?.title || attachedTrack?.title || 'Lyrics'}
+                          </p>
+                          <p className="truncate text-[11px] text-white/55">
+                            {lyricsMatchMeta
+                              ? `${lyricsMatchMeta.artistName || 'Matched'}${lyricsMatchMeta.hasSynced ? ' · Live synced' : ''}`
+                              : lyricsOverlay
+                                ? 'Drag on screen to move'
+                                : 'Tap Add to write custom lines'}
+                          </p>
+                        </div>
+                        {lyricsOverlay ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLyricsOverlay(null);
+                              setLyricsActive(false);
+                              playTapSound();
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FF4D6D]/20 px-3 py-1 text-[11px] font-semibold text-[#FFD0D8] hover:bg-[#FF4D6D]/35"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Remove
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const startIdx = lyricsMatchMeta?.hookIndex ?? 0;
+                              const starter =
+                                lyricsLines.slice(startIdx, startIdx + 2).join('\n').slice(0, 95) ||
+                                (selectedExternalSong?.title || attachedTrack?.title || '');
+                              setLyricsOverlay({
+                                text: starter,
+                                x: 0.5,
+                                y: isVideoMode ? 0.68 : 0.72,
+                                size: 18,
+                                style: 'glass',
+                                transition: 'fade',
+                              });
+                              setLyricsActive(true);
+                              setLyricsAnimKey((k) => k + 1);
+                              playPopSound();
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#22C7B8] px-3 py-1 text-[11px] font-semibold text-[#111827]"
+                          >
+                            Add lyrics
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Segmented tabs: Lines | Style | Motion */}
+                      <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/8 p-1">
+                        {([
+                          { id: 'lines', label: 'Lines' },
+                          { id: 'style', label: 'Style' },
+                          { id: 'motion', label: 'Motion' },
+                        ] as const).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setLyricsDrawerTab(tab.id);
+                              playTapSound();
+                            }}
+                            className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                              lyricsDrawerTab === tab.id
+                                ? 'bg-white text-[#151122] shadow-xs'
+                                : 'text-white/75 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {lyricsDrawerTab === 'lines' && (
+                        <div className="space-y-2.5">
+                          {lyricsLoading ? (
+                            <div className="flex items-center gap-2 rounded-xl bg-white/6 px-3 py-2.5 text-xs text-white/80">
+                              <Loader2 className="h-4 w-4 animate-spin text-[#22C7B8]" aria-hidden="true" />
+                              <span>Searching matching lyrics…</span>
+                            </div>
+                          ) : lyricsLines.length > 0 ? (
+                            <div className="space-y-1.5">
+                              {lyricsMatchMeta && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] text-white/55">
+                                    Tap a starting line:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const h = lyricsMatchMeta.hookIndex;
+                                      const pair = lyricsLines.slice(h, h + 2).join('\n').slice(0, 95);
+                                      if (!pair) return;
+                                      setLyricsOverlay((prev) => ({
+                                        text: pair,
+                                        x: prev?.x ?? 0.5,
+                                        y: prev?.y ?? (isVideoMode ? 0.68 : 0.72),
+                                        size: prev?.size ?? 18,
+                                        style: prev?.style ?? 'glass',
+                                        transition: prev?.transition ?? 'fade',
+                                      }));
+                                      setLyricsActive(true);
+                                      setLyricsAnimKey((k) => k + 1);
+                                      playTapSound();
+                                    }}
+                                    className="rounded-full bg-[#22C7B8]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#22C7B8] hover:bg-[#22C7B8]/30"
+                                  >
+                                    ★ Jump to chorus
+                                  </button>
+                                </div>
+                              )}
+                              <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                                {lyricsLines.slice(0, 60).map((line, i) => {
+                                  const isHook = lyricsMatchMeta?.hookIndex === i;
+                                  const isSelected = Boolean(
+                                    lyricsOverlay?.text.split('\n')[0]?.trim() === line.trim(),
+                                  );
+                                  return (
+                                    <button
+                                      key={`${i}-${line.slice(0, 12)}`}
+                                      type="button"
+                                      onClick={() => {
+                                        const pair =
+                                          i + 1 < lyricsLines.length
+                                            ? `${line}\n${lyricsLines[i + 1]}`.slice(0, 95)
+                                            : line.slice(0, 95);
+                                        setLyricsOverlay((prev) => ({
+                                          text: pair,
+                                          x: prev?.x ?? 0.5,
+                                          y: prev?.y ?? (isVideoMode ? 0.68 : 0.72),
+                                          size: prev?.size ?? 18,
+                                          style: prev?.style ?? 'glass',
+                                          transition: prev?.transition ?? 'fade',
+                                        }));
+                                        setLyricsActive(true);
+                                        setLyricsAnimKey((k) => k + 1);
+                                        playTapSound();
+                                      }}
+                                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs transition-colors ${
+                                        isSelected
+                                          ? 'bg-[#22C7B8]/25 text-white font-semibold'
+                                          : 'bg-white/5 text-white/85 hover:bg-white/12'
+                                      }`}
+                                    >
+                                      <span className="truncate">{line}</span>
+                                      {isHook && (
+                                        <span className="shrink-0 rounded-full bg-[#22C7B8]/20 px-2 py-0.5 text-[10px] font-semibold text-[#22C7B8]">
+                                          Chorus
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="rounded-xl bg-white/6 px-3 py-2 text-xs text-white/70">
+                              No auto lyrics found. Tap Add lyrics to type your own lines.
+                            </p>
+                          )}
+
+                          {lyricsOverlay && (
+                            <textarea
+                              rows={2}
+                              maxLength={95}
+                              value={lyricsOverlay.text}
+                              onChange={(e) =>
+                                setLyricsOverlay((prev) =>
+                                  prev ? { ...prev, text: e.target.value } : prev,
+                                )
+                              }
+                              placeholder="Edit selected lyrics…"
+                              className="w-full resize-none rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs text-white placeholder:text-white/45 focus:border-[#22C7B8] focus:outline-none"
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      {lyricsDrawerTab === 'style' && (
+                        lyricsOverlay ? (
+                          <div className="space-y-3.5 rounded-2xl border border-white/12 bg-white/6 p-3.5">
+                            <div className="space-y-1.5">
+                              <span className="text-[11px] font-medium text-white/60">Look</span>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                {([
+                                  { id: 'glass', label: 'Glass' },
+                                  { id: 'pill', label: 'Pill' },
+                                  { id: 'clean', label: 'Clean' },
+                                  { id: 'outline', label: 'Outline' },
+                                ] as { id: SongLyricsStyle; label: string }[]).map((st) => (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setLyricsOverlay((prev) =>
+                                        prev ? { ...prev, style: st.id } : prev,
+                                      );
+                                      playTapSound();
+                                    }}
+                                    className={`rounded-xl py-2 text-xs font-semibold transition-colors ${
+                                      lyricsOverlay.style === st.id
+                                        ? 'bg-white text-[#151122]'
+                                        : 'bg-white/10 text-white/80 hover:bg-white/20'
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <label className="block space-y-1.5 text-xs text-white/80">
+                              <div className="flex items-center justify-between">
+                                <span>Text size</span>
+                                <span className="tabular-nums font-semibold text-white">
+                                  {lyricsOverlay.size}px
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={12}
+                                max={40}
+                                value={lyricsOverlay.size}
+                                onChange={(e) =>
+                                  setLyricsOverlay((prev) =>
+                                    prev ? { ...prev, size: Number(e.target.value) } : prev,
+                                  )
+                                }
+                                className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/20 accent-[#22C7B8]"
+                              />
+                            </label>
+                            <p className="text-[11px] text-white/55">
+                              Drag directly on screen to move · Pinch with 2 fingers to resize
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="rounded-2xl border border-white/12 bg-white/6 p-4 text-center text-xs text-white/70">
+                            Tap <strong className="text-white">Add lyrics</strong> above to customize style.
+                          </div>
+                        )
+                      )}
+
+                      {lyricsDrawerTab === 'motion' && (
+                        lyricsOverlay ? (
+                          <div className="space-y-3 rounded-2xl border border-white/12 bg-white/6 p-3.5">
+                            <span className="block text-[11px] font-medium text-white/60">
+                              Tap to preview line transition:
+                            </span>
+                            <div className="grid grid-cols-3 gap-2">
+                              {LYRICS_TRANSITIONS.map((tr) => {
+                                const active = (lyricsOverlay.transition || 'fade') === tr.id;
+                                return (
+                                  <button
+                                    key={tr.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setLyricsOverlay((prev) =>
+                                        prev
+                                          ? { ...prev, transition: tr.id as SongLyricsTransition }
+                                          : prev,
+                                      );
+                                      setLyricsAnimKey((k) => k + 1);
+                                      playTapSound();
+                                    }}
+                                    className={`rounded-xl py-2.5 text-xs font-semibold transition-colors ${
+                                      active
+                                        ? 'bg-[#22C7B8] text-[#111827] shadow-sm'
+                                        : 'bg-white/10 text-white/85 hover:bg-white/20'
+                                    }`}
+                                  >
+                                    {tr.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rounded-2xl border border-white/12 bg-white/6 p-4 text-center text-xs text-white/70">
+                            Tap <strong className="text-white">Add lyrics</strong> above to choose animation.
+                          </div>
+                        )
+                      )}
+                    </>
+                  )}
+                </div>
               )}
 
               {activeTool === 'thumbnail' && isVideoMode && (

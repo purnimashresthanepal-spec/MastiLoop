@@ -84,7 +84,9 @@ interface HomeViewProps {
   onSharePostToPerson?: (post: SocialPost, person: Person) => Promise<void> | void;
   onReportPost?: (post: SocialPost) => void;
   onPublishStatus?: (params: {
-    imageResult: ProcessedImageResult;
+    imageResult?: ProcessedImageResult;
+    videoFile?: File;
+    videoPreviewUrl?: string;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;

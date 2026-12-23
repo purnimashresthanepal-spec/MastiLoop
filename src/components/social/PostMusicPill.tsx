@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2, Music2, Pause, Play } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Music2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { PHOTO_MUSIC_TRACKS } from '../../utils/photoEditorLogic';
 import {
   getActiveAmbientMusicId,
   playAmbientMusic,
+  setAmbientMusicVolume,
   stopAmbientMusic,
 } from '../../utils/ambientMusicPlayer';
 import {
@@ -11,6 +12,7 @@ import {
   getCachedSongPreview,
   playExternalSongPreview,
   resolveSongPreviewForLabel,
+  setExternalSongVolume,
   stopExternalSongPreview,
   subscribeExternalPlayback,
   type ExternalSongTrack,
@@ -19,12 +21,27 @@ import {
 interface PostMusicPillProps {
   label: string;
   autoPlay?: boolean;
+  /** When defined (e.g. for videos/reels), strictly syncs song play/pause to the video state */
+  externalPlaying?: boolean;
+  /** Unified volume 0..1 scaled from the post's saved music mix & video player volume */
+  volume?: number;
+  /** When true, silences song playback to match unified mute state */
+  muted?: boolean;
+  /** When true, hides song title/artist details and shows only a tiny circular audio control (for photos) */
+  compactHidden?: boolean;
+  /** When true, renders no UI at all (used for videos so only the video's native sound button appears) */
+  headless?: boolean;
   className?: string;
 }
 
 export const PostMusicPill: React.FC<PostMusicPillProps> = ({
   label,
   autoPlay = false,
+  externalPlaying,
+  volume = 0.85,
+  muted = false,
+  compactHidden = false,
+  headless = false,
   className = '',
 }) => {
   const builtInMatch = useMemo(
@@ -38,16 +55,24 @@ export const PostMusicPill: React.FC<PostMusicPillProps> = ({
   const [resolvedTrack, setResolvedTrack] = useState<ExternalSongTrack | null>(() =>
     builtInMatch ? null : getCachedSongPreview(label),
   );
+  const resolvedTrackRef = useRef<ExternalSongTrack | null>(resolvedTrack);
+  resolvedTrackRef.current = resolvedTrack;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [activeExtUrl, setActiveExtUrl] = useState<string | null>(() =>
     getActiveExternalSongUrl(),
   );
   const [localBuiltInPlaying, setLocalBuiltInPlaying] = useState(false);
+  const [userMuted, setUserMuted] = useState(false);
+  const userMutedRef = useRef(false);
+  userMutedRef.current = userMuted;
 
   useEffect(() => {
-    setResolvedTrack(builtInMatch ? null : getCachedSongPreview(label));
+    const cached = builtInMatch ? null : getCachedSongPreview(label);
+    resolvedTrackRef.current = cached;
+    setResolvedTrack(cached);
     setError(false);
+    setUserMuted(false);
     setLocalBuiltInPlaying(
       Boolean(builtInMatch && getActiveAmbientMusicId() === builtInMatch.id),
     );
@@ -66,33 +91,46 @@ export const PostMusicPill: React.FC<PostMusicPillProps> = ({
     ? localBuiltInPlaying && getActiveAmbientMusicId() === builtInMatch.id
     : Boolean(resolvedTrack && activeExtUrl === resolvedTrack.previewUrl);
 
-  const handleToggle = async (e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-
+  const stopThisTrack = () => {
+    const currentResolved = resolvedTrackRef.current;
     if (builtInMatch) {
-      if (isPlaying) {
+      if (getActiveAmbientMusicId() === builtInMatch.id) {
         stopAmbientMusic();
-        setLocalBuiltInPlaying(false);
-      } else {
-        stopExternalSongPreview();
-        const ok = playAmbientMusic(builtInMatch.id);
-        setLocalBuiltInPlaying(ok);
       }
-      return;
+      setLocalBuiltInPlaying(false);
+    } else if (currentResolved && getActiveExternalSongUrl() === currentResolved.previewUrl) {
+      stopExternalSongPreview();
+    }
+  };
+
+  const startThisTrack = async (): Promise<boolean> => {
+    const clampedVol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85));
+    if (builtInMatch) {
+      stopExternalSongPreview();
+      const ok = playAmbientMusic(builtInMatch.id, clampedVol);
+      setLocalBuiltInPlaying(ok);
+      return ok;
     }
 
-    if (resolvedTrack) {
-      if (activeExtUrl === resolvedTrack.previewUrl) {
-        stopExternalSongPreview();
-      } else {
-        stopAmbientMusic();
-        setLocalBuiltInPlaying(false);
-        playExternalSongPreview(resolvedTrack.previewUrl, {
-          loop: true,
-          onError: () => setError(true),
-        });
+    const startExternal = (track: ExternalSongTrack) => {
+      if (getActiveExternalSongUrl() === track.previewUrl) {
+        setExternalSongVolume(clampedVol);
+        return true;
       }
-      return;
+      stopAmbientMusic();
+      setLocalBuiltInPlaying(false);
+      return playExternalSongPreview(track.previewUrl, {
+        loop: true,
+        volume: clampedVol,
+        onError: () => setError(true),
+      });
+    };
+
+    const existing = resolvedTrackRef.current || getCachedSongPreview(label);
+    if (existing) {
+      resolvedTrackRef.current = existing;
+      if (!resolvedTrack) setResolvedTrack(existing);
+      return startExternal(existing);
     }
 
     setLoading(true);
@@ -101,66 +139,181 @@ export const PostMusicPill: React.FC<PostMusicPillProps> = ({
       const found = await resolveSongPreviewForLabel(label);
       if (!found) {
         setError(true);
-        return;
+        return false;
       }
+      resolvedTrackRef.current = found;
       setResolvedTrack(found);
-      stopAmbientMusic();
-      setLocalBuiltInPlaying(false);
-      playExternalSongPreview(found.previewUrl, {
-        loop: true,
-        onError: () => setError(true),
-      });
+      return startExternal(found);
     } catch {
       setError(true);
+      return false;
     } finally {
       setLoading(false);
     }
   };
 
+  const handleToggle = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+
+    if (isPlaying) {
+      setUserMuted(true);
+      stopThisTrack();
+      return;
+    }
+
+    setUserMuted(false);
+    setError(false);
+    await startThisTrack();
+  };
+
+  // Warm preview cache on mount so clicking Play/Unmute starts audio synchronously inside the user gesture
   useEffect(() => {
-    if (!autoPlay) return;
+    if (builtInMatch || !label.trim()) return;
+    if (getCachedSongPreview(label)) return;
     let cancelled = false;
-    if (builtInMatch) {
-      stopExternalSongPreview();
-      const ok = playAmbientMusic(builtInMatch.id);
-      if (!cancelled) setLocalBuiltInPlaying(ok);
-      return () => {
-        cancelled = true;
-        stopAmbientMusic();
-      };
-    }
-
-    const startExternal = (track: ExternalSongTrack) => {
-      if (cancelled) return;
-      stopAmbientMusic();
-      playExternalSongPreview(track.previewUrl, { loop: true });
+    void resolveSongPreviewForLabel(label)
+      .then((found) => {
+        if (!cancelled && found) {
+          resolvedTrackRef.current = found;
+          setResolvedTrack(found);
+        }
+      })
+      .catch(() => {
+        // Ignore silent prefetch errors
+      });
+    return () => {
+      cancelled = true;
     };
+  }, [label, builtInMatch]);
 
-    const cached = getCachedSongPreview(label);
-    if (cached) {
-      setResolvedTrack(cached);
-      startExternal(cached);
+  // Live volume adjustment while playing
+  useEffect(() => {
+    if (!isPlaying) return;
+    const clampedVol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85));
+    if (builtInMatch) {
+      setAmbientMusicVolume(clampedVol);
     } else {
-      setLoading(true);
-      resolveSongPreviewForLabel(label)
-        .then((found) => {
-          if (cancelled) return;
-          setLoading(false);
-          if (found) {
-            setResolvedTrack(found);
-            startExternal(found);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setLoading(false);
-        });
+      setExternalSongVolume(clampedVol);
     }
+  }, [volume, isPlaying, builtInMatch]);
+
+  const effectiveSilent = muted || volume <= 0.001;
+
+  // Strict sync for Video posts, Reels, and Video Stories
+  useEffect(() => {
+    if (externalPlaying === undefined) return;
+    let cancelled = false;
+
+    if (headless && !effectiveSilent && externalPlaying) {
+      userMutedRef.current = false;
+    }
+
+    if (!externalPlaying || effectiveSilent || userMutedRef.current) {
+      stopThisTrack();
+      return;
+    }
+
+    const run = async () => {
+      if (cancelled) return;
+      await startThisTrack();
+    };
+    void run();
 
     return () => {
       cancelled = true;
-      stopExternalSongPreview();
+      if (externalPlaying) {
+        stopThisTrack();
+      }
     };
-  }, [autoPlay, label, builtInMatch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPlaying, effectiveSilent, label, builtInMatch, headless]);
+
+  // Auto-play for Image posts & Photo Stories when visible
+  useEffect(() => {
+    if (externalPlaying !== undefined) return;
+    if (!autoPlay || muted || volume <= 0.001) return;
+    let cancelled = false;
+    if (userMutedRef.current) return;
+    const clampedVol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85));
+
+    const run = async () => {
+      if (cancelled) return;
+      if (builtInMatch) {
+        stopExternalSongPreview();
+        const ok = playAmbientMusic(builtInMatch.id, clampedVol);
+        if (!cancelled) setLocalBuiltInPlaying(ok);
+        return;
+      }
+      const cached = getCachedSongPreview(label);
+      if (cached) {
+        resolvedTrackRef.current = cached;
+        setResolvedTrack(cached);
+        stopAmbientMusic();
+        playExternalSongPreview(cached.previewUrl, {
+          loop: true,
+          volume: clampedVol,
+          onError: () => setError(false),
+        });
+      } else {
+        setLoading(true);
+        try {
+          const found = await resolveSongPreviewForLabel(label);
+          if (cancelled) return;
+          if (found) {
+            resolvedTrackRef.current = found;
+            setResolvedTrack(found);
+            if (!userMutedRef.current) {
+              stopAmbientMusic();
+              playExternalSongPreview(found.previewUrl, {
+                loop: true,
+                volume: clampedVol,
+                onError: () => setError(false),
+              });
+            }
+          }
+        } catch {
+          // Ignore silent autoplay errors
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+      }
+    };
+    void run();
+
+    return () => {
+      cancelled = true;
+      stopThisTrack();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPlay, muted, label, builtInMatch, externalPlaying]);
+
+  if (headless) {
+    return null;
+  }
+
+  if (compactHidden) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => void handleToggle(e)}
+        aria-label={isPlaying ? 'Mute background song' : 'Play background song'}
+        style={{
+          backgroundColor: 'rgba(18, 13, 30, 0.72)',
+          backdropFilter: 'blur(10px)',
+          WebkitBackdropFilter: 'blur(10px)',
+        }}
+        className={`inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/25 text-white shadow-lg transition-transform active:scale-95 ${className}`}
+      >
+        {loading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-white" aria-hidden="true" />
+        ) : isPlaying ? (
+          <Volume2 className="h-4 w-4 text-white" aria-hidden="true" />
+        ) : (
+          <VolumeX className="h-4 w-4 text-white/85" aria-hidden="true" />
+        )}
+      </button>
+    );
+  }
 
   return (
     <button

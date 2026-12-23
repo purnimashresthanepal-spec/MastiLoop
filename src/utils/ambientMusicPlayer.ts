@@ -3,6 +3,11 @@ import { getMusicTrackById, type PhotoMusicId } from './photoEditorLogic';
 let activeCtx: AudioContext | null = null;
 let loopTimer: number | null = null;
 let activeTrackId: PhotoMusicId | null = null;
+let activeVolume = 0.85;
+
+export function setAmbientMusicVolume(volume: number): void {
+  activeVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85));
+}
 
 export function stopAmbientMusic(): void {
   if (loopTimer !== null && typeof window !== 'undefined') {
@@ -16,10 +21,14 @@ export function getActiveAmbientMusicId(): PhotoMusicId | null {
   return activeTrackId;
 }
 
-export function playAmbientMusic(musicId: PhotoMusicId): boolean {
+export function playAmbientMusic(musicId: PhotoMusicId, volume?: number): boolean {
   if (typeof window === 'undefined') return false;
   const track = getMusicTrackById(musicId);
   if (!track) return false;
+
+  if (volume !== undefined && Number.isFinite(volume)) {
+    activeVolume = Math.max(0, Math.min(1, volume));
+  }
 
   stopAmbientMusic();
 
@@ -41,6 +50,10 @@ export function playAmbientMusic(musicId: PhotoMusicId): boolean {
 
   const playNote = () => {
     if (!activeCtx || activeTrackId !== musicId) return;
+    if (activeVolume <= 0.001) {
+      step += 1;
+      return;
+    }
     try {
       const now = activeCtx.currentTime;
       const freq = track.notes[step % track.notes.length];
@@ -51,8 +64,9 @@ export function playAmbientMusic(musicId: PhotoMusicId): boolean {
       osc.type = track.wave;
       osc.frequency.setValueAtTime(freq, now);
 
+      const peak = Math.max(0.0002, 0.05 * activeVolume);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(peak, now + 0.04);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.45, beatMs / 1000));
 
       osc.connect(gain);

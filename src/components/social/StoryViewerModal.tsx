@@ -15,12 +15,16 @@ import type { ImageStatus, StatusGroup, StatusViewerEntry } from '../../types';
 import {
   buildStoryReplyChatMessage,
   formatRelativeTime,
+  getCloudinaryVideoPosterUrl,
+  getPlayableVideoUrl,
+  isVideoPostMedia,
   STORY_AUTO_ADVANCE_MS,
   STORY_QUICK_REACTIONS,
 } from '../../utils/socialFeedLogic';
-import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
 import { playPopSound } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
+import { LyricsOverlay } from './LyricsOverlay';
 import { PostMusicPill } from './PostMusicPill';
 
 interface StoryViewerModalProps {
@@ -45,6 +49,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [index, setIndex] = useState(0);
   const [loadedStatusId, setLoadedStatusId] = useState<string | null>(null);
   const statusImgRef = useRef<HTMLImageElement | null>(null);
+  const statusVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [useRawVideoFallback, setUseRawVideoFallback] = useState(false);
+  const [videoDurationMs, setVideoDurationMs] = useState<number | null>(null);
   const [showViewers, setShowViewers] = useState(false);
   const [viewers, setViewers] = useState<StatusViewerEntry[]>([]);
   const [loadingViewers, setLoadingViewers] = useState(false);
@@ -68,9 +75,20 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const safeIndex = Math.max(0, Math.min(group.statuses.length - 1, index));
   const current = group.statuses[safeIndex];
   const isOwner = Boolean(selfUid && current?.authorUid === selfUid);
+  const isVideoStory = isVideoPostMedia(current?.imageUrl, current?.storagePath);
   const imgLoaded = Boolean(current?.id && loadedStatusId === current.id);
-  const { label: statusMusicLabel, cleanCaption: statusCleanCaption } =
-    extractMusicTagFromCaption(current?.caption || '');
+  const {
+    label: statusMusicLabel,
+    cleanCaption: statusCleanCaption,
+    hideDetails: statusHideMusicDetails,
+    lyrics: statusLyrics,
+    videoVolume: statusVideoVolume,
+    musicVolume: statusMusicVolume,
+  } = extractMusicMetaFromCaption(current?.caption || '');
+  const effectiveDurationMs =
+    isVideoStory && videoDurationMs && videoDurationMs > 1000
+      ? Math.min(videoDurationMs, 60_000)
+      : STORY_AUTO_ADVANCE_MS;
 
   const isPaused =
     manualPaused ||
@@ -101,15 +119,39 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setViewers([]);
     setProgress(0);
     setManualPaused(false);
+    setUseRawVideoFallback(false);
+    setVideoDurationMs(null);
     lastTickRef.current = null;
-    const img = statusImgRef.current;
-    if (current?.id && img && img.complete && img.naturalWidth > 0) {
-      setLoadedStatusId(current.id);
+    if (!isVideoStory) {
+      const img = statusImgRef.current;
+      if (current?.id && img && img.complete && img.naturalWidth > 0) {
+        setLoadedStatusId(current.id);
+      }
     }
     if (current && (!selfUid || current.authorUid !== selfUid)) {
       onRecordView(current);
     }
-  }, [current?.id, selfUid]);
+  }, [current?.id, isVideoStory, selfUid]);
+
+  // Keep video story playback & saved original sound volume synced with pause state
+  useEffect(() => {
+    if (!isVideoStory) return;
+    const video = statusVideoRef.current;
+    if (!video) return;
+    video.volume = Math.max(0, Math.min(1, statusVideoVolume / 100));
+    video.muted = statusVideoVolume === 0;
+    if (isPaused) {
+      video.pause();
+    } else {
+      const promise = video.play();
+      if (promise && typeof promise.catch === 'function') {
+        promise.catch(() => {
+          video.muted = true;
+          video.play().catch(() => {});
+        });
+      }
+    }
+  }, [isVideoStory, isPaused, current?.id, statusVideoVolume]);
 
   // Smooth auto-advance timer (pauses cleanly when holding, typing, or viewing list)
   useEffect(() => {
@@ -125,7 +167,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       const delta = Math.max(0, now - lastTickRef.current);
       lastTickRef.current = now;
       setProgress((prev) => {
-        const next = prev + delta / STORY_AUTO_ADVANCE_MS;
+        const next = prev + delta / effectiveDurationMs;
         if (next >= 1) {
           window.setTimeout(goNext, 0);
           return 1;
@@ -138,7 +180,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [current, goNext, isPaused]);
+  }, [current, effectiveDurationMs, goNext, isPaused]);
 
   useEffect(() => {
     return () => {
@@ -285,7 +327,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       data-testid="story-viewer-modal"
     >
       <div className="relative h-dvh w-screen overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[840px] sm:w-full sm:max-w-[440px] sm:rounded-[24px] sm:border sm:border-white/15 sm:shadow-2xl">
-        {/* Full-size background image */}
+        {/* Full-size background image or video */}
         <div
           onPointerDown={handleStagePointerDown}
           onPointerUp={handleStagePointerUp}
@@ -296,17 +338,56 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           {!imgLoaded && (
             <div className="absolute inset-0 animate-pulse bg-white/10" />
           )}
-          <img
-            ref={statusImgRef}
-            src={current.imageUrl}
-            alt={statusCleanCaption || current.caption || `${group.authorName} status`}
-            referrerPolicy="no-referrer"
-            draggable={false}
-            onLoad={() => setLoadedStatusId(current.id)}
-            className={`h-full w-full object-cover object-center transition-opacity duration-200 ${
-              imgLoaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
+          {isVideoStory ? (
+            <video
+              key={current.id}
+              ref={statusVideoRef}
+              src={useRawVideoFallback ? current.imageUrl : getPlayableVideoUrl(current.imageUrl)}
+              poster={getCloudinaryVideoPosterUrl(current.imageUrl) || undefined}
+              playsInline
+              loop
+              muted={statusVideoVolume === 0}
+              preload="auto"
+              onLoadedMetadata={(e) => {
+                e.currentTarget.volume = Math.max(0, Math.min(1, statusVideoVolume / 100));
+                const dur = e.currentTarget.duration;
+                if (Number.isFinite(dur) && dur > 0) {
+                  setVideoDurationMs(Math.round(dur * 1000));
+                }
+              }}
+              onLoadedData={() => setLoadedStatusId(current.id)}
+              onCanPlay={() => setLoadedStatusId(current.id)}
+              onError={() => {
+                if (!useRawVideoFallback && getPlayableVideoUrl(current.imageUrl) !== current.imageUrl) {
+                  setUseRawVideoFallback(true);
+                } else {
+                  setLoadedStatusId(current.id);
+                }
+              }}
+              className={`h-full w-full object-contain bg-black transition-opacity duration-200 ${
+                imgLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : (
+            <img
+              ref={statusImgRef}
+              src={current.imageUrl}
+              alt={statusCleanCaption || `${group.authorName} status`}
+              referrerPolicy="no-referrer"
+              draggable={false}
+              onLoad={() => setLoadedStatusId(current.id)}
+              className={`h-full w-full object-cover object-center transition-opacity duration-200 ${
+                imgLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          )}
+          {statusLyrics && (
+            <LyricsOverlay
+              lyrics={statusLyrics}
+              musicLabel={statusMusicLabel}
+              isPlaying={!isPaused && statusMusicVolume > 0}
+            />
+          )}
         </div>
 
         {/* Floating emoji burst when reacting to a story */}
@@ -449,9 +530,25 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         {/* Bottom overlay: music pill, caption, viewers bar OR IG/FB reply & reactions */}
         <div className="absolute inset-x-0 bottom-0 z-20 space-y-2.5 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {statusMusicLabel && (
-            <div className="flex justify-center">
-              <PostMusicPill label={statusMusicLabel} autoPlay />
-            </div>
+            isVideoStory && statusHideMusicDetails ? (
+              <PostMusicPill
+                label={statusMusicLabel}
+                externalPlaying={!isPaused}
+                muted={statusMusicVolume === 0}
+                volume={Math.max(0, Math.min(1, statusMusicVolume / 100))}
+                headless
+              />
+            ) : (
+              <div className={`flex ${statusHideMusicDetails ? 'justify-end' : 'justify-center'}`}>
+                <PostMusicPill
+                  label={statusMusicLabel}
+                  externalPlaying={!isPaused}
+                  muted={statusMusicVolume === 0}
+                  volume={Math.max(0, Math.min(1, statusMusicVolume / 100))}
+                  compactHidden={statusHideMusicDetails}
+                />
+              </div>
+            )
           )}
 
           {statusCleanCaption && (

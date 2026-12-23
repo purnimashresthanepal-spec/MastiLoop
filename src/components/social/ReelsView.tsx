@@ -43,7 +43,7 @@ import {
   toggleSavedPostId,
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
-import { extractMusicTagFromCaption } from '../../utils/musicSearch';
+import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
 import {
   loadUserAppSettings,
   subscribeUserAppSettings,
@@ -52,6 +52,7 @@ import {
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
+import { LyricsOverlay } from './LyricsOverlay';
 import { PostMusicPill } from './PostMusicPill';
 import { ShareSheetModal } from './ShareSheetModal';
 
@@ -149,16 +150,21 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     [reel.imageUrl, reel.thumbnailUrl, reel.caption],
   );
 
-  const { cleanCaption: cleanedCaption, label: musicLabel } = useMemo(
-    () => extractMusicTagFromCaption(reel.caption),
-    [reel.caption],
-  );
+  const {
+    cleanCaption: cleanedCaption,
+    label: musicLabel,
+    hideDetails: hideMusicDetails,
+    lyrics: reelLyrics,
+    videoVolume: reelVideoVolume,
+    musicVolume: reelMusicVolume,
+  } = useMemo(() => extractMusicMetaFromCaption(reel.caption), [reel.caption]);
 
   // Play / pause video based on active visibility, autoplay preference, and manual pause state
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.muted = isMuted;
+    video.volume = Math.max(0, Math.min(1, reelVideoVolume / 100));
+    video.muted = isMuted || reelVideoVolume === 0;
     if (isActive && !userPaused && autoplayEnabled) {
       const promise = video.play();
       if (promise && typeof promise.catch === 'function') {
@@ -184,7 +190,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         setProgress(0);
       }
     }
-  }, [isActive, isMuted, userPaused, autoplayEnabled]);
+  }, [isActive, isMuted, userPaused, autoplayEnabled, musicLabel, reelVideoVolume]);
 
   useEffect(() => {
     return () => {
@@ -204,7 +210,8 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     if (!video) return;
     if (video.paused || userPaused) {
       setUserPaused(false);
-      video.muted = isMuted;
+      video.volume = Math.max(0, Math.min(1, reelVideoVolume / 100));
+      video.muted = isMuted || reelVideoVolume === 0;
       video.play().catch(() => {});
       flashPlayPause('play');
     } else {
@@ -281,7 +288,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         poster={reelPosterUrl}
         loop
         playsInline
-        muted={isMuted}
+        muted={isMuted || reelVideoVolume === 0}
         preload={dataSaver ? 'none' : isActive ? 'auto' : 'metadata'}
         onError={() => {
           if (!useRawVideoFallback && playableVideoUrl !== reel.imageUrl) {
@@ -296,6 +303,13 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         }}
         className="max-h-full max-w-full h-full w-full object-contain bg-black"
       />
+      {reelLyrics && (
+        <LyricsOverlay
+          lyrics={reelLyrics}
+          musicLabel={musicLabel}
+          isPlaying={isActive && !userPaused && autoplayEnabled && !isMuted && reelMusicVolume > 0}
+        />
+      )}
 
       {/* Tap / double-tap gesture layer */}
       <div
@@ -535,9 +549,24 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         )}
 
         {musicLabel && (
-          <div className="pt-0.5">
-            <PostMusicPill label={musicLabel} />
-          </div>
+          hideMusicDetails ? (
+            <PostMusicPill
+              label={musicLabel}
+              externalPlaying={isActive && !userPaused && autoplayEnabled}
+              muted={isMuted || reelMusicVolume === 0}
+              volume={Math.max(0, Math.min(1, reelMusicVolume / 100))}
+              headless
+            />
+          ) : (
+            <div className="pt-0.5">
+              <PostMusicPill
+                label={musicLabel}
+                externalPlaying={isActive && !userPaused && autoplayEnabled}
+                muted={isMuted || reelMusicVolume === 0}
+                volume={Math.max(0, Math.min(1, reelMusicVolume / 100))}
+              />
+            </div>
+          )
         )}
       </div>
 
@@ -761,11 +790,13 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
 
   const handlePickVideo = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    event.target.value = '';
     if (!file) return;
     setUploadError(null);
 
-    if (!file.type.startsWith('video/')) {
+    const looksLikeVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(file.name);
+    if (!looksLikeVideo) {
       setUploadError('Please choose a video file (MP4, WebM, or MOV) for your Reel.');
       return;
     }
@@ -846,6 +877,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           ref={videoInputRef}
           type="file"
           accept="video/*"
+          onClick={(e) => {
+            e.currentTarget.value = '';
+          }}
           onChange={handlePickVideo}
           className="hidden"
           aria-label="Upload a Reel video"
@@ -1025,13 +1059,30 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           visibility={visibility}
           onChangeVisibility={setVisibility}
           onCancel={() => clearVideoEditor(true)}
-          onShare={async ({ videoFile, thumbnailImage, suggestedCaption, musicId, musicLabel }) => {
+          onShare={async ({
+            videoFile,
+            thumbnailImage,
+            suggestedCaption,
+            musicId,
+            musicLabel,
+            showMusicDetails,
+            lyrics,
+            videoVolume,
+            musicVolume,
+          }) => {
             if (!videoFile) return;
             const baseCaption = (suggestedCaption ?? '').trim().slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
             const finalCaption = appendCustomMusicTagToCaption(
               baseCaption,
               musicId ?? null,
               musicLabel ?? null,
+              {
+                showMusicDetails,
+                lyrics: lyrics ?? null,
+                videoVolume,
+                musicVolume,
+                maxLength: SOCIAL_LIMITS.POST_CAPTION_MAX,
+              },
             ).slice(0, SOCIAL_LIMITS.POST_CAPTION_MAX);
             const previewUrl = editorVideoSource.previewUrl;
             await onCreatePost({

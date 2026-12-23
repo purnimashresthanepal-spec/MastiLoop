@@ -1,3 +1,10 @@
+import {
+  formatAudioMixTag,
+  HIDE_SONG_DETAILS_TOKEN,
+  formatLyricsOverlayTag,
+  type SongLyricsOverlay,
+} from './musicSearch';
+
 export type PhotoFilterId =
   | 'original'
   | 'clarendon'
@@ -144,6 +151,11 @@ export interface PhotoEditState {
   strokes: EditorStroke[];
   musicId: PhotoMusicId | null;
   musicLabel?: string | null;
+  showMusicDetails?: boolean;
+  lyrics?: SongLyricsOverlay | null;
+  mediaZoom?: number;
+  mediaPanX?: number;
+  mediaPanY?: number;
 }
 
 export const DEFAULT_PHOTO_EDIT_STATE: PhotoEditState = {
@@ -170,6 +182,11 @@ export const DEFAULT_PHOTO_EDIT_STATE: PhotoEditState = {
   stickers: [],
   strokes: [],
   musicId: null,
+  showMusicDetails: true,
+  lyrics: null,
+  mediaZoom: 1,
+  mediaPanX: 0,
+  mediaPanY: 0,
 };
 
 export const PHOTO_FILTERS: PhotoFilterPreset[] = [
@@ -736,15 +753,63 @@ export function appendCustomMusicTagToCaption(
   caption: string,
   musicId: PhotoMusicId | null | undefined,
   musicLabel?: string | null,
+  options?: {
+    showMusicDetails?: boolean;
+    lyrics?: SongLyricsOverlay | null;
+    videoVolume?: number;
+    musicVolume?: number;
+    maxLength?: number;
+  },
 ): string {
   const cleanLabel = (musicLabel || '').trim();
-  if (cleanLabel) {
-    const trimmed = caption.trim();
-    const tag = `♪ ${cleanLabel}`;
-    if (trimmed.includes(tag)) return trimmed;
-    return trimmed ? `${trimmed} · ${tag}` : tag;
+  const track = cleanLabel ? null : getMusicTrackById(musicId ?? null);
+  const effectiveLabel = cleanLabel || track?.title || '';
+  const maxLen = options?.maxLength ?? 500;
+  let result = caption.trim();
+
+  const audioMixTag = formatAudioMixTag(
+    options?.videoVolume,
+    effectiveLabel ? options?.musicVolume : 100,
+  );
+
+  if (!effectiveLabel) {
+    if (audioMixTag && result.length + (result ? 1 : 0) + audioMixTag.length <= maxLen) {
+      return result ? `${result} ${audioMixTag}` : audioMixTag;
+    }
+    return result;
   }
-  return appendMusicTagToCaption(caption, musicId ?? null);
+
+  const tag = `♪ ${effectiveLabel}`;
+  if (!result.includes(tag)) {
+    result = result ? `${result} · ${tag}` : tag;
+  }
+
+  const metaParts: string[] = [];
+  if (options?.showMusicDetails === false) {
+    metaParts.push(HIDE_SONG_DETAILS_TOKEN);
+  }
+  if (audioMixTag) {
+    metaParts.push(audioMixTag);
+  }
+  const lyricsTag = formatLyricsOverlayTag(options?.lyrics);
+  if (lyricsTag) {
+    metaParts.push(lyricsTag);
+  }
+
+  if (metaParts.length > 0) {
+    const suffix = metaParts.join(' ');
+    if (result.length + 1 + suffix.length <= maxLen) {
+      result = `${result} ${suffix}`;
+    } else {
+      for (const part of metaParts) {
+        if (result.length + 1 + part.length <= maxLen) {
+          result = `${result} ${part}`;
+        }
+      }
+    }
+  }
+
+  return result;
 }
 
 export async function renderEditedPhotoToResult(params: {
@@ -809,9 +874,23 @@ export async function renderEditedPhotoToResult(params: {
   const ctx = outCanvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable.');
 
+  const zoom = Math.max(0.6, Math.min(4, Number.isFinite(editState.mediaZoom) ? (editState.mediaZoom as number) : 1));
+  const panX = Number.isFinite(editState.mediaPanX) ? (editState.mediaPanX as number) : 0;
+  const panY = Number.isFinite(editState.mediaPanY) ? (editState.mediaPanY as number) : 0;
+
   const cssFilter = buildCssFilterString(editState);
   ctx.filter = cssFilter;
-  ctx.drawImage(baseCanvas, 0, 0);
+  if (Math.abs(zoom - 1) > 0.01 || Math.abs(panX) > 0.002 || Math.abs(panY) > 0.002) {
+    ctx.save();
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.translate(outW / 2 + panX * outW, outH / 2 + panY * outH);
+    ctx.scale(zoom, zoom);
+    ctx.drawImage(baseCanvas, -outW / 2, -outH / 2, outW, outH);
+    ctx.restore();
+  } else {
+    ctx.drawImage(baseCanvas, 0, 0);
+  }
   ctx.filter = 'none';
 
   const preset = PHOTO_FILTERS.find((f) => f.id === editState.filterId);
@@ -985,10 +1064,65 @@ export async function renderEditedPhotoToResult(params: {
     ctx.restore();
   }
 
-  // Subtle music badge baked cleanly onto top-left corner when music attached
+  // Song lyrics overlay baked onto photo when enabled
+  if (editState.lyrics?.text?.trim()) {
+    const lyr = editState.lyrics;
+    const lines = lyr.text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    if (lines.length > 0) {
+      ctx.save();
+      const fontSize = Math.max(14, Math.round((lyr.size / 380) * outW));
+      ctx.font = `700 ${fontSize}px "Poppins", "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const lineH = Math.round(fontSize * 1.32);
+      const pos = clampTextPosition(lyr.x, lyr.y);
+      const cx = pos.x * outW;
+      const cy = pos.y * outH;
+      const maxLineW = Math.min(outW * 0.86, Math.max(...lines.map((l) => ctx.measureText(l).width)));
+      const boxW = maxLineW + Math.round(fontSize * 1.1);
+      const boxH = lines.length * lineH + Math.round(fontSize * 0.65);
+
+      if (lyr.style === 'glass' || lyr.style === 'pill') {
+        ctx.fillStyle = lyr.style === 'pill' ? 'rgba(18, 13, 30, 0.9)' : 'rgba(18, 13, 30, 0.56)';
+        ctx.beginPath();
+        ctx.roundRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH, Math.round(fontSize * 0.6));
+        ctx.fill();
+        if (lyr.style === 'glass') {
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+          ctx.lineWidth = Math.max(1, fontSize * 0.05);
+          ctx.stroke();
+        }
+      } else if (lyr.style === 'outline') {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(3, fontSize * 0.18);
+        ctx.strokeStyle = '#120E1D';
+      } else {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+        ctx.shadowBlur = Math.max(5, fontSize * 0.3);
+        ctx.shadowOffsetY = Math.max(1, fontSize * 0.06);
+      }
+
+      ctx.fillStyle = '#FFFFFF';
+      const startY = cy - ((lines.length - 1) * lineH) / 2;
+      lines.forEach((line, i) => {
+        const yPos = startY + i * lineH;
+        if (lyr.style === 'outline') {
+          ctx.strokeText(line, cx, yPos, outW * 0.86);
+        }
+        ctx.fillText(line, cx, yPos, outW * 0.86);
+      });
+      ctx.restore();
+    }
+  }
+
+  // Subtle music badge baked cleanly onto top-left corner when music attached & details visible
   const track = getMusicTrackById(editState.musicId);
   const badgeTitle = (editState.musicLabel || '').trim() || track?.title || '';
-  if (badgeTitle) {
+  if (badgeTitle && editState.showMusicDetails !== false) {
     ctx.save();
     const pillH = Math.max(28, Math.round(outH * 0.055));
     const fontSize = Math.max(12, Math.round(pillH * 0.46));

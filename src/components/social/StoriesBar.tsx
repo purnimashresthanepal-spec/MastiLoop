@@ -4,7 +4,7 @@ import type { PostVisibility, StatusGroup, UserProfile } from '../../types';
 import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
-import { SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
+import { MAX_POST_VIDEO_BYTES, SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
 
@@ -14,7 +14,9 @@ interface StoriesBarProps {
   selfUid?: string;
   onSelectGroup: (group: StatusGroup) => void;
   onPublishStatus: (params: {
-    imageResult: ProcessedImageResult;
+    imageResult?: ProcessedImageResult;
+    videoFile?: File;
+    videoPreviewUrl?: string;
     caption: string;
     visibility: PostVisibility;
   }) => Promise<void>;
@@ -32,6 +34,19 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
+  const [editorVideoSource, setEditorVideoSource] = useState<{
+    file: File;
+    previewUrl: string;
+  } | null>(null);
+
+  const clearVideoSource = (revoke = true) => {
+    setEditorVideoSource((prev) => {
+      if (prev && revoke) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+  };
 
   const handleOpenGallery = () => {
     if (busy) return;
@@ -40,46 +55,57 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   };
 
   const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
+    const file = event.currentTarget.files?.[0];
     if (!file) return;
+
+    const looksLikeVideo =
+      file.type.startsWith('video/') ||
+      (!file.type && /\.(mp4|mov|webm|m4v|3gp|mkv)$/i.test(file.name));
+
+    if (looksLikeVideo) {
+      if (file.size > MAX_POST_VIDEO_BYTES) {
+        setError('Please pick a video under 50 MB for your story.');
+        return;
+      }
+      setError(null);
+      const previewUrl = URL.createObjectURL(file);
+      clearVideoSource(true);
+      setEditorSource(null);
+      setEditorVideoSource({ file, previewUrl });
+      return;
+    }
+
     const validation = validateImageFileCandidate(file);
     if (!validation.valid) {
-      input.value = '';
-      setError(validation.error || 'Please choose a JPG, PNG, or WebP image.');
+      setError(validation.error || 'Please choose a photo or video.');
       return;
     }
     setError(null);
     setBusy(true);
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.STATUS_MAX_DIM);
-      // Immediately open FB-style full-screen Story Editor (Music, Stickers, Text, Filters, Share)
+      clearVideoSource(true);
       setEditorSource(compressed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process this image.');
     } finally {
-      input.value = '';
       setBusy(false);
     }
   };
 
   return (
-    <section aria-labelledby="stories-heading" className="space-y-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 id="stories-heading" className="font-display text-lg font-semibold text-[#201C2B]">
-          Your Stories
-        </h2>
-        <span className="text-xs font-medium text-[#716D7D]">Disappears after 24h</span>
-      </div>
-
-      {/* Always-mounted file input so tapping Your status opens mobile gallery directly */}
+    <section aria-label="Stories" className="space-y-2">
+      {/* Always-mounted file input so tapping Your status opens mobile gallery for both photo & video */}
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*"
+        onClick={(e) => {
+          e.currentTarget.value = '';
+        }}
         onChange={(e) => void handleSelectFile(e)}
         className="hidden"
-        aria-label="Select status image from gallery"
+        aria-label="Select photo or video for your story"
         data-testid="status-file-input"
       />
 
@@ -89,7 +115,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           onClick={handleOpenGallery}
           disabled={busy}
           data-testid="add-status-button"
-          aria-label="Add a 24-hour photo status from gallery"
+          aria-label="Add a photo or video story"
           className="flex w-[74px] shrink-0 flex-col items-center gap-1.5 text-center group disabled:opacity-60"
         >
           <span className="relative inline-flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-full border-2 border-dashed border-[#6C4CF1]/60 bg-[#F3F0FF] p-[3px] text-[#6C4CF1] transition-colors group-hover:bg-[#E8E2FF]">
@@ -162,29 +188,65 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         </p>
       )}
 
-      {editorSource && (
+      {(editorSource || editorVideoSource) && (
         <FbStoryEditor
+          mode="story"
           sourceImage={editorSource}
+          videoSource={editorVideoSource}
           visibility={visibility}
           onChangeVisibility={setVisibility}
-          onCancel={() => setEditorSource(null)}
-          onShare={async ({ image, suggestedCaption, musicId, musicLabel }) => {
-            if (!image) return;
+          onCancel={() => {
             setEditorSource(null);
+            clearVideoSource(true);
+          }}
+          onShare={async ({
+            image,
+            videoFile,
+            suggestedCaption,
+            musicId,
+            musicLabel,
+            showMusicDetails,
+            lyrics,
+            videoVolume,
+            musicVolume,
+          }) => {
+            const baseCaption = (suggestedCaption || '').slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX);
+            const finalCaption = appendCustomMusicTagToCaption(
+              baseCaption,
+              musicId ?? null,
+              musicLabel ?? null,
+              {
+                showMusicDetails,
+                // Photos already have lyrics baked into the image canvas; videos keep compact [[lyr:...]] tag
+                lyrics: videoFile ? lyrics ?? null : null,
+                videoVolume: videoFile ? videoVolume : undefined,
+                musicVolume,
+                maxLength: SOCIAL_LIMITS.STATUS_CAPTION_MAX,
+              },
+            ).slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX);
+
             setBusy(true);
             setError(null);
             try {
-              const baseCaption = (suggestedCaption || '').slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX);
-              const finalCaption = appendCustomMusicTagToCaption(
-                baseCaption,
-                musicId ?? null,
-                musicLabel ?? null,
-              ).slice(0, SOCIAL_LIMITS.STATUS_CAPTION_MAX);
-              await onPublishStatus({
-                imageResult: image,
-                caption: finalCaption,
-                visibility,
-              });
+              if (videoFile) {
+                const previewUrl = editorVideoSource?.previewUrl;
+                setEditorSource(null);
+                clearVideoSource(false);
+                await onPublishStatus({
+                  videoFile,
+                  videoPreviewUrl: previewUrl,
+                  caption: finalCaption,
+                  visibility,
+                });
+              } else if (image) {
+                setEditorSource(null);
+                clearVideoSource(true);
+                await onPublishStatus({
+                  imageResult: image,
+                  caption: finalCaption,
+                  visibility,
+                });
+              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'Unable to share status right now.');
             } finally {

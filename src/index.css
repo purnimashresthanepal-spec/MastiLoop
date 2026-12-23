@@ -1715,3 +1715,287 @@ html.reduce-motion *::after {
 html.reduce-motion .unread-badge-pulse::after {
   display: none;
 }
+
+/* WhatsApp-style chat wallpaper, bubbles, tails, header & composer */
+.chat-doodle-bg {
+  background-color: #efeae2;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180' fill='none' stroke='%238c8273' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' opacity='0.18'%3E%3Cpath d='M22 26a12 12 0 0 1 18-10 12 12 0 0 1 2 20l-14 8 2-10a12 12 0 0 1-8-8Z'/%3E%3Ccircle cx='96' cy='28' r='10'/%3E%3Cpath d='M92 27h.01M100 27h.01M92 31c2 2.5 6 2.5 8 0'/%3E%3Cpath d='M148 18l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1Z'/%3E%3Crect x='18' y='78' width='26' height='18' rx='4'/%3E%3Ccircle cx='31' cy='87' r='4.5'/%3E%3Cpath d='M25 78l2-4h8l2 4'/%3E%3Cpath d='M84 74v18a4 4 0 1 1-2-3.5V76l16-4v15a4 4 0 1 1-2-3.5V74Z'/%3E%3Cpath d='M148 76c0-5 7-7 10-2 3-5 10-3 10 2 0 7-10 13-10 13s-10-6-10-13Z'/%3E%3Cpath d='M22 138c8-10 24-10 32 0'/%3E%3Ccircle cx='38' cy='148' r='3'/%3E%3Crect x='76' y='132' width='24' height='18' rx='5'/%3E%3Cpath d='M80 150l-4 6 8-6'/%3E%3Cpath d='M138 128l8 8-14 14-8-8Z'/%3E%3Cpath d='M152 146c3 0 6 3 6 6s-3 6-6 6-6-3-6-6 3-6 6-6Z'/%3E%3Ccircle cx='62' cy='54' r='2'/%3E%3Ccircle cx='124' cy='52' r='2'/%3E%3Ccircle cx='124' cy='108' r='2.5'/%3E%3Ccircle cx='58' cy='112' r='2'/%3E%3Ccircle cx='118' cy='162' r='2'/%3E%3Cpath d='M62 110l4-4M162 108l4 4M12 52l4 4'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 180px 180px;
+}
+
+.chat-header-bar {
+  background-color: #f6f5f2;
+  border-color: #e4e0d8;
+}
+
+.chat-bubble-self {
+  background-color: #146c4d;
+  color: #ffffff;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+}
+
+.chat-bubble-other {
+  background-color: #ffffff;
+  color: #1f1c24;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.07);
+}
+
+.chat-bubble-meta-self {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.chat-bubble-meta-other {
+  color: #6b7280;
+}
+
+.chat-tick-read {
+  color: #53bdeb;
+}
+
+.chat-tick-sent {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.chat-bubble-tail-self {
+  border-top-right-radius: 4px;
+}
+
+.chat-bubble-tail-self::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -7px;
+  width: 8px;
+  height: 12px;
+  background-color: #146c4d;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+  pointer-events: none;
+}
+
+.chat-bubble-tail-other {
+  border-top-left-radius: 4px;
+}
+
+.chat-bubble-tail-other::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -7px;
+  width: 8px;
+  height: 12px;
+  background-color: #ffffff;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  pointer-events: none;
+}
+
+.chat-composer-bar {
+  background-color: transparent;
+}
+
+.chat-composer-pill {
+  background-color: #ffffff;
+  color: #1f1c24;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.chat-composer-pill-icon {
+  color: #5f6672;
+}
+
+.chat-composer-pill-icon:hover {
+  background-color: #f2f4f5;
+  color: #1f1c24;
+}
+
+.chat-send-fab {
+  background-color: #00a884;
+  color: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 168, 132, 0.3);
+}
+
+.chat-send-fab:hover {
+  background-color: #019172;
+}
+
+@media (prefers-color-scheme: dark) {
+  .chat-doodle-bg {
+    background-color: #0b141a;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180' fill='none' stroke='%238696a0' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' opacity='0.14'%3E%3Cpath d='M22 26a12 12 0 0 1 18-10 12 12 0 0 1 2 20l-14 8 2-10a12 12 0 0 1-8-8Z'/%3E%3Ccircle cx='96' cy='28' r='10'/%3E%3Cpath d='M92 27h.01M100 27h.01M92 31c2 2.5 6 2.5 8 0'/%3E%3Cpath d='M148 18l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1Z'/%3E%3Crect x='18' y='78' width='26' height='18' rx='4'/%3E%3Ccircle cx='31' cy='87' r='4.5'/%3E%3Cpath d='M25 78l2-4h8l2 4'/%3E%3Cpath d='M84 74v18a4 4 0 1 1-2-3.5V76l16-4v15a4 4 0 1 1-2-3.5V74Z'/%3E%3Cpath d='M148 76c0-5 7-7 10-2 3-5 10-3 10 2 0 7-10 13-10 13s-10-6-10-13Z'/%3E%3Cpath d='M22 138c8-10 24-10 32 0'/%3E%3Ccircle cx='38' cy='148' r='3'/%3E%3Crect x='76' y='132' width='24' height='18' rx='5'/%3E%3Cpath d='M80 150l-4 6 8-6'/%3E%3Cpath d='M138 128l8 8-14 14-8-8Z'/%3E%3Cpath d='M152 146c3 0 6 3 6 6s-3 6-6 6-6-3-6-6 3-6 6-6Z'/%3E%3Ccircle cx='62' cy='54' r='2'/%3E%3Ccircle cx='124' cy='52' r='2'/%3E%3Ccircle cx='124' cy='108' r='2.5'/%3E%3Ccircle cx='58' cy='112' r='2'/%3E%3Ccircle cx='118' cy='162' r='2'/%3E%3Cpath d='M62 110l4-4M162 108l4 4M12 52l4 4'/%3E%3C/svg%3E");
+  }
+
+  .chat-header-bar {
+    background-color: #111b21;
+    border-color: #1f2c34;
+  }
+
+  .chat-bubble-self {
+    background-color: #144d37;
+    color: #e9edef;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
+  }
+
+  .chat-bubble-other {
+    background-color: #1f2c34;
+    color: #e9edef;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
+  }
+
+  .chat-bubble-meta-self {
+    color: rgba(233, 237, 239, 0.65);
+  }
+
+  .chat-bubble-meta-other {
+    color: #8696a0;
+  }
+
+  .chat-bubble-tail-self::before {
+    background-color: #144d37;
+  }
+
+  .chat-bubble-tail-other::before {
+    background-color: #1f2c34;
+  }
+
+  .chat-composer-pill {
+    background-color: #1f2c34;
+    color: #e9edef;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+
+  .chat-composer-pill-icon {
+    color: #8696a0;
+  }
+
+  .chat-composer-pill-icon:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #e9edef;
+  }
+
+  .chat-send-fab {
+    background-color: #00a884;
+    color: #0b141a;
+  }
+
+  .chat-send-fab:hover {
+    background-color: #06cf9c;
+  }
+}
+
+/* Song-synced lyrics line transition animations */
+@keyframes lyr-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lyr-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lyr-pop-bounce {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes lyr-karaoke-sweep {
+  0% {
+    opacity: 0.45;
+    filter: brightness(0.95);
+    background-position: 100% 50%;
+  }
+  100% {
+    opacity: 1;
+    filter: brightness(1.08);
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes lyr-type-reveal {
+  from {
+    opacity: 0.3;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes lyr-zoom-glow {
+  0% {
+    opacity: 0;
+    transform: scale(1.16);
+    filter: blur(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.lyr-anim-fade {
+  animation: lyr-fade-in 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lyr-anim-slide {
+  animation: lyr-slide-up 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.lyr-anim-pop {
+  animation: lyr-pop-bounce 0.46s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.lyr-anim-karaoke {
+  background-image: linear-gradient(90deg, #ffe680 0%, #22c7b8 42%, #ffffff 55%, #ffffff 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lyr-karaoke-sweep 1.25s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
+
+.lyr-anim-type {
+  animation: lyr-type-reveal 0.85s steps(24, end) both;
+}
+
+.lyr-anim-wave {
+  animation: lyr-zoom-glow 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyr-anim-fade,
+  .lyr-anim-slide,
+  .lyr-anim-pop,
+  .lyr-anim-karaoke,
+  .lyr-anim-type,
+  .lyr-anim-wave {
+    animation: none;
+    color: inherit;
+    background-image: none;
+  }
+}
+

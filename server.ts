@@ -13,6 +13,7 @@ import {
   handleSharePreviewRequest,
   isSocialCrawlerUserAgent,
 } from './src/server/sharePreviewCore.mjs';
+import lyricsHandler from './api/lyrics.mjs';
 
 dotenv.config();
 
@@ -683,6 +684,10 @@ async function startServer() {
       res.setHeader(key, value);
     }
     res.status(result.status).send(result.html);
+  });
+
+  app.get('/api/lyrics', async (req, res) => {
+    await lyricsHandler(req, res);
   });
 
   // Serve rich absolute-URL OpenGraph logo cards when social crawlers fetch root/post/reel links

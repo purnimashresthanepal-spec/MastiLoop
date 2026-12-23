@@ -4,6 +4,7 @@ import {
   Ban,
   Camera,
   Check,
+  CheckCheck,
   Copy,
   CornerUpLeft,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   MessageSquarePlus,
   Mic,
   MoreVertical,
+  Paperclip,
   Pencil,
   Phone,
   PhoneMissed,
@@ -184,6 +186,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [showGameMenu, setShowGameMenu] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [showEmojiTray, setShowEmojiTray] = useState(false);
   const [profileTargetConv, setProfileTargetConv] = useState<Conversation | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState<'image' | 'video' | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -559,6 +562,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
           setReactionPickerMsgId(null);
         } else if (showCameraMenu) {
           setShowCameraMenu(false);
+        } else if (showEmojiTray) {
+          setShowEmojiTray(false);
         } else if (showHeaderMenu) {
           setShowHeaderMenu(false);
         } else if (editingMsg) {
@@ -577,6 +582,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
     actionSheetMsgId,
     reactionPickerMsgId,
     showCameraMenu,
+    showEmojiTray,
     showHeaderMenu,
     editingMsg,
     replyingToMsg,
@@ -975,10 +981,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
         {/* Thread pane */}
         <section
-          className={`lg:col-span-7 bg-white overflow-hidden flex-col min-w-0 ${
+          className={`lg:col-span-7 overflow-hidden flex-col min-w-0 ${
             activeConversation
-              ? 'fixed inset-0 z-40 h-[100dvh] rounded-none border-0 flex lg:static lg:z-auto lg:h-[640px] lg:rounded-[20px] lg:border lg:border-[#E7E3F3]'
-              : 'min-h-[460px] lg:h-[640px] rounded-[20px] border border-[#E7E3F3] hidden lg:flex'
+              ? 'chat-doodle-bg fixed inset-0 z-40 h-[100dvh] rounded-none border-0 flex lg:static lg:z-auto lg:h-[640px] lg:rounded-[20px] lg:border lg:border-[#E7E3F3]'
+              : 'bg-white min-h-[460px] lg:h-[640px] rounded-[20px] border border-[#E7E3F3] hidden lg:flex'
           }`}
         >
           {!activeConversation ? (
@@ -992,13 +998,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#EFEBF9] px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] lg:p-4">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="chat-header-bar flex shrink-0 items-center justify-between gap-1.5 border-b px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] lg:px-3.5 lg:py-2.5">
+                <div className="flex items-center gap-1 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => onSelectConversation(null)}
                     aria-label="Back to conversations"
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#6C4CF1] hover:bg-[#F3F0FF] lg:hidden"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5 lg:hidden"
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
@@ -1007,27 +1013,29 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     onClick={() => setProfileTargetConv(activeConversation)}
                     aria-label={`View ${activeConversation.personName}'s profile`}
                     data-testid="inbox-open-friend-profile"
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-1 pr-2 text-left transition-colors hover:bg-[#F8F7FC]"
+                    className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-0.5 pr-1.5 text-left transition-colors hover:bg-black/5"
                   >
                     <Avatar
                       initials={activeConversation.personInitials}
                       color={activeConversation.avatarColor}
                       photoUrl={activeConversation.personPhotoURL}
                       size="sm"
+                      shape="circle"
                       alt={activeConversation.personName}
+                      className="!h-9 !w-9 shrink-0"
                     />
                     <div className="min-w-0">
-                      <h2 className="truncate font-display text-base font-semibold text-[#201C2B]">
+                      <h2 className="truncate font-display text-[15px] font-semibold leading-tight text-[#201C2B]">
                         {activeConversation.personName}
                       </h2>
-                      <p className="truncate text-xs text-[#716D7D]">
+                      <p className="truncate text-[11px] leading-tight text-[#716D7D]">
                         {activeConversation.regionLabel} · {activeConversation.language}
                       </p>
                     </div>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-0.5 shrink-0">
                   {!activeConversation.isRequest && (() => {
                     const eligibility = canStartDirectCall(
                       activeConversation,
@@ -1047,9 +1055,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                               aria-expanded={showGameMenu}
                               aria-label={`Play a game with ${activeConversation.personName}`}
                               data-testid="inbox-play-game-button"
-                              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F3F0FF] text-[#6C4CF1] hover:bg-[#E7E0FF]"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5"
                             >
-                              <Gamepad2 className="h-4 w-4" aria-hidden="true" />
+                              <Gamepad2 className="h-[19px] w-[19px]" aria-hidden="true" />
                             </button>
                             {showGameMenu && (
                               <div
@@ -1095,22 +1103,22 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         <button
                           type="button"
                           disabled={!eligibility.allowed}
-                          title={eligibility.reason || `Voice call ${activeConversation.personName}`}
-                          onClick={() => onRequestDirectCall(activeConversation, 'voice')}
-                          aria-label={`Voice call ${activeConversation.personName}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E7E3F3] text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-45 disabled:cursor-not-allowed"
+                          title={eligibility.reason || `Video call ${activeConversation.personName}`}
+                          onClick={() => onRequestDirectCall(activeConversation, 'video')}
+                          aria-label={`Video call ${activeConversation.personName}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <Phone className="h-4 w-4" aria-hidden="true" />
+                          <Video className="h-[20px] w-[20px]" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           disabled={!eligibility.allowed}
-                          title={eligibility.reason || `Video call ${activeConversation.personName}`}
-                          onClick={() => onRequestDirectCall(activeConversation, 'video')}
-                          aria-label={`Video call ${activeConversation.personName}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E7E3F3] text-[#201C2B] hover:bg-[#F3F0FF] disabled:opacity-45 disabled:cursor-not-allowed"
+                          title={eligibility.reason || `Voice call ${activeConversation.personName}`}
+                          onClick={() => onRequestDirectCall(activeConversation, 'voice')}
+                          aria-label={`Voice call ${activeConversation.personName}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <Video className="h-4 w-4" aria-hidden="true" />
+                          <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
                         </button>
                       </>
                     );
@@ -1124,9 +1132,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       }}
                       aria-expanded={showHeaderMenu}
                       aria-label={`More options for ${activeConversation.personName}`}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#6C4CF1] hover:bg-[#F3F0FF]"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5"
                     >
-                      <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                      <MoreVertical className="h-[19px] w-[19px]" aria-hidden="true" />
                     </button>
                     {showHeaderMenu && (
                       <div
@@ -1220,7 +1228,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </div>
               )}
 
-              <div ref={messagesContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              <div ref={messagesContainerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
                 {isNewConversation && (
                   <section
                     aria-label="Icebreaker prompt suggestions"
@@ -1281,15 +1289,25 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 )}
 
                 {(() => {
-                  const lastSeenSelfMsgId = [...activeConversation.messages]
-                    .reverse()
-                    .find((m) => m.sender === 'self' && m.isSeen)?.id;
-                  return activeConversation.messages.map((msg) => {
+                  const msgs = activeConversation.messages;
+                  return msgs.map((msg, idx) => {
                     const isSelf = msg.sender === 'self';
                     const isTombstone = Boolean(msg.isDeletedForEveryone);
                     const callLog = !isTombstone && !msg.isVoiceNote && !msg.mediaType
                       ? parseCallLogMessage(msg.text)
                       : null;
+
+                    const prevMsg = idx > 0 ? msgs[idx - 1] : null;
+                    const prevIsCallLog = Boolean(
+                      prevMsg &&
+                      !prevMsg.isDeletedForEveryone &&
+                      !prevMsg.isVoiceNote &&
+                      !prevMsg.mediaType &&
+                      parseCallLogMessage(prevMsg.text),
+                    );
+                    const isFirstInGroup =
+                      !prevMsg || prevIsCallLog || prevMsg.sender !== msg.sender;
+                    const spacingClass = idx === 0 ? '' : isFirstInGroup ? 'mt-2.5' : 'mt-1';
 
                     if (callLog) {
                       const isMissedCall = callLog.status === 'missed' || callLog.status === 'declined';
@@ -1305,9 +1323,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         <div
                           key={msg.id}
                           data-testid={`call-log-card-${msg.id}`}
-                          className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
+                          className={`relative flex flex-col ${spacingClass} ${isSelf ? 'items-end' : 'items-start'}`}
                         >
-                          <div className="w-full max-w-[258px] rounded-[20px] border border-[#E7E3F3] bg-[#F8F7FC] p-3.5 shadow-xs space-y-3">
+                          <div className="w-full max-w-[258px] rounded-[18px] border border-[#E7E3F3]/60 bg-white p-3.5 shadow-sm space-y-3">
                             <div className="flex items-center gap-3">
                               <span
                                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
@@ -1361,7 +1379,48 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       msg.originalLanguage !== 'English';
                     const isBeingEdited = !isTombstone && editingMsg?.id === msg.id;
                     const isSheetSelected = actionSheetMsgId === msg.id;
-                    const isLastSeenMsg = isSelf && msg.id === lastSeenSelfMsgId;
+                    const sharedLink =
+                      !msg.isVoiceNote ? parseSharedPostLinkFromText(displayBody) : null;
+                    const hasMediaCaption = Boolean(
+                      msg.mediaType &&
+                      displayBody &&
+                      displayBody !== 'Photo' &&
+                      displayBody !== 'Video' &&
+                      !sharedLink,
+                    );
+                    const isStandaloneMedia = Boolean(
+                      !isTombstone &&
+                      (msg.mediaType === 'image' || msg.mediaType === 'video') &&
+                      msg.mediaUrl &&
+                      !sharedLink &&
+                      !hasMediaCaption &&
+                      !showTranslation,
+                    );
+
+                    const renderMeta = (overlay = false) => (
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10.5px] leading-none tabular-nums ${
+                          overlay
+                            ? 'rounded-full bg-black/45 px-1.5 py-0.5 text-white/95 backdrop-blur-xs'
+                            : isSelf
+                              ? 'chat-bubble-meta-self'
+                              : 'chat-bubble-meta-other'
+                        }`}
+                      >
+                        {!isTombstone && msg.isEdited && (
+                          <span className="italic">Edited</span>
+                        )}
+                        <span>{msg.timestamp}</span>
+                        {isSelf && !isTombstone && (
+                          <CheckCheck
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              msg.isSeen ? 'chat-tick-read' : overlay ? 'text-white/80' : 'chat-tick-sent'
+                            }`}
+                            aria-label={msg.isSeen ? 'Read' : 'Sent'}
+                          />
+                        )}
+                      </span>
+                    );
 
                     const handleTouchStart = (e: React.TouchEvent) => {
                       const touch = e.touches[0];
@@ -1395,7 +1454,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     return (
                       <div
                         key={msg.id}
-                        className={`relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
+                        className={`relative flex flex-col ${spacingClass} ${
+                          !isTombstone && msg.reaction ? 'mb-3' : ''
+                        } ${isSelf ? 'items-end pr-1.5' : 'items-start pl-1.5'}`}
                       >
                         <div
                           onTouchStart={handleTouchStart}
@@ -1406,57 +1467,65 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             e.preventDefault();
                             openMessageActionSheet(msg.id);
                           }}
-                          className={`relative max-w-[85%] sm:max-w-[78%] select-none sm:select-text transition-transform duration-150 ${
+                          className={`relative max-w-[85%] sm:max-w-[74%] select-none sm:select-text transition-transform duration-150 ${
                             isSheetSelected ? 'scale-[0.98]' : ''
                           }`}
                         >
                           {isTombstone ? (
-                            <div className="inline-flex items-center gap-1.5 rounded-2xl border border-dashed border-[#D8D3E8] bg-[#F8F7FC] px-3.5 py-2.5 text-sm italic text-[#716D7D]">
+                            <div className={`inline-flex items-center gap-2 rounded-2xl px-3 py-2 text-[13px] italic ${
+                              isSelf ? 'chat-bubble-self opacity-85' : 'chat-bubble-other opacity-85'
+                            }`}>
                               <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
                               <span>
-                                {isSelf ? 'You deleted a message' : 'This message was deleted'}
+                                {isSelf ? 'You deleted this message' : 'This message was deleted'}
                               </span>
+                              <span className="ml-1 self-end">{renderMeta(false)}</span>
                             </div>
                           ) : (
                             <div
-                              className={`rounded-2xl text-[15px] leading-snug transition-shadow overflow-hidden cursor-pointer ${
-                                msg.mediaType
+                              className={`relative rounded-[14px] text-[14.5px] leading-[1.35] transition-shadow cursor-pointer ${
+                                isSelf ? 'chat-bubble-self' : 'chat-bubble-other'
+                              } ${
+                                isFirstInGroup
                                   ? isSelf
-                                    ? 'bg-[#6C4CF1] p-1.5 text-white'
-                                    : 'bg-[#F8F7FC] p-1.5 text-[#201C2B] border border-[#EFEBF9]'
-                                  : isSelf
-                                    ? 'bg-[#6C4CF1] px-4 py-2.5 text-white'
-                                    : 'bg-[#F8F7FC] px-4 py-2.5 text-[#201C2B] border border-[#EFEBF9]'
+                                    ? 'chat-bubble-tail-self'
+                                    : 'chat-bubble-tail-other'
+                                  : ''
+                              } ${
+                                msg.mediaType
+                                  ? 'p-1'
+                                  : 'px-3 pt-1.5 pb-1.5'
                               } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''} ${
-                                isSheetSelected ? 'ring-2 ring-[#6C4CF1]/70 ring-offset-2' : ''
+                                isSheetSelected ? 'ring-2 ring-[#00A884]/80 ring-offset-1' : ''
                               }`}
                             >
                               {quotedContent.quote && (
                                 <div
-                                  className={`mb-1.5 rounded-xl border-l-2 px-2.5 py-1 text-xs ${
+                                  className={`mb-1.5 rounded-lg border-l-[3px] px-2.5 py-1 text-xs ${
                                     isSelf
-                                      ? 'border-white/75 bg-white/15 text-white/90'
-                                      : 'border-[#6C4CF1] bg-[#ECE7FF]/70 text-[#4B3A99]'
+                                      ? 'border-white/75 bg-black/15 text-white/95'
+                                      : 'border-[#00A884] bg-black/5 text-[#1f1c24]'
                                   }`}
                                 >
                                   <span className="block font-semibold truncate">
                                     {quotedContent.quote.name}
                                   </span>
-                                  <span className="block truncate opacity-85">
+                                  <span className="block truncate opacity-80">
                                     {quotedContent.quote.snippet}
                                   </span>
                                 </div>
                               )}
                               {(() => {
-                                const sharedLink =
-                                  !msg.isVoiceNote ? parseSharedPostLinkFromText(displayBody) : null;
                                 if (msg.isVoiceNote) {
                                   return (
-                                    <VoiceNotePlayer
-                                      src={msg.text}
-                                      durationLabel={msg.voiceDuration}
-                                      isSelf={isSelf}
-                                    />
+                                    <div className="space-y-1">
+                                      <VoiceNotePlayer
+                                        src={msg.text}
+                                        durationLabel={msg.voiceDuration}
+                                        isSelf={isSelf}
+                                      />
+                                      <div className="flex justify-end pr-0.5">{renderMeta(false)}</div>
+                                    </div>
                                   );
                                 }
                                 if (sharedLink && msg.mediaType === 'image' && msg.mediaUrl) {
@@ -1471,9 +1540,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                           });
                                         }
                                       }}
-                                      className="block w-full max-w-[260px] overflow-hidden rounded-xl text-left focus:outline-none"
+                                      className="block w-full max-w-[260px] overflow-hidden rounded-[10px] text-left focus:outline-none"
                                     >
-                                      <div className="relative overflow-hidden rounded-xl bg-black">
+                                      <div className="relative overflow-hidden rounded-[10px] bg-black">
                                         <img
                                           src={msg.mediaUrl}
                                           alt={sharedLink.displayText || (sharedLink.isReel ? 'Shared Reel thumbnail' : 'Shared post thumbnail')}
@@ -1492,95 +1561,129 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                       </div>
                                       <div className="px-2 pt-2 pb-1 space-y-1">
                                         {sharedLink.displayText && (
-                                          <p className="text-sm font-medium leading-snug break-words">
+                                          <p className="text-[13.5px] font-medium leading-snug break-words">
                                             {sharedLink.displayText}
                                           </p>
                                         )}
-                                        <span
-                                          className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                            isSelf ? 'text-white/90' : 'text-[#6C4CF1]'
-                                          }`}
-                                        >
-                                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                          {sharedLink.isReel ? 'Watch Reel' : 'Open post'}
-                                        </span>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span
+                                            className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
+                                              isSelf ? 'text-white/95' : 'text-[#00A884]'
+                                            }`}
+                                          >
+                                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                            {sharedLink.isReel ? 'Watch Reel' : 'Open post'}
+                                          </span>
+                                          {renderMeta(false)}
+                                        </div>
                                       </div>
                                     </button>
                                   );
                                 }
                                 if (msg.mediaType === 'image' && msg.mediaUrl) {
                                   return (
-                                    <button
-                                      type="button"
-                                      onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
-                                      aria-label="Open full photo"
-                                      className="block overflow-hidden rounded-xl focus:outline-none"
-                                    >
-                                      <img
-                                        src={msg.mediaUrl}
-                                        alt={displayBody && displayBody !== 'Photo' ? displayBody : 'Shared photo'}
-                                        className="max-h-[320px] w-full max-w-[260px] rounded-xl object-cover"
-                                      />
-                                    </button>
+                                    <div className="relative">
+                                      <button
+                                        type="button"
+                                        onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
+                                        aria-label="Open full photo"
+                                        className="block overflow-hidden rounded-[10px] focus:outline-none"
+                                      >
+                                        <img
+                                          src={msg.mediaUrl}
+                                          alt={displayBody && displayBody !== 'Photo' ? displayBody : 'Shared photo'}
+                                          className="max-h-[320px] w-full max-w-[260px] rounded-[10px] object-cover"
+                                        />
+                                      </button>
+                                      {isStandaloneMedia && (
+                                        <div className="pointer-events-none absolute bottom-1.5 right-1.5">
+                                          {renderMeta(true)}
+                                        </div>
+                                      )}
+                                    </div>
                                   );
                                 }
                                 if (msg.mediaType === 'video' && msg.mediaUrl) {
                                   return (
-                                    <video
-                                      src={getPlayableVideoUrl(msg.mediaUrl)}
-                                      poster={getCloudinaryVideoPosterUrl(msg.mediaUrl) ?? undefined}
-                                      controls
-                                      playsInline
-                                      preload="metadata"
-                                      onError={(e) => {
-                                        if (
-                                          msg.mediaUrl &&
-                                          e.currentTarget.currentSrc !== msg.mediaUrl &&
-                                          e.currentTarget.dataset.rawFallback !== '1'
-                                        ) {
-                                          e.currentTarget.dataset.rawFallback = '1';
-                                          e.currentTarget.src = msg.mediaUrl;
-                                        }
-                                      }}
-                                      className="max-h-[320px] w-full max-w-[260px] rounded-xl bg-black"
-                                    />
+                                    <div className="relative">
+                                      <video
+                                        src={getPlayableVideoUrl(msg.mediaUrl)}
+                                        poster={getCloudinaryVideoPosterUrl(msg.mediaUrl) ?? undefined}
+                                        controls
+                                        playsInline
+                                        preload="metadata"
+                                        onError={(e) => {
+                                          if (
+                                            msg.mediaUrl &&
+                                            e.currentTarget.currentSrc !== msg.mediaUrl &&
+                                            e.currentTarget.dataset.rawFallback !== '1'
+                                          ) {
+                                            e.currentTarget.dataset.rawFallback = '1';
+                                            e.currentTarget.src = msg.mediaUrl;
+                                          }
+                                        }}
+                                        className="max-h-[320px] w-full max-w-[260px] rounded-[10px] bg-black"
+                                      />
+                                      {isStandaloneMedia && (
+                                        <div className="pointer-events-none absolute top-2 right-2">
+                                          {renderMeta(true)}
+                                        </div>
+                                      )}
+                                    </div>
                                   );
                                 }
                                 if (sharedLink) {
                                   return (
-                                    <div className="space-y-1.5">
+                                    <div className="space-y-1">
                                       {sharedLink.displayText && (
                                         <p className="break-words">{sharedLink.displayText}</p>
                                       )}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onOpenSharedLink?.({
-                                            postId: sharedLink.postId,
-                                            isReel: sharedLink.isReel,
-                                          })
-                                        }
-                                        className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                          isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
-                                        }`}
-                                      >
-                                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                        {sharedLink.url}
-                                      </button>
+                                      <div className="flex flex-wrap items-end justify-between gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onOpenSharedLink?.({
+                                              postId: sharedLink.postId,
+                                              isReel: sharedLink.isReel,
+                                            })
+                                          }
+                                          className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
+                                            isSelf ? 'text-white/95' : 'text-[#00A884]'
+                                          }`}
+                                        >
+                                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                          {sharedLink.url}
+                                        </button>
+                                        {renderMeta(false)}
+                                      </div>
                                     </div>
                                   );
                                 }
-                                return <p className="break-words">{displayBody}</p>;
+                                return (
+                                  <div className="flex flex-wrap items-end gap-x-2.5 gap-y-0.5">
+                                    <span className="min-w-0 break-words whitespace-pre-wrap">
+                                      {displayBody}
+                                    </span>
+                                    <span className="ml-auto translate-y-[2px]">
+                                      {renderMeta(false)}
+                                    </span>
+                                  </div>
+                                );
                               })()}
-                              {msg.mediaType &&
-                                displayBody &&
-                                displayBody !== 'Photo' &&
-                                displayBody !== 'Video' &&
-                                !parseSharedPostLinkFromText(displayBody) && (
-                                  <p className="px-2 pt-1.5 pb-1 text-sm break-words">{displayBody}</p>
-                                )}
+                              {hasMediaCaption && (
+                                <div className="flex flex-wrap items-end gap-x-2.5 px-2 pt-1.5 pb-1">
+                                  <span className="min-w-0 text-[14px] break-words">
+                                    {displayBody}
+                                  </span>
+                                  <span className="ml-auto translate-y-[2px]">
+                                    {renderMeta(false)}
+                                  </span>
+                                </div>
+                              )}
                               {showTranslation && canTranslate && (
-                                <p className="mt-2 border-t border-[#E4DFF3] pt-2 text-sm text-[#524E5E]">
+                                <p className={`mt-1.5 border-t pt-1.5 text-[13.5px] ${
+                                  isSelf ? 'border-white/20 text-white/90' : 'border-black/10 opacity-85'
+                                }`}>
                                   {getLoopTranslateText(displayBody, msg.originalLanguage || 'English')}
                                 </p>
                               )}
@@ -1592,44 +1695,14 @@ export const InboxView: React.FC<InboxViewProps> = ({
                               type="button"
                               onClick={() => openMessageActionSheet(msg.id)}
                               aria-label={`Change reaction (${msg.reaction})`}
-                              className={`absolute -bottom-3 inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1.5 text-sm shadow-xs transition-transform hover:scale-110 ${
-                                isSelf ? 'right-2' : 'left-2'
+                              className={`absolute -bottom-3 z-10 inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1 text-[12px] shadow-sm transition-transform hover:scale-110 ${
+                                isSelf ? 'right-1.5' : 'left-1.5'
                               }`}
                             >
                               {msg.reaction}
                             </button>
                           )}
                         </div>
-
-                        <div
-                          className={`flex items-center gap-1.5 text-[11px] text-[#8D87A0] ${
-                            !isTombstone && msg.reaction ? 'mt-3.5' : 'mt-0.5'
-                          }`}
-                        >
-                          <span className="tabular-nums">{msg.timestamp}</span>
-                          {!isTombstone && msg.isEdited && (
-                            <span className="italic">· Edited</span>
-                          )}
-                        </div>
-
-                        {isLastSeenMsg && (
-                          <div
-                            className="mt-0.5 flex items-center gap-1"
-                            aria-label={`Seen by ${activeConversation.personName}`}
-                            title={`Seen by ${activeConversation.personName}`}
-                          >
-                            <span className="text-[10px] font-medium text-[#8D87A0]">Seen</span>
-                            <Avatar
-                              initials={activeConversation.personInitials}
-                              color={activeConversation.avatarColor}
-                              photoUrl={activeConversation.personPhotoURL}
-                              size="sm"
-                              shape="circle"
-                              alt={activeConversation.personName}
-                              className="!h-4 !w-4 !text-[8px]"
-                            />
-                          </div>
-                        )}
                       </div>
                     );
                   });
@@ -1748,14 +1821,14 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </div>
               ) : (
                 !activeConversation.isRequest && (
-                  <div className="shrink-0 relative bg-white pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0">
+                  <div className="chat-composer-bar shrink-0 relative px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:px-2.5 lg:pb-2.5">
                     {replyingToMsg && !editingMsg && (
                       <div
                         data-testid="chat-reply-banner"
-                        className="flex items-center justify-between gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs"
+                        className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-[#E4DFF3]/70 bg-white px-3.5 py-2 text-xs shadow-sm"
                       >
                         <div className="min-w-0 flex items-center gap-2 text-[#4B3A99]">
-                          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#6C4CF1]" aria-hidden="true" />
+                          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#00A884]" aria-hidden="true" />
                           <span className="min-w-0">
                             <span className="block font-semibold truncate">
                               Replying to {replyingToMsg.senderName}
@@ -1769,15 +1842,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           type="button"
                           onClick={() => setReplyingToMsg(null)}
                           aria-label="Cancel reply"
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#524E5E] hover:bg-white/70"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#524E5E] hover:bg-black/5"
                         >
                           <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     )}
                     {editingMsg && (
-                      <div className="flex items-center justify-between gap-2 border-t border-[#E4DFF3] bg-[#F3F0FF] px-3.5 py-2 text-xs">
-                        <div className="flex min-w-0 items-center gap-2 text-[#6C4CF1]">
+                      <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-[#E4DFF3]/70 bg-white px-3.5 py-2 text-xs shadow-sm">
+                        <div className="flex min-w-0 items-center gap-2 text-[#00A884]">
                           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span className="truncate font-semibold">
                             Editing message (only before seen)
@@ -1787,16 +1860,37 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           type="button"
                           onClick={handleCancelEdit}
                           aria-label="Cancel editing message"
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#524E5E] hover:bg-white/70"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#524E5E] hover:bg-black/5"
                         >
                           <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     )}
+                    {showEmojiTray && (
+                      <div
+                        role="menu"
+                        aria-label="Quick emojis"
+                        className="game-pop-in mb-1.5 flex items-center gap-1 overflow-x-auto rounded-2xl border border-[#E7E3F3]/70 bg-white px-2.5 py-1.5 shadow-lg"
+                      >
+                        {['😊', '😂', '❤️', '🙏', '👍', '🔥', '😍', '🥺', '😅', '🎉', '✨', '😎'].map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => {
+                              setDraft((prev) => `${prev}${em}`);
+                              replyInputRef.current?.focus();
+                            }}
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 hover:bg-black/5 active:scale-95"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {showCameraMenu && !editingMsg && (
                       <div
                         role="menu"
-                        className="game-pop-in absolute bottom-[calc(100%+0.35rem)] left-2.5 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
+                        className="game-pop-in absolute bottom-[calc(100%+0.35rem)] right-14 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
                       >
                         <button
                           type="button"
@@ -1807,7 +1901,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           }}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
-                          <Camera className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          <Camera className="h-4 w-4 text-[#00A884]" aria-hidden="true" />
                           Take photo
                         </button>
                         <button
@@ -1819,89 +1913,104 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           }}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
-                          <Video className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+                          <Video className="h-4 w-4 text-[#00A884]" aria-hidden="true" />
                           Record video
                         </button>
                       </div>
                     )}
                     <form
                       onSubmit={handleSend}
-                      className="flex w-full min-w-0 shrink-0 items-center gap-1 border-t border-[#EFEBF9] bg-white px-2 py-2 sm:gap-1.5 sm:p-3"
+                      className="flex w-full min-w-0 shrink-0 items-end gap-2"
                     >
-                      {!editingMsg && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={uploadingMedia !== null}
-                            onClick={() => setShowCameraMenu((prev) => !prev)}
-                            aria-expanded={showCameraMenu}
-                            aria-label="Open camera to take photo or video"
-                            title="Camera"
-                            className={`inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45 ${
-                              showCameraMenu
-                                ? 'bg-[#F3F0FF] text-[#6C4CF1]'
-                                : 'text-[#6C4CF1] hover:bg-[#F3F0FF]'
-                            }`}
-                          >
-                            <Camera className="h-5 w-5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={uploadingMedia !== null}
-                            onClick={() => {
-                              setShowCameraMenu(false);
-                              galleryInputRef.current?.click();
-                            }}
-                            aria-label="Send photo or video from gallery"
-                            title="Gallery"
-                            className="inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-45"
-                          >
-                            <ImageIcon className="h-5 w-5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={uploadingMedia !== null}
-                            onClick={() => {
-                              setShowCameraMenu(false);
-                              void startVoiceRecording();
-                            }}
-                            aria-label="Record voice note"
-                            title="Voice note"
-                            className="inline-flex h-10 w-9 sm:h-11 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-45"
-                          >
-                            <Mic className="h-5 w-5" aria-hidden="true" />
-                          </button>
-                        </>
-                      )}
-                      <label htmlFor="chat-reply-input" className="sr-only">
-                        {editingMsg ? 'Edit message' : 'Message'}
-                      </label>
-                      <input
-                        ref={replyInputRef}
-                        id="chat-reply-input"
-                        type="text"
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        placeholder={editingMsg ? 'Update your message…' : 'Message'}
-                        className="min-h-[42px] sm:min-h-[44px] min-w-0 w-full flex-1 rounded-full border border-[#DDD7EE] bg-[#F8F7FC] px-4 text-base sm:text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        aria-label={editingMsg ? 'Save edited message' : 'Send message'}
-                        className="inline-flex h-[42px] w-[42px] sm:h-[44px] sm:w-auto sm:px-4 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#6C4CF1] text-sm font-semibold text-white hover:bg-[#5738DB]"
-                      >
-                        {editingMsg ? (
+                      <div className="chat-composer-pill flex min-w-0 flex-1 items-center gap-0.5 rounded-full px-1.5 py-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCameraMenu(false);
+                            setShowEmojiTray((prev) => !prev);
+                          }}
+                          aria-expanded={showEmojiTray}
+                          aria-label="Toggle emoji picker"
+                          title="Emoji"
+                          className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors"
+                        >
+                          <Smile className="h-[22px] w-[22px]" aria-hidden="true" />
+                        </button>
+                        <label htmlFor="chat-reply-input" className="sr-only">
+                          {editingMsg ? 'Edit message' : 'Message'}
+                        </label>
+                        <input
+                          ref={replyInputRef}
+                          id="chat-reply-input"
+                          type="text"
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          onFocus={() => setShowEmojiTray(false)}
+                          placeholder={editingMsg ? 'Update your message…' : 'Message'}
+                          className="min-h-[38px] min-w-0 w-full flex-1 bg-transparent px-1.5 text-[15.5px] placeholder:opacity-65 focus:outline-none"
+                        />
+                        {!editingMsg && (
                           <>
-                            <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span className="hidden sm:inline">Save</span>
-                          </>
-                        ) : (
-                          <>
-                            <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span className="hidden sm:inline">Send</span>
+                            <button
+                              type="button"
+                              disabled={uploadingMedia !== null}
+                              onClick={() => {
+                                setShowCameraMenu(false);
+                                setShowEmojiTray(false);
+                                galleryInputRef.current?.click();
+                              }}
+                              aria-label="Send photo or video from gallery"
+                              title="Attach photo or video"
+                              className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45"
+                            >
+                              <Paperclip className="h-[20px] w-[20px] -rotate-45" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={uploadingMedia !== null}
+                              onClick={() => {
+                                setShowEmojiTray(false);
+                                setShowCameraMenu((prev) => !prev);
+                              }}
+                              aria-expanded={showCameraMenu}
+                              aria-label="Open camera to take photo or video"
+                              title="Camera"
+                              className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45"
+                            >
+                              <Camera className="h-[21px] w-[21px]" aria-hidden="true" />
+                            </button>
                           </>
                         )}
-                      </button>
+                      </div>
+
+                      {draft.trim().length > 0 || editingMsg ? (
+                        <button
+                          type="submit"
+                          aria-label={editingMsg ? 'Save edited message' : 'Send message'}
+                          className="chat-send-fab inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
+                        >
+                          {editingMsg ? (
+                            <Check className="h-5 w-5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Send className="h-5 w-5 shrink-0 translate-x-[1px]" aria-hidden="true" />
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={uploadingMedia !== null}
+                          onClick={() => {
+                            setShowCameraMenu(false);
+                            setShowEmojiTray(false);
+                            void startVoiceRecording();
+                          }}
+                          aria-label="Record voice note"
+                          title="Voice note"
+                          className="chat-send-fab inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 disabled:opacity-45"
+                        >
+                          <Mic className="h-5 w-5 shrink-0" aria-hidden="true" />
+                        </button>
+                      )}
                     </form>
                   </div>
                 )
