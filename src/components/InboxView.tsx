@@ -1316,50 +1316,67 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         callLog.status === 'ended' && callLog.durationSec > 0
                           ? formatCallLogDurationLabel(callLog.durationSec)
                           : '';
-                      const callSubtitle = durationLabel
-                        ? `${durationLabel} · ${msg.timestamp}`
-                        : msg.timestamp;
+                      const callSubtitle = isMissedCall
+                        ? callLog.status === 'declined'
+                          ? 'Declined · Tap to call back'
+                          : 'Tap to call back'
+                        : durationLabel || 'Call ended';
+                      const outgoingMissed = isSelf && isMissedCall;
+                      const bubbleSurface = isSelf
+                        ? 'bg-[#6C4CF1] text-white rounded-tr-[6px] shadow-[0_3px_12px_rgba(108,76,241,0.28)] hover:bg-[#5E3FE6]'
+                        : 'bg-[#F3F0FF] text-[#201C2B] border border-[#E2DAF8] rounded-tl-[6px] shadow-[0_2px_8px_rgba(32,28,43,0.06)] hover:bg-[#EAE4FF]';
+                      const iconBadgeClass = isSelf
+                        ? outgoingMissed
+                          ? 'bg-[#FF6B70] text-white'
+                          : 'bg-white/22 text-white'
+                        : isMissedCall
+                          ? 'bg-[#FFE7E8] text-[#D93D43]'
+                          : 'bg-[#6C4CF1]/15 text-[#6C4CF1]';
+                      const subTextClass = isSelf ? 'text-white/80' : 'text-[#6D6680]';
+                      const timeTextClass = isSelf ? 'text-white/75' : 'text-[#7A748B]';
+                      const titleClass = isSelf
+                        ? 'text-white'
+                        : isMissedCall
+                          ? 'text-[#C83238]'
+                          : 'text-[#201C2B]';
                       return (
                         <div
                           key={msg.id}
                           data-testid={`call-log-card-${msg.id}`}
                           className={`relative flex flex-col ${spacingClass} ${isSelf ? 'items-end' : 'items-start'}`}
                         >
-                          <div className="w-full max-w-[258px] rounded-[18px] border border-[#E7E3F3]/60 bg-white p-3.5 shadow-sm space-y-3">
-                            <div className="flex items-center gap-3">
-                              <span
-                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
-                                  isMissedCall
-                                    ? 'bg-[#FFE7E8] text-[#D93D43]'
-                                    : 'bg-[#ECE7FF] text-[#6C4CF1]'
-                                }`}
-                                aria-hidden="true"
-                              >
-                                {isMissedCall ? (
-                                  <PhoneMissed className="h-5 w-5" />
-                                ) : callLog.mode === 'video' ? (
-                                  <Video className="h-5 w-5" />
-                                ) : (
-                                  <Phone className="h-5 w-5" />
-                                )}
-                              </span>
-                              <div className="min-w-0">
-                                <p className="text-[14px] font-semibold leading-tight text-[#201C2B]">
-                                  {callTitle}
-                                </p>
-                                <p className="mt-0.5 text-xs text-[#716D7D] tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => onRequestDirectCall(activeConversation, callLog.mode)}
+                            aria-label={`${callTitle} - tap to call back`}
+                            className={`group flex w-full max-w-[264px] items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition-all active:scale-[0.985] cursor-pointer ${bubbleSurface}`}
+                          >
+                            <span
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${iconBadgeClass}`}
+                              aria-hidden="true"
+                            >
+                              {isMissedCall ? (
+                                <PhoneMissed className="h-[19px] w-[19px]" />
+                              ) : callLog.mode === 'video' ? (
+                                <Video className="h-[19px] w-[19px]" />
+                              ) : (
+                                <Phone className="h-[19px] w-[19px]" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1 pr-1">
+                              <p className={`truncate text-[14px] font-semibold leading-tight ${titleClass}`}>
+                                {callTitle}
+                              </p>
+                              <div className="mt-1 flex items-center justify-between gap-2">
+                                <span className={`truncate text-[11.5px] font-medium tabular-nums ${subTextClass}`}>
                                   {callSubtitle}
-                                </p>
+                                </span>
+                                <span className={`shrink-0 text-[10.5px] font-medium tabular-nums ${timeTextClass}`}>
+                                  {msg.timestamp}
+                                </span>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => onRequestDirectCall(activeConversation, callLog.mode)}
-                              className="flex h-10 w-full items-center justify-center rounded-xl border border-[#DDD7EE] bg-white text-[13px] font-semibold text-[#201C2B] hover:bg-[#F3F0FF] active:scale-[0.99] transition-colors"
-                            >
-                              Call again
-                            </button>
-                          </div>
+                          </button>
                         </div>
                       );
                     }
@@ -1496,7 +1513,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                   ? 'p-1'
                                   : 'px-3 pt-1.5 pb-1.5'
                               } ${isBeingEdited ? 'ring-2 ring-[#FFC857] ring-offset-1' : ''} ${
-                                isSheetSelected ? 'ring-2 ring-[#00A884]/80 ring-offset-1' : ''
+                                isSheetSelected ? 'ring-2 ring-[#6C4CF1]/80 ring-offset-1' : ''
                               }`}
                             >
                               {quotedContent.quote && (
@@ -1504,7 +1521,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                   className={`mb-1.5 rounded-lg border-l-[3px] px-2.5 py-1 text-xs ${
                                     isSelf
                                       ? 'border-white/75 bg-black/15 text-white/95'
-                                      : 'border-[#00A884] bg-black/10 text-inherit'
+                                      : 'border-[#6C4CF1] bg-black/10 text-inherit'
                                   }`}
                                 >
                                   <span className="block font-semibold truncate">
@@ -1568,7 +1585,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                         <div className="flex items-center justify-between gap-2">
                                           <span
                                             className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                              isSelf ? 'text-white/95' : 'text-[#00A884]'
+                                              isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
                                             }`}
                                           >
                                             <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1648,7 +1665,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                             })
                                           }
                                           className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                            isSelf ? 'text-white/95' : 'text-[#00A884]'
+                                            isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
                                           }`}
                                         >
                                           <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1828,7 +1845,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-[#E4DFF3]/70 bg-white px-3.5 py-2 text-xs shadow-sm"
                       >
                         <div className="min-w-0 flex items-center gap-2 text-[#4B3A99]">
-                          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#00A884]" aria-hidden="true" />
+                          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#6C4CF1]" aria-hidden="true" />
                           <span className="min-w-0">
                             <span className="block font-semibold truncate">
                               Replying to {replyingToMsg.senderName}
@@ -1850,7 +1867,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     )}
                     {editingMsg && (
                       <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-[#E4DFF3]/70 bg-white px-3.5 py-2 text-xs shadow-sm">
-                        <div className="flex min-w-0 items-center gap-2 text-[#00A884]">
+                        <div className="flex min-w-0 items-center gap-2 text-[#6C4CF1]">
                           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span className="truncate font-semibold">
                             Editing message (only before seen)
@@ -1901,7 +1918,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           }}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
-                          <Camera className="h-4 w-4 text-[#00A884]" aria-hidden="true" />
+                          <Camera className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
                           Take photo
                         </button>
                         <button
@@ -1913,7 +1930,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           }}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
-                          <Video className="h-4 w-4 text-[#00A884]" aria-hidden="true" />
+                          <Video className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
                           Record video
                         </button>
                       </div>

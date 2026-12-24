@@ -245,6 +245,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           likedPostIds={likedPostIds}
           commentsByPostId={commentsByPostId}
           friends={activeFriends}
+          allPeople={people}
           selfUid={selfUid}
           isLiveMode={isLiveMode}
           loadingPosts={loadingPosts}
@@ -261,6 +262,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onReportPost={onReportPost}
           onOpenReels={() => onNavigate('reels')}
           onMentionClick={onMentionClick}
+          onMessagePerson={onMessagePerson}
         />
       )}
 

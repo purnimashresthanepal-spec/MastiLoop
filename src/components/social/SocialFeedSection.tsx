@@ -55,6 +55,7 @@ import { FbStoryEditor } from './FbStoryEditor';
 import { FeedVideoPlayer } from './FeedVideoPlayer';
 import { PostMusicPill } from './PostMusicPill';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
+import { PostLikesSheet } from './PostLikesSheet';
 import { ShareSheetModal } from './ShareSheetModal';
 
 interface SocialFeedSectionProps {
@@ -63,6 +64,7 @@ interface SocialFeedSectionProps {
   likedPostIds: string[];
   commentsByPostId: Record<string, PostComment[]>;
   friends: Person[];
+  allPeople?: Person[];
   selfUid?: string;
   isLiveMode?: boolean;
   loadingPosts?: boolean;
@@ -86,6 +88,7 @@ interface SocialFeedSectionProps {
   onReportPost: (post: SocialPost) => void;
   onOpenReels?: () => void;
   onMentionClick?: (username: string) => void;
+  onMessagePerson?: (person: Person) => void;
 }
 
 export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
@@ -94,6 +97,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   likedPostIds,
   commentsByPostId,
   friends,
+  allPeople,
   selfUid,
   isLiveMode = false,
   loadingPosts = false,
@@ -110,6 +114,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onReportPost,
   onOpenReels,
   onMentionClick,
+  onMessagePerson,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +194,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
 
   // Image loaded tracking + active audio / playing video coordination
   const [loadedImageIds, setLoadedImageIds] = useState<Record<string, boolean>>({});
+  const [likesSheetPost, setLikesSheetPost] = useState<SocialPost | null>(null);
   const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(null);
   const [playingVideoPostId, setPlayingVideoPostId] = useState<string | null>(null);
   const articleRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -877,26 +883,34 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                 <div className="px-3 pt-1.5 pb-3 sm:px-4 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-3.5">
-                      <button
-                        type="button"
-                        onClick={() => void onToggleLike(post)}
-                        aria-pressed={isLiked}
-                        aria-label={isLiked ? 'Unlike post' : 'Like post'}
-                        data-testid={`like-post-${post.id}`}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
-                      >
-                        <Heart
-                          className={`h-[24px] w-[24px] shrink-0 transition-colors ${
-                            isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
-                          }`}
-                          aria-hidden="true"
-                        />
+                      <div className="inline-flex min-h-[38px] items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void onToggleLike(post)}
+                          aria-pressed={isLiked}
+                          aria-label={isLiked ? 'Unlike post' : 'Like post'}
+                          data-testid={`like-post-${post.id}`}
+                          className="inline-flex min-h-[38px] items-center justify-center bg-transparent text-[#201C2B] transition-transform active:scale-90 hover:opacity-75"
+                        >
+                          <Heart
+                            className={`h-[24px] w-[24px] shrink-0 transition-colors ${
+                              isLiked ? 'fill-[#FF3040] text-[#FF3040]' : 'text-[#201C2B]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
                         {post.likesCount > 0 && (
-                          <span className="tabular-nums text-[13px] font-semibold text-[#201C2B]">
+                          <button
+                            type="button"
+                            onClick={() => setLikesSheetPost(post)}
+                            aria-label={`View ${post.likesCount.toLocaleString()} likes`}
+                            data-testid={`like-count-${post.id}`}
+                            className="min-h-[38px] rounded-md px-1 tabular-nums text-[13px] font-semibold text-[#201C2B] hover:bg-black/5 hover:underline active:scale-95 transition cursor-pointer"
+                          >
                             {post.likesCount.toLocaleString()}
-                          </span>
+                          </button>
                         )}
-                      </button>
+                      </div>
 
                       <button
                         type="button"
@@ -1118,6 +1132,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           friends={friends}
           onShareToFriend={onSharePostToPerson}
           onClose={() => setSharePost(null)}
+        />
+      )}
+      {likesSheetPost && (
+        <PostLikesSheet
+          post={likesSheetPost}
+          profile={profile}
+          people={allPeople && allPeople.length > 0 ? allPeople : friends}
+          selfUid={selfUid}
+          isSelfLiked={likedSet.has(likesSheetPost.id)}
+          isLiveMode={isLiveMode}
+          onMessagePerson={onMessagePerson}
+          onClose={() => setLikesSheetPost(null)}
         />
       )}
     </section>

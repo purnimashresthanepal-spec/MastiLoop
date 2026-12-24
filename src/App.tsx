@@ -3814,8 +3814,37 @@ export default function App() {
     <div className="min-h-dvh w-full bg-[#F8F7FC] text-[#201C2B] flex">
       {/* Desktop sidebar rail */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:border-r lg:border-[#E7E3F3] lg:bg-white lg:px-4 lg:py-5">
-        <div className="px-2 pb-6">
+        <div className="flex items-center justify-between gap-2 px-1 pb-6">
           <OrbitLogo />
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label={`Notifications (${countUnreadNotifications(liveNotifications)} unread)`}
+              data-testid="desktop-notifications-button"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1] transition-colors"
+            >
+              <Bell className="h-[19px] w-[19px]" aria-hidden="true" />
+              {countUnreadNotifications(liveNotifications) > 0 && (
+                <span className="unread-badge-pulse absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {countUnreadNotifications(liveNotifications)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('inbox')}
+              aria-label={unreadTotal > 0 ? `Open inbox (${unreadTotal} unread)` : 'Open inbox'}
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1] transition-colors"
+            >
+              <MessageCircle className="h-[19px] w-[19px]" aria-hidden="true" />
+              {unreadTotal > 0 && (
+                <span className="unread-badge-pulse absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {unreadTotal}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
 
         <nav className="flex-1 space-y-1.5" aria-label="Main navigation">
@@ -3848,25 +3877,6 @@ export default function App() {
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setNotificationsOpen(true)}
-            data-testid="desktop-notifications-button"
-            className="flex min-h-[46px] w-full items-center justify-between rounded-[14px] px-3.5 text-[15px] font-semibold text-[#524E5E] hover:bg-[#F8F7FC] hover:text-[#201C2B] transition-colors whitespace-nowrap"
-          >
-            <span className="inline-flex items-center gap-3">
-              <Bell className="h-5 w-5" aria-hidden="true" />
-              Notifications
-            </span>
-            {countUnreadNotifications(liveNotifications) > 0 && (
-              <span
-                aria-label={`${countUnreadNotifications(liveNotifications)} unread notifications`}
-                className="relative unread-badge-pulse inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1.5 text-xs font-semibold text-white tabular-nums"
-              >
-                {countUnreadNotifications(liveNotifications)}
-              </span>
-            )}
-          </button>
         </nav>
 
         <div className="border-t border-[#EFEBF9] pt-4 space-y-2">
@@ -3958,36 +3968,18 @@ export default function App() {
                 </span>
               )}
             </button>
-            {unreadTotal > 0 && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('inbox')}
-                aria-label={`Open inbox (${unreadTotal} unread)`}
-                className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
-              >
-                <MessageCircle className="h-5 w-5" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => handleNavigate('inbox')}
+              aria-label={unreadTotal > 0 ? `Open inbox (${unreadTotal} unread)` : 'Open inbox'}
+              data-testid="mobile-chat-button"
+              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+            >
+              <MessageCircle className="h-5 w-5" aria-hidden="true" />
+              {unreadTotal > 0 && (
                 <span className="unread-badge-pulse absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
                   {unreadTotal}
                 </span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => (verifiedAuthUser ? void handleSignOut() : handleOpenAuthPage('login'))}
-              disabled={authBusy}
-              aria-label={verifiedAuthUser ? 'Log out and switch account' : 'Log in with another account'}
-              className="inline-flex h-10 items-center gap-1 rounded-xl border border-[#E7E3F3] bg-[#F8F7FC] px-2.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
-            >
-              {verifiedAuthUser ? (
-                <>
-                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  Log out
-                </>
-              ) : (
-                <>
-                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                  Log in
-                </>
               )}
             </button>
             <button

@@ -363,6 +363,30 @@ export async function togglePostLikeInFirestore(params: {
   }
 }
 
+export interface PostLikeEntry {
+  likerUid: string;
+  createdAtMs: number;
+}
+
+export async function fetchPostLikers(postId: string, maxCount = 60): Promise<PostLikeEntry[]> {
+  const path = `posts/${postId}/likes`;
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(maxCount)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          likerUid: String(data.likerUid || d.id),
+          createdAtMs: toMillis(data.createdAt, 0),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
 export function subscribeToPostComments(
   postId: string,
   onUpdate: (comments: PostComment[]) => void,
