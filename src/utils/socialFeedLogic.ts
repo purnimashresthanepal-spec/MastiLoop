@@ -271,7 +271,9 @@ export function appendThumbnailTagToCaption(
 function stripShareSnippetMetadata(caption: string): string {
   return extractThumbnailFromCaption(caption)
     .cleanCaption
+    .replace(/\[\[(?:thumb|mus|nomusbadge|aud|lyr)[^\]]*\]\]/gi, ' ')
     .replace(/(?:^|\s*[·|•\-–—]?\s*)♪\s*([^\n]+)$/, '')
+    .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
@@ -356,15 +358,18 @@ export function buildReelShareChatMessage(
 export function parseSharedPostLinkFromText(text: string | undefined | null): {
   postId: string;
   isReel: boolean;
+  isStory?: boolean;
   url: string;
   displayText: string;
 } | null {
   const raw = (text ?? '').trim();
   if (!raw) return null;
-  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+(?:\?|&)(reel|post)=([A-Za-z0-9._%-]+)/i);
+  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+(?:\?|&)(reel|post|story)=([A-Za-z0-9._%-]+)/i);
   if (!urlMatch) return null;
   const url = urlMatch[0];
-  const isReel = urlMatch[1].toLowerCase() === 'reel';
+  const kind = urlMatch[1].toLowerCase();
+  const isReel = kind === 'reel';
+  const isStory = kind === 'story';
   let postId = urlMatch[2];
   try {
     postId = decodeURIComponent(postId);
@@ -372,7 +377,226 @@ export function parseSharedPostLinkFromText(text: string | undefined | null): {
     // Keep raw token if malformed percent-encoding
   }
   const displayText = raw.replace(url, '').replace(/\s+\n/g, '\n').trim();
-  return { postId, isReel, url, displayText };
+  return isStory ? { postId, isReel: false, isStory: true, url, displayText } : { postId, isReel, url, displayText };
+}
+
+export function buildMentionPostChatMessage(
+  authorName: string,
+  caption: string,
+  shareUrl?: string,
+  isReel = false,
+): string {
+  const snippet = stripShareSnippetMetadata(caption);
+  const noun = isReel ? 'a Reel' : 'a post';
+  const base = snippet
+    ? `${authorName} mentioned you in ${noun}: "${snippet.slice(0, 120)}${snippet.length > 120 ? '…' : ''}"`
+    : `${authorName} mentioned you in ${noun} on MastiLoop!`;
+  const cleanUrl = (shareUrl ?? '').trim();
+  const combined = cleanUrl ? `${base}\n${cleanUrl}` : base;
+  return combined.slice(0, 480);
+}
+
+export function buildMentionStoryChatMessage(
+  authorName: string,
+  caption: string,
+  shareUrl?: string,
+): string {
+  const snippet = stripShareSnippetMetadata(caption);
+  const base = snippet
+    ? `${authorName} mentioned you in their story: "${snippet.slice(0, 120)}${snippet.length > 120 ? '…' : ''}"`
+    : `${authorName} mentioned you in their story on MastiLoop!`;
+  const cleanUrl = (shareUrl ?? '').trim();
+  const combined = cleanUrl ? `${base}\n${cleanUrl}` : base;
+  return combined.slice(0, 480);
+}
+
+export function isSafeRepostStoragePath(storagePath?: string | null): boolean {
+  return (storagePath ?? '').trim().startsWith('repost/');
+}
+
+export function buildRepostStoragePath(originalId: string, isVideo: boolean): string {
+  const safeId = (originalId || 'item').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'item';
+  return `repost/${isVideo ? 'chat_videos' : 'photo'}/${safeId}`.slice(0, SOCIAL_LIMITS.STORAGE_PATH_MAX);
+}
+
+export function buildRepostCaption(
+  originalAuthor: { authorUsername?: string; authorName: string },
+  rawCaption: string,
+  maxLength: number = SOCIAL_LIMITS.POST_CAPTION_MAX,
+): string {
+  const cleanHandle = (originalAuthor.authorUsername ?? '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const attribution = cleanHandle ? `@${cleanHandle}` : originalAuthor.authorName.trim() || 'friend';
+  const stripped = stripShareSnippetMetadata(rawCaption)
+    .replace(/^Reposted from\s+[^—–-]+(?:\s*[—–-]\s*|$)/i, '')
+    .trim();
+  const prefix = `Reposted from ${attribution}`;
+  const combined = stripped ? `${prefix} — ${stripped}` : prefix;
+  return clampSocialText(combined, maxLength);
+}
+
+export function isUserMentionedInText(
+  text: string | undefined | null,
+  selfUsername: string | undefined | null,
+): boolean {
+  const cleanUser = (selfUsername ?? '').trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanUser || cleanUser.length < 3) return false;
+  const raw = (text ?? '').toLowerCase();
+  if (!raw.includes(`@${cleanUser}`)) return false;
+  const escaped = cleanUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-zA-Z0-9_.])@${escaped}\\b`, 'i').test(raw);
+}
+
+export interface TextPostBackgroundPreset {
+  id: string;
+  label: string;
+  gradient: string;
+  swatch: string;
+  isLight?: boolean;
+}
+
+export const TEXT_POST_BACKGROUNDS: readonly TextPostBackgroundPreset[] = [
+  {
+    id: 'plain',
+    label: 'Plain',
+    gradient: '',
+    swatch: 'linear-gradient(135deg, #FFFFFF 0%, #F1EEF8 100%)',
+    isLight: true,
+  },
+  {
+    id: 'purple',
+    label: 'Violet',
+    gradient: 'linear-gradient(135deg, #6C4CF1 0%, #A855F7 55%, #EC4899 100%)',
+    swatch: 'linear-gradient(135deg, #6C4CF1 0%, #EC4899 100%)',
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset',
+    gradient: 'linear-gradient(135deg, #FF6B70 0%, #FF9A44 100%)',
+    swatch: 'linear-gradient(135deg, #FF6B70 0%, #FF9A44 100%)',
+  },
+  {
+    id: 'ocean',
+    label: 'Teal',
+    gradient: 'linear-gradient(135deg, #0EA5E9 0%, #22C7B8 100%)',
+    swatch: 'linear-gradient(135deg, #0EA5E9 0%, #22C7B8 100%)',
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight',
+    gradient: 'linear-gradient(135deg, #1E1B4B 0%, #3B28CC 55%, #6C4CF1 100%)',
+    swatch: 'linear-gradient(135deg, #1E1B4B 0%, #6C4CF1 100%)',
+  },
+  {
+    id: 'berry',
+    label: 'Berry',
+    gradient: 'linear-gradient(135deg, #9D174D 0%, #EC4899 55%, #FB7185 100%)',
+    swatch: 'linear-gradient(135deg, #9D174D 0%, #FB7185 100%)',
+  },
+  {
+    id: 'emerald',
+    label: 'Forest',
+    gradient: 'linear-gradient(135deg, #065F46 0%, #10B981 100%)',
+    swatch: 'linear-gradient(135deg, #065F46 0%, #10B981 100%)',
+  },
+  {
+    id: 'gold',
+    label: 'Warm Gold',
+    gradient: 'linear-gradient(135deg, #D97706 0%, #F59E0B 55%, #FBBF24 100%)',
+    swatch: 'linear-gradient(135deg, #D97706 0%, #FBBF24 100%)',
+  },
+] as const;
+
+export function isTextOnlyPost(post: {
+  imageUrl?: string | null;
+  storagePath?: string | null;
+}): boolean {
+  const path = (post.storagePath ?? '').trim();
+  const url = (post.imageUrl ?? '').trim();
+  return path.startsWith('text_post/') || url.startsWith('text://');
+}
+
+export function getTextPostBackgroundId(post: {
+  imageUrl?: string | null;
+  storagePath?: string | null;
+}): string {
+  const path = (post.storagePath ?? '').trim();
+  const url = (post.imageUrl ?? '').trim();
+  let id = 'plain';
+  if (path.startsWith('text_post/')) {
+    id = path.slice('text_post/'.length).trim();
+  } else if (url.startsWith('text://')) {
+    id = url.slice('text://'.length).trim();
+  }
+  return TEXT_POST_BACKGROUNDS.some((b) => b.id === id) ? id : 'plain';
+}
+
+export function getTextPostBackgroundPreset(bgId: string): TextPostBackgroundPreset {
+  return TEXT_POST_BACKGROUNDS.find((b) => b.id === bgId) ?? TEXT_POST_BACKGROUNDS[0];
+}
+
+export function buildTextPostMedia(bgId = 'plain'): {
+  imageUrl: string;
+  storagePath: string;
+} {
+  const safeId = TEXT_POST_BACKGROUNDS.some((b) => b.id === bgId) ? bgId : 'plain';
+  return {
+    imageUrl: `text://${safeId}`,
+    storagePath: `text_post/${safeId}`,
+  };
+}
+
+/**
+ * Navigates across slides and friend story groups seamlessly.
+ * Returns null when stepping past the final slide of the final friend (viewer should close).
+ */
+export function computeNextStoryCursor(
+  groupLengths: number[],
+  groupIndex: number,
+  slideIndex: number,
+  direction: 'next' | 'prev',
+): { groupIndex: number; slideIndex: number } | null {
+  if (groupLengths.length === 0) return null;
+  const gIdx = Math.max(0, Math.min(groupLengths.length - 1, groupIndex));
+  const currentLen = Math.max(0, groupLengths[gIdx] ?? 0);
+  if (direction === 'next') {
+    if (slideIndex < currentLen - 1) {
+      return { groupIndex: gIdx, slideIndex: slideIndex + 1 };
+    }
+    if (gIdx < groupLengths.length - 1) {
+      return { groupIndex: gIdx + 1, slideIndex: 0 };
+    }
+    return null;
+  }
+  if (slideIndex > 0) {
+    return { groupIndex: gIdx, slideIndex: slideIndex - 1 };
+  }
+  if (gIdx > 0) {
+    const prevLen = Math.max(1, groupLengths[gIdx - 1] ?? 1);
+    return { groupIndex: gIdx - 1, slideIndex: prevLen - 1 };
+  }
+  return { groupIndex: 0, slideIndex: 0 };
+}
+
+/**
+ * Detects a clear horizontal swipe left/right between friends' stories (ignores vertical drags/taps).
+ */
+export function resolveStorySwipeAction(
+  deltaX: number,
+  deltaY: number,
+  durationMs: number,
+): 'next_group' | 'prev_group' | null {
+  const absX = Math.abs(deltaX);
+  const absY = Math.abs(deltaY);
+  if (absX < 36) return null;
+  if (absX <= absY * 1.15) return null;
+  const velocityX = absX / Math.max(16, durationMs);
+  if (absX >= 56 || velocityX >= 0.35) {
+    return deltaX < 0 ? 'next_group' : 'prev_group';
+  }
+  return null;
 }
 
 const CLOUDINARY_VIDEO_UPLOAD_REGEX =

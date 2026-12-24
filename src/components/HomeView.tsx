@@ -75,6 +75,8 @@ interface HomeViewProps {
     thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
+    textOnly?: boolean;
+    backgroundId?: string;
   }) => Promise<void>;
   onUpdatePost?: (postId: string, caption: string, visibility: PostVisibility) => Promise<void>;
   onDeletePost?: (post: SocialPost) => Promise<void>;
@@ -94,6 +96,10 @@ interface HomeViewProps {
   onDeleteStatus?: (status: ImageStatus) => Promise<void>;
   onLoadStatusViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
   onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
+  onRepostPost?: (post: SocialPost) => Promise<void> | void;
+  onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
+  onRepostStatusToStory?: (status: ImageStatus) => Promise<void> | void;
+  onRepostStatusToFeed?: (status: ImageStatus) => Promise<void> | void;
   onRefreshPeople?: () => void;
   onSendFriendRequest?: (personId: string) => void;
   onAcceptFriendRequest?: (request: FriendRequestItem) => void;
@@ -150,6 +156,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDeleteStatus,
   onLoadStatusViewers,
   onReplyToStatus,
+  onRepostPost,
+  onSharePostToStory,
+  onRepostStatusToStory,
+  onRepostStatusToFeed,
   onRefreshPeople,
   onSendFriendRequest,
   onAcceptFriendRequest,
@@ -263,6 +273,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onOpenReels={() => onNavigate('reels')}
           onMentionClick={onMentionClick}
           onMessagePerson={onMessagePerson}
+          onRepostPost={onRepostPost}
+          onSharePostToStory={onSharePostToStory}
         />
       )}
 
@@ -822,12 +834,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {activeStoryGroup && onRecordStatusView && onDeleteStatus && (
         <StoryViewerModal
           group={activeStoryGroup}
+          groups={statusGroups}
           selfUid={selfUid ?? 'local-self'}
+          selfUsername={profile.username}
           onClose={() => setActiveStoryAuthorUid(null)}
           onRecordView={onRecordStatusView}
           onDeleteStatus={onDeleteStatus}
           onLoadViewers={onLoadStatusViewers}
           onReplyToStatus={onReplyToStatus}
+          onRepostStatusToStory={onRepostStatusToStory}
+          onRepostStatusToFeed={onRepostStatusToFeed}
           onMentionClick={(username) => {
             setActiveStoryAuthorUid(null);
             onMentionClick?.(username);

@@ -60,6 +60,13 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
     lastY: number;
     lastTime: number;
   } | null>(null);
+  const listTouchRef = useRef<{
+    startY: number;
+    startTime: number;
+    baseHeightPx: number;
+    dragging: boolean;
+  } | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
   const triggerClose = useCallback(() => {
@@ -273,6 +280,54 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
     const deltaY = e.clientY - drag.startY;
     const dt = Math.max(16, performance.now() - drag.startTime);
     const velocityY = deltaY / dt;
+    setDragHeightPx(null);
+    if (Math.abs(deltaY) < 8 && dt < 280) {
+      setSnap((cur) => (cur === 'half' ? 'full' : 'half'));
+      return;
+    }
+    const nextSnap = resolveNextLikesSheetSnap(snap, deltaY, velocityY);
+    if (nextSnap === 'closed') {
+      triggerClose();
+    } else {
+      setSnap(nextSnap);
+    }
+  };
+
+  const handleListTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    listTouchRef.current = {
+      startY: touch.clientY,
+      startTime: performance.now(),
+      baseHeightPx: getSnapHeightPx(snap),
+      dragging: false,
+    };
+  };
+
+  const handleListTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = listTouchRef.current;
+    const touch = e.touches[0];
+    const scroller = listScrollRef.current;
+    if (!state || !touch || !scroller) return;
+    const deltaY = touch.clientY - state.startY;
+    // Pull UP while half-open -> expand sheet smoothly; pull DOWN at top -> shrink/dismiss
+    const canDragSheet =
+      (deltaY > 4 && scroller.scrollTop <= 0) ||
+      (deltaY < -4 && snap === 'half');
+    if (!state.dragging && !canDragSheet) return;
+    state.dragging = true;
+    const maxPx = Math.round(getViewportHeight() * 0.96);
+    setDragHeightPx(computeDraggedSheetHeightPx(state.baseHeightPx, deltaY, maxPx));
+  };
+
+  const handleListTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = listTouchRef.current;
+    listTouchRef.current = null;
+    if (!state || !state.dragging) return;
+    const endY = e.changedTouches[0]?.clientY ?? state.startY;
+    const deltaY = endY - state.startY;
+    const dt = Math.max(16, performance.now() - state.startTime);
+    const velocityY = deltaY / dt;
     const nextSnap = resolveNextLikesSheetSnap(snap, deltaY, velocityY);
     setDragHeightPx(null);
     if (nextSnap === 'closed') {
@@ -313,7 +368,7 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
       <div
         style={sheetHeightStyle}
         onClick={(e) => e.stopPropagation()}
-        className="flex w-full max-w-[520px] flex-col overflow-hidden rounded-t-[26px] border-t border-x border-black/10 bg-white shadow-2xl transition-[height,opacity] duration-200 ease-out"
+        className="flex w-full max-w-[520px] flex-col overflow-hidden rounded-t-[26px] border-t border-x border-[#E7E3F3] bg-white shadow-2xl transition-[height,opacity] duration-200 ease-out"
       >
         {/* Draggable Handle + Header (drag UP -> full, drag DOWN -> half / close) */}
         <div
@@ -322,13 +377,13 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
           onPointerUp={handleDragEnd}
           onPointerCancel={handleDragEnd}
           data-testid="likes-sheet-drag-handle"
-          className="shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-black/8 px-4 pt-2.5 pb-3"
+          className="shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-[#E7E3F3] px-4 pt-2.5 pb-3"
         >
-          <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-black/20" aria-hidden="true" />
+          <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-[#DDD7EE]" aria-hidden="true" />
           <div className="relative flex items-center justify-center">
             <div className="inline-flex items-center gap-2">
               <h2 className="text-[16px] font-bold text-[#201C2B]">Likes</h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#FF3040]/10 px-2 py-0.5 text-[12px] font-bold text-[#E02436] tabular-nums">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FF3040]/12 px-2 py-0.5 text-[12px] font-bold text-[#D93D43] tabular-nums">
                 <Heart className="h-3 w-3 fill-[#FF3040] text-[#FF3040]" aria-hidden="true" />
                 {totalCount.toLocaleString()}
               </span>
@@ -338,7 +393,7 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
               onPointerDown={(e) => e.stopPropagation()}
               onClick={triggerClose}
               aria-label="Close likes"
-              className="absolute right-0 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/5 text-[#5D576B] hover:bg-black/10 transition cursor-pointer"
+              className="absolute right-0 inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F8F7FC] text-[#524E5E] hover:bg-[#F3F0FF] transition cursor-pointer"
             >
               <X className="h-4.5 w-4.5" />
             </button>
@@ -349,20 +404,26 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
         {likers.length > 3 && (
           <div className="shrink-0 px-4 pt-2.5 pb-1">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8A8496]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#716D7D]" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search likes…"
-                className="w-full rounded-xl border border-[#E7E3F3] bg-[#F8F7FC] py-2 pl-9 pr-3 text-[13px] text-[#201C2B] placeholder:text-[#8A8496] focus:border-[#6C4CF1] focus:outline-none"
+                className="w-full rounded-xl border border-[#E7E3F3] bg-[#F8F7FC] py-2 pl-9 pr-3 text-[13px] text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:outline-none"
               />
             </div>
           </div>
         )}
 
         {/* Scrollable likers list */}
-        <div className="flex-1 overflow-y-auto px-4 py-2 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+        <div
+          ref={listScrollRef}
+          onTouchStart={handleListTouchStart}
+          onTouchMove={handleListTouchMove}
+          onTouchEnd={handleListTouchEnd}
+          className="flex-1 overflow-y-auto px-4 py-2 pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+        >
           {loading ? (
             <div className="flex flex-col items-center justify-center py-12 text-[#716D7D] gap-2">
               <Loader2 className="h-5 w-5 animate-spin text-[#6C4CF1]" />
@@ -370,7 +431,7 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
             </div>
           ) : filteredLikers.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
-              <div className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FF3040]/10 text-[#FF3040]">
+              <div className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FF3040]/12 text-[#FF3040]">
                 <Heart className="h-6 w-6" />
               </div>
               <p className="text-[14px] font-semibold text-[#201C2B]">
@@ -383,7 +444,7 @@ export const PostLikesSheet: React.FC<PostLikesSheetProps> = ({
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-black/5">
+            <ul className="divide-y divide-[#F1EEF8]">
               {filteredLikers.map((liker) => (
                 <li key={liker.uid} className="flex items-center gap-3 py-2.5">
                   <div className="relative shrink-0">

@@ -125,14 +125,24 @@ import {
 } from './services/socialService';
 import {
   appendThumbnailTagToCaption,
+  buildMentionPostChatMessage,
+  buildMentionStoryChatMessage,
   buildPostShareChatMessage,
   buildReelShareChatMessage,
+  buildRepostCaption,
+  buildRepostStoragePath,
+  buildTextPostMedia,
   extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
+  getTextPostBackgroundId,
+  isTextOnlyPost,
   isVideoPostMedia,
+  SOCIAL_LIMITS,
   STATUS_LIFETIME_MS,
 } from './utils/socialFeedLogic';
+import { stopAmbientMusic } from './utils/ambientMusicPlayer';
+import { stopExternalSongPreview } from './utils/musicSearch';
 import {
   applyAccessibilitySettingsToDocument,
   loadUserAppSettings,
@@ -233,16 +243,20 @@ import { CallStageModal } from './components/calls/CallStageModal';
 import { IncomingCallBanner } from './components/calls/IncomingCallBanner';
 import { IncomingGameBanner } from './components/games/IncomingGameBanner';
 import {
+  areAllTrackedInvitesClosed,
   canInviteFriendToGame,
   getGameDisplayTitle,
   isGameSessionStale,
+  pickPreferredActiveSession,
   type GameSessionRecord,
 } from './utils/gameSessionLogic';
 import {
   acceptGameSessionInFirestore,
+  cancelUnusedInvitesInFirestore,
   createGameSessionInFirestore,
   declineGameSessionInFirestore,
   endGameSessionInFirestore,
+  subscribeToGameSession,
   subscribeToUserGameSessions,
 } from './services/gameSessionService';
 import {
@@ -263,7 +277,11 @@ import { NotificationsModal } from './components/social/NotificationsModal';
 
 const STORAGE_KEY = 'mastiloop_state_v1';
 
-const NAV_ITEMS: { id: TabId; label: string; Icon: React.FC<{ className?: string }> }[] = [
+const NAV_ITEMS: {
+  id: TabId;
+  label: string;
+  Icon: React.FC<{ className?: string; strokeWidth?: number }>;
+}[] = [
   { id: 'home', label: 'Home', Icon: Home },
   { id: 'reels', label: 'Reels', Icon: Film },
   { id: 'play', label: 'Play', Icon: Gamepad2 },
@@ -323,6 +341,8 @@ export default function App() {
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
   const [liveGameSessions, setLiveGameSessions] = useState<GameSessionRecord[]>([]);
   const [activeGameSessionId, setActiveGameSessionId] = useState<string | null>(null);
+  const [directActiveSession, setDirectActiveSession] = useState<GameSessionRecord | null>(null);
+  const [outgoingInviteSessionIds, setOutgoingInviteSessionIds] = useState<string[]>([]);
   const [activeFriendOpponent, setActiveFriendOpponent] = useState<Person | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [previewRoom, setPreviewRoom] = useState<Room | null>(null);
@@ -1677,12 +1697,60 @@ export default function App() {
     showToast(`Removed ${person.name} from your friends.`, 'info');
   };
 
+  // Subscribe directly to the active game session doc so real-time updates never drop out
+  useEffect(() => {
+    if (!verifiedAuthUser || !activeGameSessionId) {
+      setDirectActiveSession(null);
+      return;
+    }
+    return subscribeToGameSession(activeGameSessionId, (session) => {
+      setDirectActiveSession(session);
+    });
+  }, [verifiedAuthUser, activeGameSessionId]);
+
+  // Multi-friend invite handoff: switch immediately to whichever friend accepts first
+  useEffect(() => {
+    if (!verifiedAuthUser || outgoingInviteSessionIds.length === 0) return;
+
+    const preferredActive = pickPreferredActiveSession(
+      liveGameSessions,
+      outgoingInviteSessionIds,
+    );
+    if (preferredActive) {
+      const remainingIds = outgoingInviteSessionIds.filter((id) => id !== preferredActive.id);
+      if (remainingIds.length > 0) {
+        void cancelUnusedInvitesInFirestore(remainingIds, verifiedAuthUser.uid).catch(() => {});
+      }
+      setOutgoingInviteSessionIds([]);
+      setActiveGameSessionId(preferredActive.id);
+      setDirectActiveSession(preferredActive);
+      setActiveGame(preferredActive.gameId);
+      setActiveTab('play');
+      const joinedOpponent =
+        liveGameSessions.find((s) => s.id === preferredActive.id)?.guestName ||
+        preferredActive.guestName;
+      showToast(`${joinedOpponent} joined — game starting!`);
+      return;
+    }
+
+    if (areAllTrackedInvitesClosed(liveGameSessions, outgoingInviteSessionIds)) {
+      setOutgoingInviteSessionIds([]);
+    }
+  }, [verifiedAuthUser, liveGameSessions, outgoingInviteSessionIds]);
+
   const activeGameSession =
     verifiedAuthUser && activeGameSessionId
-      ? liveGameSessions.find(
-          (s) => s.id === activeGameSessionId && s.status !== 'ended' && s.status !== 'declined',
-        ) ?? null
+      ? (directActiveSession && directActiveSession.id === activeGameSessionId
+          ? directActiveSession
+          : liveGameSessions.find((s) => s.id === activeGameSessionId)) ?? null
       : null;
+
+  const invitedGameSessions =
+    verifiedAuthUser && outgoingInviteSessionIds.length > 0
+      ? outgoingInviteSessionIds
+          .map((id) => liveGameSessions.find((s) => s.id === id))
+          .filter((s): s is GameSessionRecord => Boolean(s))
+      : [];
 
   const pendingGameInvites = verifiedAuthUser
     ? liveGameSessions.filter(
@@ -1696,12 +1764,46 @@ export default function App() {
   const incomingGameInvite = pendingGameInvites[0] ?? null;
 
   const handleExitGameArena = () => {
-    if (verifiedAuthUser && activeGameSessionId) {
-      void endGameSessionInFirestore(activeGameSessionId, verifiedAuthUser.uid).catch(() => {});
+    if (verifiedAuthUser) {
+      const currentSession = activeGameSession;
+      if (
+        activeGameSessionId &&
+        (!currentSession ||
+          currentSession.status === 'invited' ||
+          currentSession.status === 'active')
+      ) {
+        void endGameSessionInFirestore(activeGameSessionId, verifiedAuthUser.uid).catch(() => {});
+      }
+      const otherInvites = outgoingInviteSessionIds.filter((id) => id !== activeGameSessionId);
+      if (otherInvites.length > 0) {
+        void cancelUnusedInvitesInFirestore(otherInvites, verifiedAuthUser.uid).catch(() => {});
+      }
     }
+    setOutgoingInviteSessionIds([]);
+    setDirectActiveSession(null);
     setActiveGameSessionId(null);
     setActiveFriendOpponent(null);
     setActiveGame(null);
+  };
+
+  const handlePlayGameSolo = () => {
+    if (verifiedAuthUser) {
+      if (
+        activeGameSessionId &&
+        activeGameSession &&
+        activeGameSession.status === 'invited'
+      ) {
+        void endGameSessionInFirestore(activeGameSessionId, verifiedAuthUser.uid).catch(() => {});
+      }
+      const otherInvites = outgoingInviteSessionIds.filter((id) => id !== activeGameSessionId);
+      if (otherInvites.length > 0) {
+        void cancelUnusedInvitesInFirestore(otherInvites, verifiedAuthUser.uid).catch(() => {});
+      }
+    }
+    setOutgoingInviteSessionIds([]);
+    setDirectActiveSession(null);
+    setActiveGameSessionId(null);
+    setActiveFriendOpponent(null);
   };
 
   // Unified in-app Back button guard (Android hardware back / swipe back / browser Back)
@@ -1814,10 +1916,44 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Global safety net: pause ALL videos, audio elements, and music previews whenever the app is minimized/hidden
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const pauseAllMedia = () => {
+      try {
+        document.querySelectorAll('video, audio').forEach((el) => {
+          const media = el as HTMLMediaElement;
+          if (!media.paused) {
+            media.pause();
+          }
+        });
+      } catch {
+        // Ignore media teardown errors
+      }
+      stopAmbientMusic();
+      stopExternalSongPreview();
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        pauseAllMedia();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', pauseAllMedia);
+    document.addEventListener('freeze', pauseAllMedia);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', pauseAllMedia);
+      document.removeEventListener('freeze', pauseAllMedia);
+    };
+  }, []);
+
   const handleAcceptGameInvite = (session: GameSessionRecord) => {
     if (!verifiedAuthUser) return;
     void acceptGameSessionInFirestore(session.id)
       .then(() => {
+        setOutgoingInviteSessionIds([]);
+        setDirectActiveSession({ ...session, status: 'active' });
         setActiveGameSessionId(session.id);
         setActiveGame(session.gameId);
         setActiveTab('play');
@@ -1872,6 +2008,8 @@ export default function App() {
         guestPhotoURL: person.photoURL,
       })
         .then((created) => {
+          setOutgoingInviteSessionIds([created.id]);
+          setDirectActiveSession(created);
           setActiveGameSessionId(created.id);
           setActiveFriendOpponent(person);
           setActiveGame(gameId);
@@ -1949,6 +2087,9 @@ export default function App() {
         const firstSession = fulfilled[0].value;
         const firstFriend =
           eligible.find((p) => (p.uid || p.id) === firstSession.guestUid) || eligible[0];
+        const allCreatedIds = fulfilled.map((r) => r.value.id);
+        setOutgoingInviteSessionIds(allCreatedIds);
+        setDirectActiveSession(firstSession);
         setActiveGameSessionId(firstSession.id);
         setActiveFriendOpponent(firstFriend);
         setActiveGame(gameId);
@@ -1965,6 +2106,40 @@ export default function App() {
     showToast(
       `Invited ${eligible.length} friends to ${getGameDisplayTitle(gameId)}!`,
     );
+  };
+
+  const handleRematchGame = () => {
+    if (!verifiedAuthUser || !activeGameSession) return;
+    const isHost = activeGameSession.hostUid === verifiedAuthUser.uid;
+    const oppUid = isHost ? activeGameSession.guestUid : activeGameSession.hostUid;
+    const oppName = isHost ? activeGameSession.guestName : activeGameSession.hostName;
+    const oppInitials = isHost ? activeGameSession.guestInitials : activeGameSession.hostInitials;
+    const oppColor = isHost ? activeGameSession.guestColor : activeGameSession.hostColor;
+    const oppPhotoURL = isHost ? activeGameSession.guestPhotoURL : activeGameSession.hostPhotoURL;
+    const targetGameId = activeGameSession.gameId;
+
+    if (activeGameSession.status === 'active' || activeGameSession.status === 'invited') {
+      void endGameSessionInFirestore(activeGameSession.id, verifiedAuthUser.uid).catch(() => {});
+    }
+
+    const matched = effectivePeople.find((p) => (p.uid || p.id) === oppUid);
+    const opponentPerson: Person = matched || {
+      id: oppUid,
+      uid: oppUid,
+      name: oppName,
+      initials: oppInitials,
+      avatarColor: oppColor,
+      photoURL: oppPhotoURL,
+      regionLabel: '',
+      regionGroup: 'Worldwide',
+      language: 'English',
+      interests: [],
+      intro: '',
+      isOnline: true,
+      isFriend: true,
+      favoriteGame: targetGameId,
+    };
+    handleInviteToGame(opponentPerson, targetGameId);
   };
 
   const handleInvitePersonToGameById = (personId: string, personName: string, gameId: GameId) => {
@@ -2655,9 +2830,16 @@ export default function App() {
     thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
+    textOnly?: boolean;
+    backgroundId?: string;
   }) => {
-    const isVideo = Boolean(params.videoFile);
-    if (!params.videoFile && !params.imageResult) {
+    const isTextOnly = Boolean(params.textOnly);
+    const isVideo = !isTextOnly && Boolean(params.videoFile);
+    if (isTextOnly) {
+      if (!params.caption.trim()) {
+        throw new Error('Please write something to share.');
+      }
+    } else if (!params.videoFile && !params.imageResult) {
       throw new Error('Please choose a photo or video to share.');
     }
 
@@ -2665,7 +2847,10 @@ export default function App() {
       const docId = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       let uploaded: { downloadUrl: string; storagePath: string };
       let uploadedThumbUrl: string | null = null;
-      if (params.videoFile) {
+      if (isTextOnly) {
+        const media = buildTextPostMedia(params.backgroundId);
+        uploaded = { downloadUrl: media.imageUrl, storagePath: media.storagePath };
+      } else if (params.videoFile) {
         const videoPromise = uploadChatVideoToStorage({ file: params.videoFile, docId });
         const thumbPromise = params.thumbnailImage
           ? uploadCompressedImageToStorage({
@@ -2705,10 +2890,18 @@ export default function App() {
         ...prev,
         profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       }));
-      showToast(isVideo ? 'Your video post is live!' : 'Your photo post is live!');
+      showToast(
+        isTextOnly
+          ? 'Your status post is live!'
+          : isVideo
+            ? 'Your video post is live!'
+            : 'Your photo post is live!',
+      );
 
       // Best-effort notifications: @mentions + friends' new-post feed alert
-      const previewUrl = uploadedThumbUrl || (!isVideo ? uploaded.downloadUrl : undefined);
+      const previewUrl = isTextOnly
+        ? undefined
+        : uploadedThumbUrl || (!isVideo ? uploaded.downloadUrl : undefined);
       const mentioned = resolveMentionedPeople(finalCaption, effectivePeople, verifiedAuthUser.uid);
       const mentionedUids = new Set(mentioned.map((m) => m.uid ?? m.id));
       const postAlerts: CreateNotificationInput[] = [];
@@ -2748,9 +2941,57 @@ export default function App() {
       if (postAlerts.length > 0) {
         void fanoutNotificationsBatch(postAlerts);
       }
+      // Also notify mentioned people directly in Chat so they can open & repost immediately
+      if (mentioned.length > 0) {
+        const mentionShareUrl =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}${window.location.pathname}?${isVideo ? 'reel' : 'post'}=${encodeURIComponent(created.id)}`
+            : undefined;
+        const mentionMsgText = buildMentionPostChatMessage(
+          state.profile.displayName,
+          finalCaption,
+          mentionShareUrl,
+          isVideo,
+        );
+        const dmMediaType: 'image' | 'video' | undefined = isTextOnly
+          ? undefined
+          : uploadedThumbUrl && /^https?:\/\//i.test(uploadedThumbUrl) && uploadedThumbUrl.length <= 512
+            ? 'image'
+            : isVideo && /^https?:\/\//i.test(uploaded.downloadUrl) && uploaded.downloadUrl.length <= 512
+              ? 'video'
+              : !isVideo && /^https?:\/\//i.test(uploaded.downloadUrl) && uploaded.downloadUrl.length <= 512
+                ? 'image'
+                : undefined;
+        const dmMediaUrl =
+          dmMediaType === 'image' ? uploadedThumbUrl || uploaded.downloadUrl : dmMediaType === 'video' ? uploaded.downloadUrl : undefined;
+        for (const m of mentioned) {
+          const rUid = m.uid ?? m.id;
+          if (!rUid || rUid === verifiedAuthUser.uid) continue;
+          const fullPeer = effectivePeople.find((p) => (p.uid ?? p.id) === rUid);
+          void sendDirectMessageToFirestore({
+            selfUid: verifiedAuthUser.uid,
+            selfProfile: state.profile,
+            peer: {
+              uid: rUid,
+              name: fullPeer?.name || m.name,
+              initials: fullPeer?.initials,
+              avatarColor: fullPeer?.avatarColor,
+              photoURL: fullPeer?.photoURL,
+              regionLabel: fullPeer?.regionLabel,
+              language: fullPeer?.language,
+            },
+            text: mentionMsgText,
+            isVoiceNote: false,
+            mediaType: dmMediaType,
+            mediaUrl: dmMediaUrl,
+            areFriends: liveFriendUids.includes(rUid),
+          }).catch(() => {});
+        }
+      }
       return;
     }
 
+    const textMedia = isTextOnly ? buildTextPostMedia(params.backgroundId) : null;
     const newPost: SocialPost = {
       id: `post-${Date.now()}`,
       authorUid: 'local-self',
@@ -2760,11 +3001,17 @@ export default function App() {
       avatarColor: state.profile.avatarColor,
       authorPhotoURL: state.profile.photoURL,
       regionLabel: state.profile.country,
-      imageUrl: params.videoFile
-        ? params.videoPreviewUrl || URL.createObjectURL(params.videoFile)
-        : params.imageResult!.previewDataUrl,
-      thumbnailUrl: params.videoFile ? params.thumbnailImage?.previewDataUrl : undefined,
-      storagePath: params.videoFile ? 'local/chat_videos/guest' : undefined,
+      imageUrl: textMedia
+        ? textMedia.imageUrl
+        : params.videoFile
+          ? params.videoPreviewUrl || URL.createObjectURL(params.videoFile)
+          : params.imageResult!.previewDataUrl,
+      thumbnailUrl: !isTextOnly && params.videoFile ? params.thumbnailImage?.previewDataUrl : undefined,
+      storagePath: textMedia
+        ? textMedia.storagePath
+        : params.videoFile
+          ? 'local/chat_videos/guest'
+          : undefined,
       caption: params.caption,
       visibility: params.visibility,
       likesCount: 0,
@@ -2776,7 +3023,13 @@ export default function App() {
       profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       socialPosts: [newPost, ...(prev.socialPosts ?? [])],
     }));
-    showToast(isVideo ? 'Your video post is live!' : 'Your photo post is live!');
+    showToast(
+      isTextOnly
+        ? 'Your status post is live!'
+        : isVideo
+          ? 'Your video post is live!'
+          : 'Your photo post is live!',
+    );
   };
 
   const handleUpdatePost = async (
@@ -3223,6 +3476,45 @@ export default function App() {
             snippet: params.caption,
           })),
         );
+        // Also deliver the story mention directly in Chat
+        const storyShareUrl =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}${window.location.pathname}?story=${encodeURIComponent(verifiedAuthUser.uid)}`
+            : undefined;
+        const storyDmText = buildMentionStoryChatMessage(
+          state.profile.displayName,
+          params.caption,
+          storyShareUrl,
+        );
+        const dmMediaType: 'image' | 'video' | undefined =
+          /^https?:\/\//i.test(mediaUrl) && mediaUrl.length <= 512
+            ? params.videoFile
+              ? 'video'
+              : 'image'
+            : undefined;
+        for (const m of mentioned) {
+          const rUid = m.uid ?? m.id;
+          if (!rUid || rUid === verifiedAuthUser.uid) continue;
+          const fullPeer = effectivePeople.find((p) => (p.uid ?? p.id) === rUid);
+          void sendDirectMessageToFirestore({
+            selfUid: verifiedAuthUser.uid,
+            selfProfile: state.profile,
+            peer: {
+              uid: rUid,
+              name: fullPeer?.name || m.name,
+              initials: fullPeer?.initials,
+              avatarColor: fullPeer?.avatarColor,
+              photoURL: fullPeer?.photoURL,
+              regionLabel: fullPeer?.regionLabel,
+              language: fullPeer?.language,
+            },
+            text: storyDmText,
+            isVoiceNote: false,
+            mediaType: dmMediaType,
+            mediaUrl: dmMediaType ? mediaUrl : undefined,
+            areFriends: liveFriendUids.includes(rUid),
+          }).catch(() => {});
+        }
       }
       return;
     }
@@ -3304,6 +3596,216 @@ export default function App() {
       socialStatuses: (prev.socialStatuses ?? []).filter((s) => s.id !== status.id),
     }));
     showToast('Status removed.', 'info');
+  };
+
+  const handleRepostPost = async (post: SocialPost) => {
+    const isTextOnly = isTextOnlyPost(post);
+    const isVideo = !isTextOnly && isVideoPostMedia(post.imageUrl, post.storagePath);
+    const textMedia = isTextOnly ? buildTextPostMedia(getTextPostBackgroundId(post)) : null;
+    const repostStoragePath = textMedia
+      ? textMedia.storagePath
+      : buildRepostStoragePath(post.id, isVideo);
+    const repostImageUrl = textMedia ? textMedia.imageUrl : post.imageUrl;
+    const baseCaption = buildRepostCaption(
+      { authorUsername: post.authorUsername, authorName: post.authorName },
+      post.caption,
+      SOCIAL_LIMITS.POST_CAPTION_MAX,
+    );
+    const thumbUrl = isTextOnly
+      ? null
+      : post.thumbnailUrl || extractThumbnailFromCaption(post.caption).thumbnailUrl || null;
+    const finalCaption = thumbUrl
+      ? appendThumbnailTagToCaption(baseCaption, thumbUrl)
+      : baseCaption;
+
+    if (verifiedAuthUser) {
+      const created = await createSocialPostInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: repostImageUrl,
+        storagePath: repostStoragePath,
+        caption: finalCaption,
+        visibility: 'public',
+      });
+      const createdWithThumb: SocialPost = thumbUrl ? { ...created, thumbnailUrl: thumbUrl } : created;
+      setLivePosts((prev) => [createdWithThumb, ...prev]);
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      }));
+      showToast('Reposted to your feed!');
+      return;
+    }
+
+    const localPost: SocialPost = {
+      id: `post-${Date.now()}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorUsername: state.profile.username,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      regionLabel: state.profile.country,
+      imageUrl: repostImageUrl,
+      thumbnailUrl: thumbUrl ?? undefined,
+      storagePath: repostStoragePath,
+      caption: finalCaption,
+      visibility: 'public',
+      likesCount: 0,
+      commentsCount: 0,
+      createdAtMs: Date.now(),
+    };
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      socialPosts: [localPost, ...(prev.socialPosts ?? [])],
+    }));
+    showToast('Reposted to your feed!');
+  };
+
+  const handleSharePostToStory = async (post: SocialPost) => {
+    if (isTextOnlyPost(post)) return;
+    const isVideo = isVideoPostMedia(post.imageUrl, post.storagePath);
+    const repostStoragePath = buildRepostStoragePath(post.id, isVideo);
+    const caption = buildRepostCaption(
+      { authorUsername: post.authorUsername, authorName: post.authorName },
+      post.caption,
+      SOCIAL_LIMITS.STATUS_CAPTION_MAX,
+    );
+
+    if (verifiedAuthUser) {
+      const created = await createImageStatusInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: post.imageUrl,
+        storagePath: repostStoragePath,
+        caption,
+        visibility: 'public',
+      });
+      setLiveStatuses((prev) => [...prev, created]);
+      showToast('Added to your story!');
+      return;
+    }
+
+    const now = Date.now();
+    const localStatus: ImageStatus = {
+      id: `st-${now}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      imageUrl: post.imageUrl,
+      storagePath: repostStoragePath,
+      caption,
+      visibility: 'public',
+      viewsCount: 0,
+      createdAtMs: now,
+      expiresAtMs: now + STATUS_LIFETIME_MS,
+    };
+    setState((prev) => ({
+      ...prev,
+      socialStatuses: [...(prev.socialStatuses ?? []), localStatus],
+    }));
+    showToast('Added to your story!');
+  };
+
+  const handleRepostStatusToStory = async (status: ImageStatus) => {
+    const isVideo = isVideoPostMedia(status.imageUrl, status.storagePath);
+    const repostStoragePath = buildRepostStoragePath(status.id, isVideo);
+    const caption = buildRepostCaption(
+      { authorName: status.authorName },
+      status.caption,
+      SOCIAL_LIMITS.STATUS_CAPTION_MAX,
+    );
+
+    if (verifiedAuthUser) {
+      const created = await createImageStatusInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: status.imageUrl,
+        storagePath: repostStoragePath,
+        caption,
+        visibility: 'public',
+      });
+      setLiveStatuses((prev) => [...prev, created]);
+      showToast('Added to your story!');
+      return;
+    }
+
+    const now = Date.now();
+    const localStatus: ImageStatus = {
+      id: `st-${now}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      imageUrl: status.imageUrl,
+      storagePath: repostStoragePath,
+      caption,
+      visibility: 'public',
+      viewsCount: 0,
+      createdAtMs: now,
+      expiresAtMs: now + STATUS_LIFETIME_MS,
+    };
+    setState((prev) => ({
+      ...prev,
+      socialStatuses: [...(prev.socialStatuses ?? []), localStatus],
+    }));
+    showToast('Added to your story!');
+  };
+
+  const handleRepostStatusToFeed = async (status: ImageStatus) => {
+    const isVideo = isVideoPostMedia(status.imageUrl, status.storagePath);
+    const repostStoragePath = buildRepostStoragePath(status.id, isVideo);
+    const caption = buildRepostCaption(
+      { authorName: status.authorName },
+      status.caption,
+      SOCIAL_LIMITS.POST_CAPTION_MAX,
+    );
+
+    if (verifiedAuthUser) {
+      const created = await createSocialPostInFirestore({
+        authorUid: verifiedAuthUser.uid,
+        profile: state.profile,
+        imageUrl: status.imageUrl,
+        storagePath: repostStoragePath,
+        caption,
+        visibility: 'public',
+      });
+      setLivePosts((prev) => [created, ...prev]);
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      }));
+      showToast('Shared to your feed!');
+      return;
+    }
+
+    const localPost: SocialPost = {
+      id: `post-${Date.now()}`,
+      authorUid: 'local-self',
+      authorName: state.profile.displayName,
+      authorUsername: state.profile.username,
+      authorInitials: state.profile.avatarInitials,
+      avatarColor: state.profile.avatarColor,
+      authorPhotoURL: state.profile.photoURL,
+      regionLabel: state.profile.country,
+      imageUrl: status.imageUrl,
+      storagePath: repostStoragePath,
+      caption,
+      visibility: 'public',
+      likesCount: 0,
+      commentsCount: 0,
+      createdAtMs: Date.now(),
+    };
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
+      socialPosts: [localPost, ...(prev.socialPosts ?? [])],
+    }));
+    showToast('Shared to your feed!');
   };
 
   const handleLoadStatusViewers = async (statusId: string): Promise<StatusViewerEntry[]> => {
@@ -4124,6 +4626,10 @@ export default function App() {
               onDeleteStatus={handleDeleteStatus}
               onLoadStatusViewers={handleLoadStatusViewers}
               onReplyToStatus={handleReplyToStatus}
+              onRepostPost={handleRepostPost}
+              onSharePostToStory={handleSharePostToStory}
+              onRepostStatusToStory={handleRepostStatusToStory}
+              onRepostStatusToFeed={handleRepostStatusToFeed}
               onRefreshPeople={() => void loadRemoteDirectory()}
               onSendFriendRequest={handleSendFriendRequest}
               onAcceptFriendRequest={handleAcceptFriendRequest}
@@ -4212,10 +4718,13 @@ export default function App() {
               blockedIds={effectiveBlockedIds}
               twoTruthsItems={effectiveTwoTruthsItems}
               activeGameSession={activeGameSession}
+              invitedGameSessions={invitedGameSessions}
               pendingGameInvites={pendingGameInvites}
               activeFriendOpponent={activeFriendOpponent}
               selfUid={verifiedAuthUser?.uid}
               onSelectGame={(gameId) => {
+                setOutgoingInviteSessionIds([]);
+                setDirectActiveSession(null);
                 setActiveGameSessionId(null);
                 setActiveFriendOpponent(null);
                 setActiveGame(gameId);
@@ -4225,6 +4734,8 @@ export default function App() {
               onAcceptGameInvite={handleAcceptGameInvite}
               onDeclineGameInvite={handleDeclineGameInvite}
               onExitGameArena={handleExitGameArena}
+              onRematchGame={handleRematchGame}
+              onPlayGameSolo={handlePlayGameSolo}
               onQuizComplete={handleQuizComplete}
               onDrawShared={handleDrawShared}
               onDrawGuessMatch={(word) =>
@@ -4311,10 +4822,17 @@ export default function App() {
               onRequestDirectCall={handleRequestDirectCall}
               onInvitePersonToGame={handleInvitePersonToGameById}
               onOpenProfile={() => setProfileOpen(true)}
-              onOpenSharedLink={({ isReel }) => {
+              onOpenSharedLink={({ postId, isReel, isStory }) => {
                 setActiveConversationId(null);
-                handleNavigate(isReel ? 'reels' : 'home');
+                if (isStory) {
+                  handleNavigate('home');
+                  setOpenStoryAuthorUid(postId);
+                } else {
+                  handleNavigate(isReel ? 'reels' : 'home');
+                }
               }}
+              onRepostPost={handleRepostPost}
+              onRepostStatusToStory={handleRepostStatusToStory}
               onBlockPersonById={handleBlockPerson}
               onReportPersonById={(id, name) =>
                 setReportTarget({ type: 'person', id, name })
@@ -4326,18 +4844,20 @@ export default function App() {
         </main>
       </div>
 
-      {/* Fixed 5-tab mobile bottom navigation (hidden inside full-screen chat) */}
+      {/* Floating Instagram-style icon-only 5-tab mobile bottom navigation (hidden inside full-screen chat) */}
       <nav
         aria-label="Bottom navigation"
-        className={`fixed bottom-0 left-0 right-0 z-30 border-t backdrop-blur-sm pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
-          activeTab === 'reels'
-            ? 'border-white/10 bg-[#0B0910]/95'
-            : 'border-[#E7E3F3] bg-white/95'
-        } ${
+        className={`pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.7rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] lg:hidden ${
           activeTab === 'inbox' && activeConversationId ? 'hidden' : ''
         }`}
       >
-        <div className="grid h-16 grid-cols-5 items-center px-1">
+        <div
+          className={`pointer-events-auto grid h-[58px] w-full max-w-[420px] grid-cols-5 items-center gap-1 rounded-full border p-1.5 backdrop-blur-xl shadow-[0_8px_28px_rgba(24,18,46,0.16)] ${
+            activeTab === 'reels'
+              ? 'border-white/15 bg-[#12101B]/88'
+              : 'border-[#E7E3F3] bg-white/95'
+          }`}
+        >
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
             return (
@@ -4345,24 +4865,31 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => handleNavigate(id)}
+                aria-label={label}
+                title={label}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                className={`relative flex h-full w-full items-center justify-center rounded-full transition-colors cursor-pointer ${
                   activeTab === 'reels'
                     ? active
-                      ? 'text-white'
-                      : 'text-white/60'
+                      ? 'bg-white/16 text-white'
+                      : 'text-white/70 hover:text-white'
                     : active
-                      ? 'text-[#6C4CF1]'
-                      : 'text-[#716D7D]'
+                      ? 'bg-[#F3F0FF] text-[#6C4CF1]'
+                      : 'text-[#524E5E] hover:bg-[#F8F7FC]'
                 }`}
               >
-                <Icon className="h-5 w-5" aria-hidden="true" />
-                <span>{label}</span>
-                {id === 'inbox' && unreadTotal > 0 && (
-                  <span className="unread-badge-pulse absolute right-3 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
-                    {unreadTotal}
-                  </span>
-                )}
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon
+                    className="h-[23px] w-[23px]"
+                    strokeWidth={active ? 2.4 : 1.9}
+                    aria-hidden="true"
+                  />
+                  {id === 'inbox' && unreadTotal > 0 && (
+                    <span className="unread-badge-pulse absolute -right-2.5 -top-1.5 inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold leading-none text-white tabular-nums shadow-xs">
+                      {unreadTotal}
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}

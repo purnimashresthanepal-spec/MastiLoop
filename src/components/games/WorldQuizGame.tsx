@@ -27,13 +27,19 @@ import {
   playTimerTickSound,
 } from '../../utils/soundEffects';
 import { GameArenaShell } from './GameArenaShell';
+import { HeadToHeadVictoryCard } from './HeadToHeadVictoryCard';
+import { LiveVersusBar } from './LiveVersusBar';
+import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
 
 interface WorldQuizGameProps {
   profile?: UserProfile;
   activeSession?: GameSessionRecord | null;
+  invitedSessions?: GameSessionRecord[];
   selfUid?: string;
   friendOpponent?: Person | null;
   onBack: () => void;
+  onRematch?: () => void;
+  onPlaySolo?: () => void;
   onComplete: (badgeTitle: string, correctCount: number, total: number) => void;
 }
 
@@ -45,9 +51,12 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   profile,
   activeSession = null,
+  invitedSessions = [],
   selfUid,
   friendOpponent = null,
   onBack,
+  onRematch,
+  onPlaySolo,
   onComplete,
 }) => {
   const [index, setIndex] = useState(0);
@@ -69,11 +78,32 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   const lastTickRef = useRef<number>(TOTAL_SEC);
 
   const isLiveSession = Boolean(activeSession && selfUid);
+  const isWaitingOrClosed = Boolean(
+    isLiveSession && activeSession && activeSession.status !== 'active',
+  );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
   const currentQuestion = WORLD_QUIZ_QUESTIONS[index];
   const selectedOption = answers[currentQuestion.id];
   const isTimedOut = Boolean(timedOutIds[currentQuestion.id]);
   const hasAnswered = selectedOption !== undefined || isTimedOut;
+
+  // Reset match state cleanly the exact moment a live invite becomes active
+  const sessionStartKey = activeSession ? `${activeSession.id}:${activeSession.status}` : 'solo';
+  useEffect(() => {
+    if (!activeSession || activeSession.status !== 'active') return;
+    setIndex(0);
+    setAnswers({});
+    setTimedOutIds({});
+    setScore(0);
+    setStreak(0);
+    setBestStreak(0);
+    setFloatingPopup(null);
+    setShakeIdx(null);
+    setFinished(false);
+    setTimeLeft(TOTAL_SEC);
+    lastTickRef.current = TOTAL_SEC;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionStartKey]);
 
   const opponentHud = activeSession
     ? {
@@ -111,7 +141,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   }, [index, finished]);
 
   useEffect(() => {
-    if (finished || hasAnswered) return;
+    if (finished || hasAnswered || isWaitingOrClosed) return;
     const timer = window.setInterval(() => {
       setTimeLeft((prev) => {
         const next = Math.max(0, Number((prev - 0.1).toFixed(1)));
@@ -124,10 +154,10 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
       });
     }, 100);
     return () => window.clearInterval(timer);
-  }, [finished, hasAnswered, index]);
+  }, [finished, hasAnswered, index, isWaitingOrClosed]);
 
   useEffect(() => {
-    if (finished || hasAnswered || timeLeft > 0) return;
+    if (finished || hasAnswered || isWaitingOrClosed || timeLeft > 0) return;
     setTimedOutIds((prev) => ({ ...prev, [currentQuestion.id]: true }));
     setStreak(0);
     playQuizWrongSound();
@@ -234,6 +264,32 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
       ? `Playing with ${friendOpponent.name}`
       : 'Full-screen warm-up';
 
+  if (isWaitingOrClosed && activeSession && selfUid) {
+    return (
+      <GameArenaShell
+        title="World Quiz"
+        subtitle={
+          activeSession.status === 'invited'
+            ? `Waiting for ${opponentHud?.name || 'friend'}…`
+            : 'Match lobby'
+        }
+        accent="purple"
+        selfPlayer={selfHud}
+        opponentPlayer={opponentHud}
+        onExit={onBack}
+      >
+        <MultiplayerLobbyOverlay
+          session={activeSession}
+          selfUid={selfUid}
+          invitedSessions={invitedSessions}
+          onCancel={onBack}
+          onRematch={onRematch}
+          onPlaySolo={onPlaySolo}
+        />
+      </GameArenaShell>
+    );
+  }
+
   if (finished) {
     const result = scoreWorldQuiz(WORLD_QUIZ_QUESTIONS, answers);
     const accuracy = Math.round((result.correctCount / result.total) * 100);
@@ -310,14 +366,33 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
             ))}
           </div>
 
+          {isLiveSession && activeSession && opponentHud && (
+            <HeadToHeadVictoryCard
+              selfName={selfHud.name}
+              selfInitials={selfHud.initials}
+              selfColor={selfHud.color}
+              selfPhotoURL={selfHud.photoURL}
+              selfScore={selfHud.score}
+              opponentName={opponentHud.name}
+              opponentInitials={opponentHud.initials}
+              opponentColor={opponentHud.color}
+              opponentPhotoURL={opponentHud.photoURL}
+              opponentScore={opponentHud.score}
+              opponentFinished={
+                (isHost ? activeSession.guestProgress : activeSession.hostProgress) >=
+                WORLD_QUIZ_QUESTIONS.length
+              }
+            />
+          )}
+
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
             <button
               type="button"
-              onClick={handleRestart}
+              onClick={isLiveSession && onRematch ? onRematch : handleRestart}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#22C7B8] px-6 py-2.5 text-[15px] font-bold text-[#112A27] transition-transform hover:scale-[1.02] hover:bg-[#3AD8C9]"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              Play again
+              {isLiveSession && onRematch ? 'Rematch' : 'Play again'}
             </button>
             <button
               type="button"
@@ -356,29 +431,23 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
     >
       <div className="mx-auto w-full max-w-3xl space-y-5">
         {/* Live race track when synced with a friend */}
-        {isLiveSession && opponentHud && (
-          <div className="rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 space-y-2 backdrop-blur-sm">
-            <div className="flex items-center justify-between text-xs font-semibold">
-              <span className="text-white/85">Live race</span>
-              <span className="text-[#5CE6D9] tabular-nums">
-                Q{index + 1} / {WORLD_QUIZ_QUESTIONS.length}
-              </span>
-            </div>
-            <div className="space-y-1.5">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#6C4CF1] to-[#FFC857] transition-all duration-300"
-                  style={{ width: `${Math.max(4, selfProgressPct)}%` }}
-                />
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#22C7B8] to-[#5CE6D9] transition-all duration-300"
-                  style={{ width: `${Math.max(4, opponentProgressPct)}%` }}
-                />
-              </div>
-            </div>
-          </div>
+        {isLiveSession && activeSession && opponentHud && (
+          <LiveVersusBar
+            selfName={selfHud.name}
+            selfInitials={selfHud.initials}
+            selfColor={selfHud.color}
+            selfPhotoURL={selfHud.photoURL}
+            selfScore={selfHud.score}
+            selfProgress={index + (hasAnswered ? 1 : 0)}
+            opponentName={opponentHud.name}
+            opponentInitials={opponentHud.initials}
+            opponentColor={opponentHud.color}
+            opponentPhotoURL={opponentHud.photoURL}
+            opponentScore={opponentHud.score}
+            opponentProgress={isHost ? activeSession.guestProgress : activeSession.hostProgress}
+            totalSteps={WORLD_QUIZ_QUESTIONS.length}
+            accent="purple"
+          />
         )}
 
         {/* Question card */}

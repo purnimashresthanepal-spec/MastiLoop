@@ -3,16 +3,24 @@ import assert from 'node:assert/strict';
 import {
   ALL_GAME_IDS,
   GAME_SESSION_LIMITS,
+  areAllTrackedInvitesClosed,
   buildGameSessionId,
   canInviteFriendToGame,
   compactStrokeList,
   computeQuizScoreDelta,
   decodeDrawStroke,
+  decodeGameEvent,
   determineMatchWinner,
+  encodeDrawRoundGuess,
   encodeDrawStroke,
+  encodeTwoTruthsPick,
+  encodeWouldYouRatherPick,
   getGameDisplayTitle,
   isGameSessionStale,
   isValidGameId,
+  pickPreferredActiveSession,
+  shuffleWithSeed,
+  type GameSessionRecord,
 } from './gameSessionLogic';
 
 test('canInviteFriendToGame strictly allows only unblocked confirmed friends', () => {
@@ -187,4 +195,112 @@ test('all 7 games are recognized with readable display titles', () => {
   assert.equal(getGameDisplayTitle('memory-match'), 'Memory Match');
   assert.equal(getGameDisplayTitle('would-you-rather'), 'Would You Rather');
 });
+
+test('shuffleWithSeed produces identical decks for the same session seed and differs across seeds', () => {
+  const source = Array.from({ length: 16 }, (_, i) => i);
+  const firstRun = shuffleWithSeed(source, 'gs_memory-match_abc_123');
+  const secondRun = shuffleWithSeed(source, 'gs_memory-match_abc_123');
+  const otherSeed = shuffleWithSeed(source, 'gs_memory-match_xyz_999');
+
+  assert.deepEqual(firstRun, secondRun);
+  assert.notDeepEqual(firstRun, otherSeed);
+  assert.deepEqual([...firstRun].sort((a, b) => a - b), source);
+  // Original array is untouched
+  assert.deepEqual(source, Array.from({ length: 16 }, (_, i) => i));
+});
+
+test('multiplayer game event codecs round-trip and respect Firestore text length limits', () => {
+  const wyr = encodeWouldYouRatherPick(4, 'B');
+  assert.ok(wyr.length <= GAME_SESSION_LIMITS.MAX_GUESSES_TEXT);
+  assert.deepEqual(decodeGameEvent(wyr), { kind: 'wyr_pick', roundIndex: 4, side: 'B' });
+
+  const ttHit = encodeTwoTruthsPick(2, 1, true);
+  assert.ok(ttHit.length <= GAME_SESSION_LIMITS.MAX_GUESSES_TEXT);
+  assert.deepEqual(decodeGameEvent(ttHit), {
+    kind: 'tt_pick',
+    cardIndex: 2,
+    pickIndex: 1,
+    isCorrect: true,
+  });
+
+  const ttMiss = encodeTwoTruthsPick(0, 2, false);
+  assert.deepEqual(decodeGameEvent(ttMiss), {
+    kind: 'tt_pick',
+    cardIndex: 0,
+    pickIndex: 2,
+    isCorrect: false,
+  });
+
+  const longGuess = 'a'.repeat(250);
+  const drw = encodeDrawRoundGuess(7, longGuess);
+  assert.ok(drw.length <= GAME_SESSION_LIMITS.MAX_GUESSES_TEXT);
+  const decodedDrw = decodeGameEvent(drw);
+  assert.equal(decodedDrw.kind, 'draw_guess');
+  if (decodedDrw.kind === 'draw_guess') {
+    assert.equal(decodedDrw.roundIndex, 7);
+    assert.ok(decodedDrw.text.length > 0 && decodedDrw.text.length < GAME_SESSION_LIMITS.MAX_GUESSES_TEXT);
+  }
+
+  assert.deepEqual(decodeGameEvent('Mount Everest!'), {
+    kind: 'plain_guess',
+    text: 'Mount Everest!',
+  });
+});
+
+test('pickPreferredActiveSession and areAllTrackedInvitesClosed handle multi-friend invites', () => {
+  const makeSession = (
+    id: string,
+    status: GameSessionRecord['status'],
+    updatedAtMs: number,
+  ): GameSessionRecord => ({
+    id,
+    gameId: 'world-quiz',
+    hostUid: 'host',
+    guestUid: `guest-${id}`,
+    participants: ['host', `guest-${id}`],
+    status,
+    hostName: 'Host',
+    hostInitials: 'HO',
+    hostColor: '#6C4CF1',
+    guestName: `Friend ${id}`,
+    guestInitials: 'FR',
+    guestColor: '#22C7B8',
+    roundIndex: 0,
+    hostScore: 0,
+    guestScore: 0,
+    hostProgress: 0,
+    guestProgress: 0,
+    drawPromptIndex: 0,
+    drawerUid: 'host',
+    drawStrokes: [],
+    truthCardIndex: 0,
+    turnUid: `guest-${id}`,
+    createdAtMs: 1000,
+    updatedAtMs,
+  });
+
+  const tracked = ['s1', 's2', 's3'];
+  const allWaiting = [
+    makeSession('s1', 'invited', 100),
+    makeSession('s2', 'invited', 200),
+  ];
+  assert.equal(pickPreferredActiveSession(allWaiting, tracked), null);
+  assert.equal(areAllTrackedInvitesClosed(allWaiting, tracked), false);
+
+  const secondAccepted = [
+    makeSession('s1', 'invited', 100),
+    makeSession('s2', 'active', 250),
+    makeSession('s3', 'declined', 300),
+  ];
+  assert.equal(pickPreferredActiveSession(secondAccepted, tracked)?.id, 's2');
+  assert.equal(areAllTrackedInvitesClosed(secondAccepted, tracked), false);
+
+  const allClosed = [
+    makeSession('s1', 'declined', 100),
+    makeSession('s2', 'ended', 200),
+  ];
+  assert.equal(pickPreferredActiveSession(allClosed, tracked), null);
+  assert.equal(areAllTrackedInvitesClosed(allClosed, tracked), true);
+});
+
 

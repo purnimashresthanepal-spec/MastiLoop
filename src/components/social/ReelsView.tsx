@@ -28,7 +28,10 @@ import type {
   SocialPost,
   UserProfile,
 } from '../../types';
-import type { ProcessedImageResult } from '../../services/storageMediaService';
+import {
+  materializeVideoFileForMobile,
+  type ProcessedImageResult,
+} from '../../services/storageMediaService';
 import { subscribeToPostComments } from '../../services/socialService';
 import {
   extractThumbnailFromCaption,
@@ -136,6 +139,36 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [useRawVideoFallback, setUseRawVideoFallback] = useState(false);
+  const [appHidden, setAppHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden,
+  );
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      const hidden = Boolean(document.hidden);
+      setAppHidden(hidden);
+      if (hidden) {
+        videoRef.current?.pause();
+      }
+    };
+    const forcePause = () => {
+      setAppHidden(true);
+      videoRef.current?.pause();
+    };
+    const handlePageShow = () => {
+      setAppHidden(Boolean(document.hidden));
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', forcePause);
+    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('freeze', forcePause);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', forcePause);
+      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('freeze', forcePause);
+    };
+  }, []);
 
   const playableVideoUrl = useMemo(
     () => (useRawVideoFallback ? reel.imageUrl : getPlayableVideoUrl(reel.imageUrl)),
@@ -165,7 +198,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     if (!video) return;
     video.volume = Math.max(0, Math.min(1, reelVideoVolume / 100));
     video.muted = isMuted || reelVideoVolume === 0;
-    if (isActive && !userPaused && autoplayEnabled) {
+    if (isActive && !userPaused && autoplayEnabled && !appHidden) {
       const promise = video.play();
       if (promise && typeof promise.catch === 'function') {
         promise.catch(() => {
@@ -190,7 +223,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         setProgress(0);
       }
     }
-  }, [isActive, isMuted, userPaused, autoplayEnabled, musicLabel, reelVideoVolume]);
+  }, [isActive, isMuted, userPaused, autoplayEnabled, appHidden, musicLabel, reelVideoVolume]);
 
   useEffect(() => {
     return () => {
@@ -307,7 +340,9 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         <LyricsOverlay
           lyrics={reelLyrics}
           musicLabel={musicLabel}
-          isPlaying={isActive && !userPaused && autoplayEnabled && !isMuted && reelMusicVolume > 0}
+          isPlaying={
+            isActive && !userPaused && autoplayEnabled && !appHidden && !isMuted && reelMusicVolume > 0
+          }
         />
       )}
 
@@ -552,7 +587,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           hideMusicDetails ? (
             <PostMusicPill
               label={musicLabel}
-              externalPlaying={isActive && !userPaused && autoplayEnabled}
+              externalPlaying={isActive && !userPaused && autoplayEnabled && !appHidden}
               muted={isMuted || reelMusicVolume === 0}
               volume={Math.max(0, Math.min(1, reelMusicVolume / 100))}
               headless
@@ -561,7 +596,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
             <div className="pt-0.5">
               <PostMusicPill
                 label={musicLabel}
-                externalPlaying={isActive && !userPaused && autoplayEnabled}
+                externalPlaying={isActive && !userPaused && autoplayEnabled && !appHidden}
                 muted={isMuted || reelMusicVolume === 0}
                 volume={Math.max(0, Math.min(1, reelMusicVolume / 100))}
               />
@@ -607,6 +642,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const localVideoInputRef = useRef<HTMLInputElement | null>(null);
   const activePreviewUrlRef = useRef<string | null>(null);
 
   const [savedPostIds, setSavedPostIds] = useState<string[]>(() => {
@@ -622,6 +658,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const [isMuted, setIsMuted] = useState(() => loadUserAppSettings().reelsStartMuted);
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [videoReadFailed, setVideoReadFailed] = useState(false);
+  const [pickingVideo, setPickingVideo] = useState(false);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
     previewUrl: string;
@@ -788,19 +826,28 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     }
   };
 
-  const handlePickVideo = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+  const handlePickVideo = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     setUploadError(null);
+    setVideoReadFailed(false);
 
     const looksLikeVideo =
       file.type.startsWith('video/') ||
       /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(file.name);
     if (!looksLikeVideo) {
+      input.value = '';
       setUploadError('Please choose a video file (MP4, WebM, or MOV) for your Reel.');
       return;
     }
+    if (file.size === 0) {
+      input.value = '';
+      setUploadError('Selected video appears empty. Please try another clip.');
+      return;
+    }
     if (file.size > MAX_POST_VIDEO_BYTES) {
+      input.value = '';
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
       setUploadError(
         `This clip is ${sizeMb} MB. Please pick a Reel under 50 MB so it uploads cleanly.`,
@@ -808,12 +855,26 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       return;
     }
 
-    if (activePreviewUrlRef.current) {
-      URL.revokeObjectURL(activePreviewUrlRef.current);
+    setPickingVideo(true);
+    try {
+      const snapped = await materializeVideoFileForMobile(file);
+      if (snapped.readError) {
+        URL.revokeObjectURL(snapped.previewUrl);
+        setVideoReadFailed(true);
+        setUploadError(
+          `Could not read this video (${snapped.readError}). It may be cloud-only in your gallery. Save it to phone storage or tap "Choose from Files".`,
+        );
+        return;
+      }
+      if (activePreviewUrlRef.current) {
+        URL.revokeObjectURL(activePreviewUrlRef.current);
+      }
+      activePreviewUrlRef.current = snapped.previewUrl;
+      setEditorVideoSource({ file: snapped.file, previewUrl: snapped.previewUrl });
+    } finally {
+      input.value = '';
+      setPickingVideo(false);
     }
-    const previewUrl = URL.createObjectURL(file);
-    activePreviewUrlRef.current = previewUrl;
-    setEditorVideoSource({ file, previewUrl });
   };
 
   const commentsReel = commentsReelId
@@ -863,14 +924,20 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
 
         <button
           type="button"
+          disabled={pickingVideo}
           onClick={() => {
             setUploadError(null);
+            setVideoReadFailed(false);
             videoInputRef.current?.click();
           }}
-          className="pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-lg hover:bg-[#5738DB] active:scale-95 transition-all whitespace-nowrap shrink-0"
+          className="pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-lg hover:bg-[#5738DB] active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          New Reel
+          {pickingVideo ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Plus className="h-4 w-4" aria-hidden="true" />
+          )}
+          {pickingVideo ? 'Opening…' : 'New Reel'}
         </button>
 
         <input
@@ -880,21 +947,44 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           onClick={(e) => {
             e.currentTarget.value = '';
           }}
-          onChange={handlePickVideo}
+          onChange={(e) => void handlePickVideo(e)}
           className="hidden"
           aria-label="Upload a Reel video"
+        />
+        <input
+          ref={localVideoInputRef}
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+          onClick={(e) => {
+            e.currentTarget.value = '';
+          }}
+          onChange={(e) => void handlePickVideo(e)}
+          className="hidden"
+          aria-label="Choose Reel video from local Files"
         />
       </div>
 
       {uploadError && (
         <div
           role="alert"
-          className="absolute inset-x-4 top-16 z-40 flex items-center justify-between gap-2 rounded-2xl border border-[#FF6B70]/40 bg-[#2C1219]/95 px-4 py-3 text-xs font-medium text-[#FFD0D2] shadow-xl backdrop-blur-md"
+          className="absolute inset-x-4 top-16 z-40 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#FF6B70]/40 bg-[#2C1219]/95 px-4 py-3 text-xs font-medium text-[#FFD0D2] shadow-xl backdrop-blur-md"
         >
-          <span>{uploadError}</span>
+          <span className="min-w-0 flex-1">{uploadError}</span>
+          {videoReadFailed && (
+            <button
+              type="button"
+              onClick={() => localVideoInputRef.current?.click()}
+              className="shrink-0 rounded-full bg-[#6C4CF1] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] cursor-pointer"
+            >
+              Choose from Files
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setUploadError(null)}
+            onClick={() => {
+              setUploadError(null);
+              setVideoReadFailed(false);
+            }}
             aria-label="Dismiss error"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
           >
@@ -1058,6 +1148,13 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           videoSource={editorVideoSource}
           visibility={visibility}
           onChangeVisibility={setVisibility}
+          onReplaceVideo={(next) => {
+            if (activePreviewUrlRef.current && activePreviewUrlRef.current !== next.previewUrl) {
+              URL.revokeObjectURL(activePreviewUrlRef.current);
+            }
+            activePreviewUrlRef.current = next.previewUrl;
+            setEditorVideoSource(next);
+          }}
           onCancel={() => clearVideoEditor(true)}
           onShare={async ({
             videoFile,

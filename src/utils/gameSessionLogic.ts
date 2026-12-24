@@ -313,3 +313,132 @@ export function sanitizeGameInitials(initials: string, fallbackName: string): st
 export function sanitizeGameHexColor(color: string, fallback = '#6C4CF1'): string {
   return HEX_COLOR_RE.test(color) ? color : fallback;
 }
+
+/**
+ * Deterministic PRNG (Mulberry32) hash for a string seed so both players
+ * derive the exact same board order (e.g. Memory Match) with zero extra schema fields.
+ */
+function hashSeedString(seed: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+export function shuffleWithSeed<T>(items: readonly T[], seed: string): T[] {
+  const out = [...items];
+  let state = hashSeedString(seed);
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+export type DecodedGameEvent =
+  | { kind: 'wyr_pick'; roundIndex: number; side: 'A' | 'B' }
+  | { kind: 'tt_pick'; cardIndex: number; pickIndex: number; isCorrect: boolean }
+  | { kind: 'draw_guess'; roundIndex: number; text: string }
+  | { kind: 'plain_guess'; text: string };
+
+export function encodeWouldYouRatherPick(roundIndex: number, side: 'A' | 'B'): string {
+  return `__WYR__:${Math.max(0, Math.round(roundIndex))}:${side}`;
+}
+
+export function encodeTwoTruthsPick(
+  cardIndex: number,
+  pickIndex: number,
+  isCorrect: boolean,
+): string {
+  return `__TT__:${Math.max(0, Math.round(cardIndex))}:${Math.max(0, Math.round(pickIndex))}:${isCorrect ? 1 : 0}`;
+}
+
+export function encodeDrawRoundGuess(roundIndex: number, text: string): string {
+  const prefix = `__DRW__:${Math.max(0, Math.round(roundIndex))}:`;
+  const maxBody = Math.max(1, GAME_SESSION_LIMITS.MAX_GUESSES_TEXT - prefix.length);
+  return `${prefix}${text.trim().slice(0, maxBody)}`;
+}
+
+export function decodeGameEvent(rawText: string): DecodedGameEvent {
+  if (typeof rawText !== 'string') {
+    return { kind: 'plain_guess', text: '' };
+  }
+
+  const wyrMatch = /^__WYR__:(\d+):(A|B)$/.exec(rawText);
+  if (wyrMatch) {
+    return {
+      kind: 'wyr_pick',
+      roundIndex: Number(wyrMatch[1]),
+      side: wyrMatch[2] as 'A' | 'B',
+    };
+  }
+
+  const ttMatch = /^__TT__:(\d+):(\d+):([01])$/.exec(rawText);
+  if (ttMatch) {
+    return {
+      kind: 'tt_pick',
+      cardIndex: Number(ttMatch[1]),
+      pickIndex: Number(ttMatch[2]),
+      isCorrect: ttMatch[3] === '1',
+    };
+  }
+
+  const drawMatch = /^__DRW__:(\d+):([\s\S]*)$/.exec(rawText);
+  if (drawMatch) {
+    return {
+      kind: 'draw_guess',
+      roundIndex: Number(drawMatch[1]),
+      text: drawMatch[2].trim(),
+    };
+  }
+
+  return { kind: 'plain_guess', text: rawText };
+}
+
+/**
+ * When a host invites multiple friends at once, pick whichever invited session
+ * becomes active first so the host always lands in a live match with the first friend who accepts.
+ */
+export function pickPreferredActiveSession(
+  sessions: readonly GameSessionRecord[],
+  trackedInviteIds: readonly string[],
+): GameSessionRecord | null {
+  if (trackedInviteIds.length === 0) return null;
+  const idSet = new Set(trackedInviteIds);
+  const matchingActive = sessions
+    .filter((s) => idSet.has(s.id) && s.status === 'active')
+    .sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+  return matchingActive[0] ?? null;
+}
+
+/**
+ * Helper to determine if all outgoing multi-invites were declined or ended.
+ */
+export function areAllTrackedInvitesClosed(
+  sessions: readonly GameSessionRecord[],
+  trackedInviteIds: readonly string[],
+): boolean {
+  if (trackedInviteIds.length === 0) return false;
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  let seenAny = false;
+  for (const id of trackedInviteIds) {
+    const s = byId.get(id);
+    if (!s) continue;
+    seenAny = true;
+    if (s.status === 'invited' || s.status === 'active') {
+      return false;
+    }
+  }
+  return seenAny;
+}
+

@@ -17,13 +17,19 @@ import {
   playTimerTickSound,
 } from '../../utils/soundEffects';
 import { GameArenaShell } from './GameArenaShell';
+import { HeadToHeadVictoryCard } from './HeadToHeadVictoryCard';
+import { LiveVersusBar } from './LiveVersusBar';
+import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
 
 interface EmojiDecodeGameProps {
   profile?: UserProfile;
   activeSession?: GameSessionRecord | null;
+  invitedSessions?: GameSessionRecord[];
   selfUid?: string;
   friendOpponent?: Person | null;
   onBack: () => void;
+  onRematch?: () => void;
+  onPlaySolo?: () => void;
   onComplete: (badgeTitle: string, correctCount: number, total: number) => void;
 }
 
@@ -33,9 +39,12 @@ const LETTERS = ['A', 'B', 'C', 'D'] as const;
 export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
   profile,
   activeSession = null,
+  invitedSessions = [],
   selfUid,
   friendOpponent = null,
   onBack,
+  onRematch,
+  onPlaySolo,
   onComplete,
 }) => {
   const [index, setIndex] = useState(0);
@@ -52,9 +61,28 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
 
   const lastTickRef = useRef(TOTAL_SEC);
   const isLiveSession = Boolean(activeSession && selfUid);
+  const isWaitingOrClosed = Boolean(
+    isLiveSession && activeSession && activeSession.status !== 'active',
+  );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
   const currentRound = EMOJI_DECODE_ROUNDS[index];
   const answered = selected !== null || timedOut;
+
+  const sessionStartKey = activeSession ? `${activeSession.id}:${activeSession.status}` : 'solo';
+  useEffect(() => {
+    if (!activeSession || activeSession.status !== 'active') return;
+    setIndex(0);
+    setSelected(null);
+    setTimedOut(false);
+    setScore(0);
+    setCorrectCount(0);
+    setStreak(0);
+    setBestStreak(0);
+    setFinished(false);
+    setTimeLeft(TOTAL_SEC);
+    lastTickRef.current = TOTAL_SEC;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionStartKey]);
 
   const opponentHud = activeSession
     ? {
@@ -93,7 +121,7 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
   }, [index, finished]);
 
   useEffect(() => {
-    if (finished || answered) return;
+    if (finished || answered || isWaitingOrClosed) return;
     const timer = window.setInterval(() => {
       setTimeLeft((prev) => {
         const next = Math.max(0, Number((prev - 0.1).toFixed(1)));
@@ -106,10 +134,10 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
       });
     }, 100);
     return () => window.clearInterval(timer);
-  }, [finished, answered, index]);
+  }, [finished, answered, index, isWaitingOrClosed]);
 
   useEffect(() => {
-    if (finished || answered || timeLeft > 0) return;
+    if (finished || answered || isWaitingOrClosed || timeLeft > 0) return;
     setTimedOut(true);
     setStreak(0);
     playQuizWrongSound();
@@ -199,6 +227,32 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
       ? `Playing with ${friendOpponent.name}`
       : 'Fast emoji clues';
 
+  if (isWaitingOrClosed && activeSession && selfUid) {
+    return (
+      <GameArenaShell
+        title="Emoji Decode"
+        subtitle={
+          activeSession.status === 'invited'
+            ? `Waiting for ${opponentHud?.name || 'friend'}…`
+            : 'Match lobby'
+        }
+        accent="purple"
+        selfPlayer={selfHud}
+        opponentPlayer={opponentHud}
+        onExit={onBack}
+      >
+        <MultiplayerLobbyOverlay
+          session={activeSession}
+          selfUid={selfUid}
+          invitedSessions={invitedSessions}
+          onCancel={onBack}
+          onRematch={onRematch}
+          onPlaySolo={onPlaySolo}
+        />
+      </GameArenaShell>
+    );
+  }
+
   if (finished) {
     const matchWinner =
       isLiveSession && activeSession
@@ -261,14 +315,33 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
             </div>
           </div>
 
+          {isLiveSession && activeSession && opponentHud && (
+            <HeadToHeadVictoryCard
+              selfName={selfHud.name}
+              selfInitials={selfHud.initials}
+              selfColor={selfHud.color}
+              selfPhotoURL={selfHud.photoURL}
+              selfScore={selfHud.score}
+              opponentName={opponentHud.name}
+              opponentInitials={opponentHud.initials}
+              opponentColor={opponentHud.color}
+              opponentPhotoURL={opponentHud.photoURL}
+              opponentScore={opponentHud.score}
+              opponentFinished={
+                (isHost ? activeSession.guestProgress : activeSession.hostProgress) >=
+                EMOJI_DECODE_ROUNDS.length
+              }
+            />
+          )}
+
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
             <button
               type="button"
-              onClick={handleRestart}
+              onClick={isLiveSession && onRematch ? onRematch : handleRestart}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#22C7B8] px-6 py-2.5 text-[15px] font-bold text-[#112A27] hover:bg-[#3AD8C9]"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              Play again
+              {isLiveSession && onRematch ? 'Rematch' : 'Play again'}
             </button>
             <button
               type="button"
@@ -297,6 +370,24 @@ export const EmojiDecodeGame: React.FC<EmojiDecodeGameProps> = ({
       onExit={onBack}
     >
       <div className="mx-auto w-full max-w-2xl space-y-5">
+        {isLiveSession && activeSession && opponentHud && (
+          <LiveVersusBar
+            selfName={selfHud.name}
+            selfInitials={selfHud.initials}
+            selfColor={selfHud.color}
+            selfPhotoURL={selfHud.photoURL}
+            selfScore={selfHud.score}
+            selfProgress={index + (answered ? 1 : 0)}
+            opponentName={opponentHud.name}
+            opponentInitials={opponentHud.initials}
+            opponentColor={opponentHud.color}
+            opponentPhotoURL={opponentHud.photoURL}
+            opponentScore={opponentHud.score}
+            opponentProgress={isHost ? activeSession.guestProgress : activeSession.hostProgress}
+            totalSteps={EMOJI_DECODE_ROUNDS.length}
+            accent="purple"
+          />
+        )}
         <div
           key={currentRound.id}
           className="game-flip-in relative rounded-[26px] border border-white/15 bg-white/[0.08] p-5 backdrop-blur-xl sm:p-7 space-y-6"

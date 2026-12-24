@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -16,6 +16,8 @@ import {
   GAME_SESSION_LIMITS,
   compactStrokeList,
   decodeDrawStroke,
+  decodeGameEvent,
+  encodeDrawRoundGuess,
   type DrawPoint,
   type DrawStroke,
   type GameGuessRecord,
@@ -28,13 +30,17 @@ import {
 } from '../../services/gameSessionService';
 import { playMatchFoundSound, playTapSound } from '../../utils/soundEffects';
 import { GameArenaShell } from './GameArenaShell';
+import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
 
 interface DrawGuessGameProps {
   profile?: UserProfile;
   activeSession?: GameSessionRecord | null;
+  invitedSessions?: GameSessionRecord[];
   selfUid?: string;
   friendOpponent?: Person | null;
   onBack: () => void;
+  onRematch?: () => void;
+  onPlaySolo?: () => void;
   onShareSuccess: (word: string) => void;
   onGuessMatch?: (word: string) => void;
 }
@@ -63,9 +69,12 @@ function maskWord(word: string): string {
 export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   profile,
   activeSession = null,
+  invitedSessions = [],
   selfUid,
   friendOpponent = null,
   onBack,
+  onRematch,
+  onPlaySolo,
   onShareSuccess,
   onGuessMatch,
 }) => {
@@ -73,12 +82,15 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   const drawingRef = useRef(false);
   const activeStrokeRef = useRef<DrawStroke | null>(null);
   const lastSyncRef = useRef(0);
+  const lastLiveKeyRef = useRef<string | null>(null);
+  const celebratedRoundsRef = useRef<Set<string>>(new Set());
 
   const [promptIndex, setPromptIndex] = useState(0);
   const [brushColor, setBrushColor] = useState<string>('#6C4CF1');
   const [brushSize, setBrushSize] = useState<number>(8);
   const [tool, setTool] = useState<'brush' | 'eraser'>('brush');
   const [localStrokes, setLocalStrokes] = useState<DrawStroke[]>([]);
+  const [optimisticStrokes, setOptimisticStrokes] = useState<DrawStroke[] | null>(null);
   const [localGuesses, setLocalGuesses] = useState<
     { id: string; author: string; text: string; matched: boolean }[]
   >([]);
@@ -91,36 +103,113 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   const [timeLeft, setTimeLeft] = useState<number>(ROUND_SECONDS);
 
   const isLiveSession = Boolean(activeSession && selfUid);
+  const isWaitingOrClosed = Boolean(
+    isLiveSession && activeSession && activeSession.status !== 'active',
+  );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
   const effectivePromptIndex = isLiveSession
     ? activeSession!.drawPromptIndex % DRAW_PROMPTS.length
     : promptIndex;
   const currentPrompt = DRAW_PROMPTS[effectivePromptIndex];
   const isDrawer = isLiveSession ? activeSession!.drawerUid === selfUid : true;
+  const roundKey = isLiveSession && activeSession
+    ? `${activeSession.id}:${activeSession.roundIndex}:${effectivePromptIndex}`
+    : `local:${effectivePromptIndex}`;
 
+  const serverStrokes: DrawStroke[] = useMemo(
+    () =>
+      isLiveSession && activeSession
+        ? (activeSession.drawStrokes ?? [])
+            .map(decodeDrawStroke)
+            .filter((s): s is DrawStroke => s !== null)
+        : [],
+    [isLiveSession, activeSession?.drawStrokes],
+  );
+
+  // Merge optimistic strokes during live drawing so the drawer never sees strokes flicker away
   const strokesToRender: DrawStroke[] = isLiveSession
-    ? (activeSession!.drawStrokes ?? [])
-        .map(decodeDrawStroke)
-        .filter((s): s is DrawStroke => s !== null)
+    ? optimisticStrokes ?? serverStrokes
     : localStrokes;
 
   useEffect(() => {
-    if (!activeSession) return;
+    if (!isLiveSession || !activeSession) {
+      lastLiveKeyRef.current = null;
+      return;
+    }
+    const key = `${activeSession.id}:${activeSession.status}`;
+    if (activeSession.status === 'active' && lastLiveKeyRef.current !== key) {
+      lastLiveKeyRef.current = key;
+      celebratedRoundsRef.current.clear();
+      setLocalStrokes([]);
+      setOptimisticStrokes(null);
+      setLiveGuesses([]);
+      setMatchBanner(null);
+      setScore(0);
+      setStreak(0);
+      setTimeLeft(ROUND_SECONDS);
+    }
+  }, [isLiveSession, activeSession?.id, activeSession?.status]);
+
+  useEffect(() => {
+    if (!isLiveSession || !activeSession || activeSession.status !== 'active') return;
     return subscribeToGameGuesses(activeSession.id, setLiveGuesses);
-  }, [activeSession]);
+  }, [isLiveSession, activeSession?.id, activeSession?.status]);
+
+  // Clear optimistic overlay once Firestore echoes back at least as many strokes (or an empty clear)
+  useEffect(() => {
+    if (!isLiveSession || optimisticStrokes === null) return;
+    if (serverStrokes.length === optimisticStrokes.length) {
+      setOptimisticStrokes(null);
+    }
+  }, [isLiveSession, serverStrokes, optimisticStrokes]);
 
   useEffect(() => {
     setTimeLeft(ROUND_SECONDS);
     setMatchBanner(null);
-  }, [effectivePromptIndex]);
+    setOptimisticStrokes(null);
+    activeStrokeRef.current = null;
+  }, [effectivePromptIndex, activeSession?.roundIndex]);
 
   useEffect(() => {
-    if (matchBanner) return;
+    if (matchBanner || isWaitingOrClosed) return;
     const timer = window.setInterval(() => {
       setTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [effectivePromptIndex, matchBanner]);
+  }, [effectivePromptIndex, matchBanner, isWaitingOrClosed]);
+
+  // Trigger celebration on BOTH drawer and guesser devices when a matching guess arrives
+  useEffect(() => {
+    if (!isLiveSession || !activeSession || activeSession.status !== 'active') return;
+    if (celebratedRoundsRef.current.has(roundKey)) return;
+    const foundMatch = liveGuesses.some((g) => {
+      if (!g.matched) return false;
+      const ev = decodeGameEvent(g.text);
+      if (ev.kind === 'draw_guess') {
+        return ev.roundIndex === effectivePromptIndex;
+      }
+      return ev.kind === 'plain_guess';
+    });
+    if (foundMatch) {
+      celebratedRoundsRef.current.add(roundKey);
+      setMatchBanner(`MATCH! ${currentPrompt.word}`);
+      setStreak((prev) => prev + 1);
+      if (isDrawer) {
+        setScore((prev) => prev + 50);
+      }
+      playMatchFoundSound();
+      onGuessMatch?.(currentPrompt.word);
+    }
+  }, [
+    isLiveSession,
+    activeSession,
+    liveGuesses,
+    effectivePromptIndex,
+    roundKey,
+    currentPrompt.word,
+    isDrawer,
+    onGuessMatch,
+  ]);
 
   const paintStrokes = useCallback((strokes: DrawStroke[], liveStroke: DrawStroke | null) => {
     const canvas = canvasRef.current;
@@ -225,7 +314,11 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
     activeStrokeRef.current = null;
 
     const next = [...strokesToRender, finishedStroke].slice(-GAME_SESSION_LIMITS.MAX_STROKES);
-    setLocalStrokes(next);
+    if (isLiveSession) {
+      setOptimisticStrokes(next);
+    } else {
+      setLocalStrokes(next);
+    }
     paintStrokes(next, null);
     syncStrokesToSession(next, true);
   };
@@ -234,7 +327,11 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
     if (!isDrawer || strokesToRender.length === 0) return;
     playTapSound();
     const next = strokesToRender.slice(0, -1);
-    setLocalStrokes(next);
+    if (isLiveSession) {
+      setOptimisticStrokes(next);
+    } else {
+      setLocalStrokes(next);
+    }
     paintStrokes(next, null);
     syncStrokesToSession(next, true);
   };
@@ -242,13 +339,14 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   const clearCanvas = () => {
     if (!isDrawer) return;
     playTapSound();
-    setLocalStrokes([]);
     setRoundShared(false);
     setMatchBanner(null);
     paintStrokes([], null);
     if (isLiveSession && activeSession) {
+      setOptimisticStrokes([]);
       syncStrokesToSession([], true);
     } else {
+      setLocalStrokes([]);
       setLocalGuesses([]);
     }
   };
@@ -258,6 +356,7 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
     const nextIdx = (effectivePromptIndex + 1) % DRAW_PROMPTS.length;
     setPromptIndex(nextIdx);
     setLocalStrokes([]);
+    setOptimisticStrokes(null);
     setRoundShared(false);
     setMatchBanner(null);
     setTimeLeft(ROUND_SECONDS);
@@ -309,8 +408,11 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   const handleGuessSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     const cleaned = customGuess.trim();
-    if (!cleaned) return;
-    const matched = cleaned.toLowerCase().includes(currentPrompt.word.toLowerCase());
+    if (!cleaned || isWaitingOrClosed) return;
+    const isRealMatch = cleaned.toLowerCase().includes(currentPrompt.word.toLowerCase());
+    const matched = isLiveSession
+      ? !isDrawer && isRealMatch && !celebratedRoundsRef.current.has(roundKey)
+      : isRealMatch;
     setCustomGuess('');
 
     if (isLiveSession && activeSession && selfUid) {
@@ -318,18 +420,19 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
         sessionId: activeSession.id,
         senderUid: selfUid,
         senderName: profile?.displayName || 'You',
-        text: cleaned,
+        text: encodeDrawRoundGuess(effectivePromptIndex, cleaned),
         matched,
       }).catch(() => {});
       if (matched) {
-        const nextHost = isHost ? activeSession.hostScore + 150 : activeSession.hostScore;
-        const nextGuest = isHost ? activeSession.guestScore : activeSession.guestScore + 150;
+        celebratedRoundsRef.current.add(roundKey);
+        const nextHost = isHost ? activeSession.hostScore + 150 : activeSession.hostScore + 50;
+        const nextGuest = isHost ? activeSession.guestScore + 50 : activeSession.guestScore + 150;
         void updateDrawStateInFirestore({
           sessionId: activeSession.id,
           hostScore: nextHost,
           guestScore: nextGuest,
         }).catch(() => {});
-        triggerMatchCelebration(currentPrompt.word);
+        triggerMatchCelebration(currentPrompt.word, 150);
       }
       return;
     }
@@ -349,12 +452,19 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   };
 
   const displayedGuesses = isLiveSession
-    ? liveGuesses.map((g) => ({
-        id: g.id,
-        author: g.senderName,
-        text: g.text,
-        matched: g.matched,
-      }))
+    ? liveGuesses
+        .map((g) => {
+          const ev = decodeGameEvent(g.text);
+          if (ev.kind === 'draw_guess') {
+            if (ev.roundIndex !== effectivePromptIndex) return null;
+            return { id: g.id, author: g.senderName, text: ev.text, matched: g.matched };
+          }
+          if (ev.kind === 'plain_guess') {
+            return { id: g.id, author: g.senderName, text: ev.text, matched: g.matched };
+          }
+          return null;
+        })
+        .filter((g): g is { id: string; author: string; text: string; matched: boolean } => g !== null)
     : localGuesses;
 
   const opponentHud = activeSession
@@ -385,6 +495,30 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
     : friendOpponent
       ? `Sketch studio with ${friendOpponent.name}`
       : 'High-DPI sketch studio';
+
+  if (isWaitingOrClosed && activeSession && selfUid) {
+    return (
+      <GameArenaShell
+        title="Draw & Guess"
+        subtitle={subtitle}
+        accent="aqua"
+        selfPlayer={selfHud}
+        opponentPlayer={opponentHud}
+        progressCurrent={0}
+        progressTotal={ROUND_SECONDS}
+        onExit={onBack}
+      >
+        <MultiplayerLobbyOverlay
+          session={activeSession}
+          selfUid={selfUid}
+          invitedSessions={invitedSessions}
+          onCancel={onBack}
+          onRematch={onRematch}
+          onPlaySolo={onPlaySolo}
+        />
+      </GameArenaShell>
+    );
+  }
 
   return (
     <GameArenaShell

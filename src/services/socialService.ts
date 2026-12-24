@@ -30,7 +30,9 @@ import type {
 import {
   clampSocialText,
   filterAndSortPosts,
+  isSafeRepostStoragePath,
   isStatusExpired,
+  isTextOnlyPost,
   SOCIAL_LIMITS,
   sortPostComments,
   STATUS_LIFETIME_MS,
@@ -316,7 +318,9 @@ export async function deleteSocialPostInFirestore(params: {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
-    void deleteStorageObjectByPathOrUrl(params.post.storagePath || params.post.imageUrl);
+    if (!isSafeRepostStoragePath(params.post.storagePath) && !isTextOnlyPost(params.post)) {
+      void deleteStorageObjectByPathOrUrl(params.post.storagePath || params.post.imageUrl);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -667,7 +671,9 @@ export async function deleteImageStatusInFirestore(status: ImageStatus): Promise
   const path = `statuses/${status.id}`;
   try {
     await deleteDoc(doc(db, 'statuses', status.id));
-    void deleteStorageObjectByPathOrUrl(status.storagePath || status.imageUrl);
+    if (!isSafeRepostStoragePath(status.storagePath)) {
+      void deleteStorageObjectByPathOrUrl(status.storagePath || status.imageUrl);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

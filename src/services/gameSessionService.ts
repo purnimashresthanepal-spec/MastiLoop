@@ -169,7 +169,7 @@ export function subscribeToUserGameSessions(
   const q = query(
     collection(db, 'gameSessions'),
     where('participants', 'array-contains', uid),
-    limit(25),
+    limit(100),
   );
 
   return onSnapshot(
@@ -249,6 +249,21 @@ export async function endGameSessionInFirestore(sessionId: string, uid: string):
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `gameSessions/${sessionId}`);
   }
+}
+
+export async function cancelUnusedInvitesInFirestore(
+  sessionIds: string[],
+  uid: string,
+): Promise<void> {
+  await Promise.allSettled(
+    sessionIds.map((id) =>
+      updateDoc(doc(db, 'gameSessions', id), {
+        status: 'ended',
+        endedByUid: uid,
+        updatedAt: serverTimestamp(),
+      }),
+    ),
+  );
 }
 
 export async function updateQuizProgressInFirestore(params: {

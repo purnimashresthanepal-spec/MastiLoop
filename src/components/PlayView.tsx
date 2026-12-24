@@ -33,6 +33,7 @@ interface PlayViewProps {
   blockedIds: string[];
   twoTruthsItems: TwoTruthsItem[];
   activeGameSession?: GameSessionRecord | null;
+  invitedGameSessions?: GameSessionRecord[];
   pendingGameInvites?: GameSessionRecord[];
   activeFriendOpponent?: Person | null;
   selfUid?: string;
@@ -42,6 +43,8 @@ interface PlayViewProps {
   onAcceptGameInvite?: (session: GameSessionRecord) => void;
   onDeclineGameInvite?: (session: GameSessionRecord) => void;
   onExitGameArena: () => void;
+  onRematchGame?: () => void;
+  onPlayGameSolo?: () => void;
   onQuizComplete: (badgeTitle: string, correctCount: number, total: number) => void;
   onDrawShared: (word: string) => void;
   onDrawGuessMatch?: (word: string) => void;
@@ -121,6 +124,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   blockedIds,
   twoTruthsItems,
   activeGameSession = null,
+  invitedGameSessions = [],
   pendingGameInvites = [],
   activeFriendOpponent = null,
   selfUid,
@@ -130,6 +134,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onAcceptGameInvite,
   onDeclineGameInvite,
   onExitGameArena,
+  onRematchGame,
+  onPlayGameSolo,
   onQuizComplete,
   onDrawShared,
   onDrawGuessMatch,
@@ -194,9 +200,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <WorldQuizGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onComplete={onQuizComplete}
       />
     );
@@ -207,9 +216,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <DrawGuessGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onShareSuccess={onDrawShared}
         onGuessMatch={onDrawGuessMatch}
       />
@@ -222,9 +234,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
         items={twoTruthsItems}
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onAddCustom={onAddTwoTruths}
         onGuessComplete={onTwoTruthsGuess}
       />
@@ -236,9 +251,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <WordScrambleGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onComplete={onQuizComplete}
       />
     );
@@ -249,9 +267,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <EmojiDecodeGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onComplete={onQuizComplete}
       />
     );
@@ -262,9 +283,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <MemoryMatchGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onComplete={onQuizComplete}
       />
     );
@@ -275,9 +299,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       <WouldYouRatherGame
         profile={profile}
         activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
         selfUid={selfUid}
         friendOpponent={activeFriendOpponent}
         onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
         onComplete={onQuizComplete}
       />
     );

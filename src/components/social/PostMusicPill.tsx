@@ -197,6 +197,27 @@ export const PostMusicPill: React.FC<PostMusicPillProps> = ({
     }
   }, [volume, isPlaying, builtInMatch]);
 
+  // Immediately stop background music if user minimizes the app or switches tabs
+  useEffect(() => {
+    const stopIfHidden = () => {
+      if (document.hidden) {
+        stopThisTrack();
+      }
+    };
+    const forceStop = () => {
+      stopThisTrack();
+    };
+    document.addEventListener('visibilitychange', stopIfHidden);
+    window.addEventListener('pagehide', forceStop);
+    document.addEventListener('freeze', forceStop);
+    return () => {
+      document.removeEventListener('visibilitychange', stopIfHidden);
+      window.removeEventListener('pagehide', forceStop);
+      document.removeEventListener('freeze', forceStop);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [builtInMatch]);
+
   const effectiveSilent = muted || volume <= 0.001;
 
   // Strict sync for Video posts, Reels, and Video Stories

@@ -124,8 +124,12 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPlayWhenVisible]);
 
-  // Pause cleanly if browser tab goes to background, resume if still active in view
+  // Pause cleanly if browser tab or mobile app goes to background, resume if still active in view
   useEffect(() => {
+    const pauseNow = () => {
+      const el = videoRef.current;
+      if (el && !el.paused) el.pause();
+    };
     const handleVisibility = () => {
       const el = videoRef.current;
       if (!el) return;
@@ -136,7 +140,13 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', pauseNow);
+    document.addEventListener('freeze', pauseNow);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', pauseNow);
+      document.removeEventListener('freeze', pauseNow);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPlayWhenVisible, masterMuted, hasOriginalAudio, effectiveVideoVolume]);
 

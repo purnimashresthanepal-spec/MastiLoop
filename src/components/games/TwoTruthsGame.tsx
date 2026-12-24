@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -8,8 +8,18 @@ import {
 import type { Person, TwoTruthsItem, UserProfile } from '../../types';
 import { evaluateTwoTruthsGuess, validateTwoTruthsSubmission } from '../../utils/appLogic';
 import { COMMUNITY_LIMITS } from '../../utils/communityLogic';
-import { getComboMultiplier, type GameSessionRecord } from '../../utils/gameSessionLogic';
-import { updateTwoTruthsStateInFirestore } from '../../services/gameSessionService';
+import {
+  decodeGameEvent,
+  encodeTwoTruthsPick,
+  getComboMultiplier,
+  type GameGuessRecord,
+  type GameSessionRecord,
+} from '../../utils/gameSessionLogic';
+import {
+  sendGameGuessInFirestore,
+  subscribeToGameGuesses,
+  updateTwoTruthsStateInFirestore,
+} from '../../services/gameSessionService';
 import {
   playCardFlipSound,
   playQuizCorrectSound,
@@ -17,14 +27,19 @@ import {
 } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
 import { GameArenaShell } from './GameArenaShell';
+import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
+import { LiveVersusBar } from './LiveVersusBar';
 
 interface TwoTruthsGameProps {
   items: TwoTruthsItem[];
   profile: UserProfile;
   activeSession?: GameSessionRecord | null;
+  invitedSessions?: GameSessionRecord[];
   selfUid?: string;
   friendOpponent?: Person | null;
   onBack: () => void;
+  onRematch?: () => void;
+  onPlaySolo?: () => void;
   onAddCustom: (item: TwoTruthsItem) => void;
   onGuessComplete: (isCorrect: boolean) => void;
 }
@@ -33,9 +48,12 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
   items,
   profile,
   activeSession = null,
+  invitedSessions = [],
   selfUid,
   friendOpponent = null,
   onBack,
+  onRematch,
+  onPlaySolo,
   onAddCustom,
   onGuessComplete,
 }) => {
@@ -44,6 +62,9 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
+  const [liveGuesses, setLiveGuesses] = useState<GameGuessRecord[]>([]);
+  const lastLiveKeyRef = useRef<string | null>(null);
+  const lastCardIdxRef = useRef<number | null>(null);
 
   const [stmt0, setStmt0] = useState('');
   const [stmt1, setStmt1] = useState('');
@@ -53,10 +74,72 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const isLiveSession = Boolean(activeSession && selfUid);
+  const isWaitingOrClosed = Boolean(
+    isLiveSession && activeSession && activeSession.status !== 'active',
+  );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
   const effectiveIdx = isLiveSession
     ? activeSession!.truthCardIndex % Math.max(1, items.length)
     : roundIdx % Math.max(1, items.length);
+
+  // Reset local state when a live session becomes active
+  useEffect(() => {
+    if (!isLiveSession || !activeSession) {
+      lastLiveKeyRef.current = null;
+      lastCardIdxRef.current = null;
+      return;
+    }
+    const key = `${activeSession.id}:${activeSession.status}`;
+    if (activeSession.status === 'active' && lastLiveKeyRef.current !== key) {
+      lastLiveKeyRef.current = key;
+      lastCardIdxRef.current = activeSession.truthCardIndex;
+      setSelectedIdx(null);
+      setScore(0);
+      setStreak(0);
+      setMode('guess');
+      setLiveGuesses([]);
+    }
+  }, [isLiveSession, activeSession?.id, activeSession?.status]);
+
+  // Clear local selection whenever the friend advances to the next card
+  useEffect(() => {
+    if (!isLiveSession || !activeSession || activeSession.status !== 'active') return;
+    if (
+      lastCardIdxRef.current !== null &&
+      lastCardIdxRef.current !== activeSession.truthCardIndex
+    ) {
+      setSelectedIdx(null);
+    }
+    lastCardIdxRef.current = activeSession.truthCardIndex;
+  }, [isLiveSession, activeSession?.truthCardIndex, activeSession?.status]);
+
+  useEffect(() => {
+    if (!isLiveSession || !activeSession || activeSession.status !== 'active') return;
+    return subscribeToGameGuesses(activeSession.id, setLiveGuesses);
+  }, [isLiveSession, activeSession?.id, activeSession?.status]);
+
+  const { opponentPickForCard, selfAnsweredCards, opponentAnsweredCards } = useMemo(() => {
+    let oppPick: { pickIndex: number; isCorrect: boolean } | null = null;
+    const selfCards = new Set<number>();
+    const oppCards = new Set<number>();
+    for (const g of liveGuesses) {
+      const ev = decodeGameEvent(g.text);
+      if (ev.kind !== 'tt_pick') continue;
+      if (selfUid && g.senderUid === selfUid) {
+        selfCards.add(ev.cardIndex);
+      } else {
+        oppCards.add(ev.cardIndex);
+        if (ev.cardIndex === effectiveIdx) {
+          oppPick = { pickIndex: ev.pickIndex, isCorrect: ev.isCorrect };
+        }
+      }
+    }
+    return {
+      opponentPickForCard: oppPick,
+      selfAnsweredCards: selfCards.size,
+      opponentAnsweredCards: oppCards.size,
+    };
+  }, [liveGuesses, selfUid, effectiveIdx]);
 
   const currentItem = items[effectiveIdx];
   const evaluation =
@@ -84,15 +167,15 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
   };
 
   const handleSelectStatement = (idx: number) => {
-    if (selectedIdx !== null) return;
+    if (selectedIdx !== null || isWaitingOrClosed) return;
     playCardFlipSound();
     setSelectedIdx(idx);
     const isCorrect = idx === currentItem.lieIndex;
-    let nextScore = score;
+    let nextScore = selfHud.score;
     if (isCorrect) {
       const nextStreak = streak + 1;
       const mult = getComboMultiplier(nextStreak);
-      nextScore = score + 120 * mult;
+      nextScore = selfHud.score + 120 * mult;
       setScore(nextScore);
       setStreak(nextStreak);
       playQuizCorrectSound();
@@ -102,11 +185,17 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
     }
     onGuessComplete(isCorrect);
 
-    if (isLiveSession && activeSession) {
+    if (isLiveSession && activeSession && selfUid && activeSession.status === 'active') {
+      void sendGameGuessInFirestore({
+        sessionId: activeSession.id,
+        senderUid: selfUid,
+        senderName: profile.displayName || 'You',
+        text: encodeTwoTruthsPick(effectiveIdx, idx, isCorrect),
+        matched: isCorrect,
+      }).catch(() => {});
       void updateTwoTruthsStateInFirestore({
         sessionId: activeSession.id,
-        hostScore: isHost ? nextScore : activeSession.hostScore,
-        guestScore: isHost ? activeSession.guestScore : nextScore,
+        ...(isHost ? { hostScore: nextScore } : { guestScore: nextScore }),
       }).catch(() => {});
     }
   };
@@ -117,7 +206,8 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
     setRoundIdx(nextIdx);
     setSelectedIdx(null);
 
-    if (isLiveSession && activeSession) {
+    if (isLiveSession && activeSession && activeSession.status === 'active') {
+      lastCardIdxRef.current = nextIdx;
       void updateTwoTruthsStateInFirestore({
         sessionId: activeSession.id,
         truthCardIndex: nextIdx,
@@ -167,6 +257,38 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
       ? `Showdown with ${friendOpponent.name}`
       : 'Spot the playful lie';
 
+  if (isWaitingOrClosed && activeSession && selfUid) {
+    return (
+      <GameArenaShell
+        title="Two Truths & a Lie"
+        subtitle={subtitle}
+        accent="coral"
+        selfPlayer={selfHud}
+        opponentPlayer={opponentHud}
+        progressCurrent={0}
+        progressTotal={items.length}
+        onExit={onBack}
+      >
+        <MultiplayerLobbyOverlay
+          session={activeSession}
+          selfUid={selfUid}
+          invitedSessions={invitedSessions}
+          onCancel={onBack}
+          onRematch={onRematch}
+          onPlaySolo={onPlaySolo}
+        />
+      </GameArenaShell>
+    );
+  }
+
+  const opponentStatusText = opponentPickForCard
+    ? selectedIdx !== null
+      ? opponentPickForCard.isCorrect
+        ? `Guessed #${opponentPickForCard.pickIndex + 1} — Spotted lie!`
+        : `Guessed #${opponentPickForCard.pickIndex + 1}`
+      : 'Picked their guess!'
+    : 'Waiting for guess…';
+
   return (
     <GameArenaShell
       title="Two Truths & a Lie"
@@ -181,6 +303,26 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
       onExit={onBack}
     >
       <div className="mx-auto w-full max-w-3xl space-y-5">
+        {isLiveSession && opponentHud && (
+          <LiveVersusBar
+            selfName={selfHud.name}
+            selfInitials={selfHud.initials}
+            selfColor={selfHud.color}
+            selfPhotoURL={selfHud.photoURL}
+            selfScore={selfHud.score}
+            selfProgress={selfAnsweredCards}
+            opponentName={opponentHud.name}
+            opponentInitials={opponentHud.initials}
+            opponentColor={opponentHud.color}
+            opponentPhotoURL={opponentHud.photoURL}
+            opponentScore={opponentHud.score}
+            opponentProgress={opponentAnsweredCards}
+            totalSteps={items.length}
+            accent="coral"
+            opponentStatusText={opponentStatusText}
+          />
+        )}
+
         <div className="flex justify-center">
           <div className="inline-flex rounded-2xl border border-white/15 bg-white/10 p-1 backdrop-blur-md">
             <button
@@ -273,6 +415,11 @@ export const TwoTruthsGame: React.FC<TwoTruthsGameProps> = ({
                       {idx + 1}
                     </span>
                     <span className="flex-1">{stmt}</span>
+                    {revealed && isLiveSession && opponentHud && opponentPickForCard?.pickIndex === idx && (
+                      <span className="shrink-0 rounded-lg bg-[#22C7B8]/25 px-2 py-1 text-[11px] font-bold text-[#5CE6D9]">
+                        {opponentHud.name}&apos;s pick
+                      </span>
+                    )}
                     {revealed && isLie && (
                       <span className="game-pop-in inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FF6B70] px-2.5 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
                         <XCircle className="h-3.5 w-3.5" aria-hidden="true" />

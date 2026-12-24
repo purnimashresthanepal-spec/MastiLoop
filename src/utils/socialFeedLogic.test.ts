@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import type { ImageStatus, SocialPost } from '../types';
 import {
   appendThumbnailTagToCaption,
+  buildMentionPostChatMessage,
+  buildMentionStoryChatMessage,
   buildPostShareChatMessage,
   buildReelShareChatMessage,
+  buildRepostCaption,
+  buildRepostStoragePath,
   buildStoryReplyChatMessage,
+  buildTextPostMedia,
+  computeNextStoryCursor,
   detectVideoCodecFromBytes,
   extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
@@ -14,12 +20,17 @@ import {
   formatRelativeTime,
   getCloudinaryVideoPosterUrl,
   getPlayableVideoUrl,
+  getTextPostBackgroundId,
   isLikelyBlackVideoFrame,
+  isSafeRepostStoragePath,
   isStatusExpired,
+  isTextOnlyPost,
+  isUserMentionedInText,
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
   parseSharedPostLinkFromText,
+  resolveStorySwipeAction,
   selectActiveViewportPostId,
   SOCIAL_LIMITS,
   STORY_AUTO_ADVANCE_MS,
@@ -419,3 +430,79 @@ test('selectActiveViewportPostId tracks centered videos, photos, and tall mobile
     null,
   );
 });
+
+test('mention chat builders, story link parser, and safe repost helpers behave cleanly', () => {
+  const storyUrl = 'https://mastiloop.app/?story=author_123';
+  const storyMsg = buildMentionStoryChatMessage('Maya', 'Coffee time @sagar_g [[mus:1|Song]]', storyUrl);
+  assert.match(storyMsg, /Maya mentioned you in their story/);
+  assert.ok(!storyMsg.includes('[[mus:'));
+  const parsedStory = parseSharedPostLinkFromText(storyMsg);
+  assert.ok(parsedStory);
+  assert.equal(parsedStory?.isStory, true);
+  assert.equal(parsedStory?.postId, 'author_123');
+  assert.equal(parsedStory?.isReel, false);
+
+  const postUrl = 'https://mastiloop.app/?post=post_99';
+  const postMsg = buildMentionPostChatMessage('Aarav', 'Trip with @sagar_g', postUrl, false);
+  assert.match(postMsg, /Aarav mentioned you in a post/);
+  assert.equal(parseSharedPostLinkFromText(postMsg)?.postId, 'post_99');
+
+  const photoRepostPath = buildRepostStoragePath('post_99', false);
+  const videoRepostPath = buildRepostStoragePath('vid_42', true);
+  assert.equal(isSafeRepostStoragePath(photoRepostPath), true);
+  assert.equal(isSafeRepostStoragePath(videoRepostPath), true);
+  assert.equal(isSafeRepostStoragePath('cloudinary:mastiloop/posts/u1/a'), false);
+  assert.equal(isVideoPostMedia('https://example.com/stream', videoRepostPath), true);
+  assert.equal(isVideoPostMedia('https://example.com/photo.jpg', photoRepostPath), false);
+
+  assert.equal(
+    buildRepostCaption({ authorUsername: 'maya_np', authorName: 'Maya' }, 'Great view @sagar_g', 160),
+    'Reposted from @maya_np — Great view @sagar_g',
+  );
+  assert.equal(
+    buildRepostCaption({ authorUsername: 'aarav', authorName: 'Aarav' }, 'Reposted from @maya_np — Great view', 160),
+    'Reposted from @aarav — Great view',
+  );
+
+  assert.equal(isUserMentionedInText('Hey @sagar_g nice photo!', 'sagar_g'), true);
+  assert.equal(isUserMentionedInText('Hey @sagar_g_2 nice photo!', 'sagar_g'), false);
+  assert.equal(isUserMentionedInText('email sagar_g@example.com', 'sagar_g'), false);
+  assert.equal(isUserMentionedInText('Hey @Sagar_G!', '@sagar_g'), true);
+});
+
+test('text-only status post helpers and multi-friend story navigation behave cleanly', () => {
+  const plain = buildTextPostMedia('plain');
+  assert.deepEqual(plain, { imageUrl: 'text://plain', storagePath: 'text_post/plain' });
+  assert.equal(isTextOnlyPost(plain), true);
+  assert.equal(getTextPostBackgroundId(plain), 'plain');
+
+  const sunset = buildTextPostMedia('sunset');
+  assert.equal(isTextOnlyPost(sunset), true);
+  assert.equal(getTextPostBackgroundId(sunset), 'sunset');
+
+  const fallback = buildTextPostMedia('unknown-theme');
+  assert.equal(getTextPostBackgroundId(fallback), 'plain');
+  assert.equal(
+    isTextOnlyPost({ imageUrl: 'https://example.com/photo.jpg', storagePath: 'posts/u1/p1' }),
+    false,
+  );
+
+  // Story cursor across 3 friends: [2 slides, 1 slide, 3 slides]
+  const lens = [2, 1, 3];
+  assert.deepEqual(computeNextStoryCursor(lens, 0, 0, 'next'), { groupIndex: 0, slideIndex: 1 });
+  assert.deepEqual(computeNextStoryCursor(lens, 0, 1, 'next'), { groupIndex: 1, slideIndex: 0 });
+  assert.deepEqual(computeNextStoryCursor(lens, 1, 0, 'next'), { groupIndex: 2, slideIndex: 0 });
+  assert.equal(computeNextStoryCursor(lens, 2, 2, 'next'), null);
+  assert.deepEqual(computeNextStoryCursor(lens, 2, 0, 'prev'), { groupIndex: 1, slideIndex: 0 });
+  assert.deepEqual(computeNextStoryCursor(lens, 1, 0, 'prev'), { groupIndex: 0, slideIndex: 1 });
+  assert.deepEqual(computeNextStoryCursor(lens, 0, 0, 'prev'), { groupIndex: 0, slideIndex: 0 });
+
+  // Horizontal swipe gestures
+  assert.equal(resolveStorySwipeAction(-90, 10, 220), 'next_group');
+  assert.equal(resolveStorySwipeAction(85, -8, 250), 'prev_group');
+  assert.equal(resolveStorySwipeAction(-45, 5, 100), 'next_group');
+  assert.equal(resolveStorySwipeAction(-12, 4, 150), null);
+  assert.equal(resolveStorySwipeAction(-50, 70, 200), null);
+});
+
+

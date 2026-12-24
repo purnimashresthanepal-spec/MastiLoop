@@ -33,6 +33,8 @@ import {
 import type { Person, PostVisibility } from '../../types';
 import {
   compressImageFileToBlob,
+  materializeVideoFileForMobile,
+  readBlobBytesReliably,
   type ProcessedImageResult,
 } from '../../services/storageMediaService';
 import {
@@ -120,6 +122,7 @@ interface FbStoryEditorProps {
   shareButtonLabel?: string;
   hideVisibilityToggle?: boolean;
   onChangeVisibility: (next: PostVisibility) => void;
+  onReplaceVideo?: (next: { file: File; previewUrl: string }) => void;
   onCancel: () => void;
   onShare: (result: {
     image?: ProcessedImageResult;
@@ -180,11 +183,17 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   shareButtonLabel,
   hideVisibilityToggle = false,
   onChangeVisibility,
+  onReplaceVideo,
   onCancel,
   onShare,
 }) => {
   const isPostMode = mode === 'post';
   const isVideoMode = Boolean(videoSource);
+  const replaceVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const [localVideoFile, setLocalVideoFile] = useState<File | null>(videoSource?.file ?? null);
+  useEffect(() => {
+    setLocalVideoFile(videoSource?.file ?? null);
+  }, [videoSource?.file]);
   const availableTools = isVideoMode
     ? POST_VIDEO_TOOLS
     : isPostMode
@@ -437,24 +446,41 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     };
   }, [selectedExternalSong, isVideoMode]);
 
-  const readFileBytesSafely = async (file: File): Promise<ArrayBuffer> => {
+  const readFileBytesSafely = async (file: File): Promise<ArrayBuffer> =>
+    readBlobBytesReliably(file);
+
+  const handleReplaceVideoFromFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setVideoRetryPending(true);
+    setVideoReadError(null);
+    setVideoDecodeError(false);
+    setVideoReady(false);
     try {
-      return await file.arrayBuffer();
-    } catch {
-      return await new Promise<ArrayBuffer>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (reader.result instanceof ArrayBuffer) {
-            resolve(reader.result);
-          } else {
-            reject(new Error('Could not read file bytes.'));
-          }
-        };
-        reader.onerror = () => {
-          reject(reader.error || new Error('FileReader failed.'));
-        };
-        reader.readAsArrayBuffer(file);
-      });
+      const snapped = await materializeVideoFileForMobile(file);
+      if (snapped.readError) {
+        URL.revokeObjectURL(snapped.previewUrl);
+        setVideoReadError(snapped.readError);
+        setVideoDecodeError(true);
+        setVideoReady(true);
+        return;
+      }
+      if (retriedVideoBlobUrlRef.current) {
+        URL.revokeObjectURL(retriedVideoBlobUrlRef.current);
+        retriedVideoBlobUrlRef.current = null;
+      }
+      if (!onReplaceVideo) {
+        retriedVideoBlobUrlRef.current = snapped.previewUrl;
+      }
+      videoRetryStageRef.current = 0;
+      cachedVideoBufferRef.current = null;
+      setLocalVideoFile(snapped.file);
+      setActiveVideoUrl(snapped.previewUrl);
+      setVideoReadError(null);
+      setVideoDecodeError(false);
+      onReplaceVideo?.({ file: snapped.file, previewUrl: snapped.previewUrl });
+    } finally {
+      setVideoRetryPending(false);
     }
   };
 
@@ -471,7 +497,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
   const handleVideoLoadError = async (errCode: number | null) => {
     setVideoErrorCode(errCode);
-    const file = videoSource?.file;
+    const file = localVideoFile || videoSource?.file;
     if (!file) {
       setVideoRetryPending(false);
       setVideoDecodeError(true);
@@ -1131,12 +1157,18 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
     try {
       if (videoSource) {
+        const uploadFile = localVideoFile || videoSource.file;
+        if (videoReadError) {
+          setShareError('Please tap "Choose from Files" to pick a readable local copy of this video first.');
+          setSharing(false);
+          return;
+        }
         let finalThumb = thumbnailResult;
         if (!finalThumb && !videoDecodeError) {
           finalThumb = await captureFrameAtTime(thumbScrubTime || 0.25, { retryNonBlack: true });
         }
         await onShare({
-          videoFile: videoSource.file,
+          videoFile: uploadFile,
           thumbnailImage: finalThumb,
           suggestedCaption: resolvedCaption,
           musicId: resolvedMusicLabel ? null : edit.musicId,
@@ -1282,14 +1314,14 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               </div>
             )}
             {videoDecodeError && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center">
-                <div className="max-w-xs space-y-2 rounded-2xl border border-white/15 bg-black/75 p-4 backdrop-blur-md">
+              <div className="absolute inset-0 z-10 flex items-center justify-center px-6 text-center">
+                <div className="max-w-xs space-y-2.5 rounded-2xl border border-white/15 bg-black/80 p-4 backdrop-blur-md">
                   <p className="text-sm font-semibold text-white">
                     {videoReadError ? 'Could not read video file' : 'Preview unavailable on this browser'}
                   </p>
                   <p className="text-xs font-medium text-[#C6B8FF]">
-                    {videoCodecInfo?.codecLabel || videoSource.file.type || 'Video'} ·{' '}
-                    {(videoSource.file.size / (1024 * 1024)).toFixed(1)} MB
+                    {videoCodecInfo?.codecLabel || (localVideoFile || videoSource.file).type || 'Video'} ·{' '}
+                    {((localVideoFile || videoSource.file).size / (1024 * 1024)).toFixed(1)} MB
                     {videoReadError
                       ? ` (${videoReadError})`
                       : videoErrorCode
@@ -1298,11 +1330,35 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                   </p>
                   <p className="text-xs leading-relaxed text-white/75">
                     {videoReadError
-                      ? 'Your gallery did not share this file cleanly (it may be cloud-only). Try saving it to phone storage or picking it from Files/Videos.'
+                      ? 'Your gallery did not share this file cleanly (it may be cloud-only). Save it to phone storage or pick it from Files below.'
                       : videoCodecInfo?.isHevc
                         ? 'This video is saved in HEVC (H.265), which Chrome cannot preview locally. Tap Share to upload — it will convert automatically to MP4.'
                         : 'This video format cannot be previewed directly here, but you can still tap Share — it will be converted automatically after upload.'}
                   </p>
+                  {videoReadError && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          replaceVideoInputRef.current?.click();
+                        }}
+                        className="inline-flex min-h-[38px] items-center justify-center rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-md hover:bg-[#5738DB] cursor-pointer"
+                      >
+                        Choose from Files
+                      </button>
+                      <input
+                        ref={replaceVideoInputRef}
+                        type="file"
+                        accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
+                        onChange={(e) => void handleReplaceVideoFromFiles(e)}
+                        className="hidden"
+                      />
+                    </div>
+                  )}
                   {videoCodecInfo?.isHevc && (
                     <p className="text-[11px] leading-snug text-white/55">
                       Tip: In camera settings, turn off “High efficiency videos” for instant preview next time.

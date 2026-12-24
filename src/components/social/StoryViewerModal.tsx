@@ -6,6 +6,8 @@ import {
   Globe,
   Pause,
   Play,
+  PlusCircle,
+  Repeat2,
   Send,
   Trash2,
   Users,
@@ -14,10 +16,13 @@ import {
 import type { ImageStatus, StatusGroup, StatusViewerEntry } from '../../types';
 import {
   buildStoryReplyChatMessage,
+  computeNextStoryCursor,
   formatRelativeTime,
   getCloudinaryVideoPosterUrl,
   getPlayableVideoUrl,
+  isUserMentionedInText,
   isVideoPostMedia,
+  resolveStorySwipeAction,
   STORY_AUTO_ADVANCE_MS,
   STORY_QUICK_REACTIONS,
 } from '../../utils/socialFeedLogic';
@@ -30,25 +35,42 @@ import { PostMusicPill } from './PostMusicPill';
 
 interface StoryViewerModalProps {
   group: StatusGroup;
+  groups?: StatusGroup[];
   selfUid?: string;
+  selfUsername?: string;
   onClose: () => void;
   onRecordView: (status: ImageStatus) => void;
   onDeleteStatus: (status: ImageStatus) => Promise<void>;
   onLoadViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
   onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
+  onRepostStatusToStory?: (status: ImageStatus) => Promise<void> | void;
+  onRepostStatusToFeed?: (status: ImageStatus) => Promise<void> | void;
   onMentionClick?: (username: string) => void;
 }
 
 export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   group,
+  groups,
   selfUid,
+  selfUsername,
   onClose,
   onRecordView,
   onDeleteStatus,
   onLoadViewers,
   onReplyToStatus,
+  onRepostStatusToStory,
+  onRepostStatusToFeed,
   onMentionClick,
 }) => {
+  const allGroups = groups && groups.length > 0 ? groups : [group];
+  const [activeAuthorUid, setActiveAuthorUid] = useState(group.authorUid);
+  const resolvedGroupIndex = Math.max(
+    0,
+    allGroups.findIndex((g) => g.authorUid === activeAuthorUid),
+  );
+  const activeGroup = allGroups[resolvedGroupIndex] ?? group;
+  const groupLengths = allGroups.map((g) => g.statuses.length);
+
   const [index, setIndex] = useState(0);
   const [loadedStatusId, setLoadedStatusId] = useState<string | null>(null);
   const statusImgRef = useRef<HTMLImageElement | null>(null);
@@ -64,19 +86,95 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [progress, setProgress] = useState(0);
   const [manualPaused, setManualPaused] = useState(false);
   const [holdingPause, setHoldingPause] = useState(false);
+  const [appHidden, setAppHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden,
+  );
   const [replyFocused, setReplyFocused] = useState(false);
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [repostingKey, setRepostingKey] = useState<'story' | 'feed' | null>(null);
   const [sentFeedback, setSentFeedback] = useState<string | null>(null);
   const [floatingEmoji, setFloatingEmoji] = useState<{ emoji: string; key: number } | null>(null);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
 
   const holdTimerRef = useRef<number | null>(null);
   const didHoldRef = useRef(false);
+  const pointerStartRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    time: number;
+    isHorizontal: boolean;
+  } | null>(null);
   const lastTickRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const historyPushedRef = useRef(false);
+  const manualClosingRef = useRef(false);
 
-  const safeIndex = Math.max(0, Math.min(group.statuses.length - 1, index));
-  const current = group.statuses[safeIndex];
+  const requestClose = useCallback(() => {
+    if (manualClosingRef.current) return;
+    manualClosingRef.current = true;
+    if (
+      historyPushedRef.current &&
+      typeof window !== 'undefined' &&
+      (window.history.state as { __mastiloopStory?: boolean } | null)?.__mastiloopStory
+    ) {
+      historyPushedRef.current = false;
+      window.history.back();
+    }
+    onClose();
+  }, [onClose]);
+
+  // Keep browser/hardware Back inside story viewer returning straight to Home
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!(window.history.state as { __mastiloopStory?: boolean } | null)?.__mastiloopStory) {
+      window.history.pushState({ __mastiloopStory: true }, '');
+      historyPushedRef.current = true;
+    }
+    const handlePopState = () => {
+      if (manualClosingRef.current) return;
+      historyPushedRef.current = false;
+      manualClosingRef.current = true;
+      onClose();
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [onClose]);
+
+  // Immediately pause story timer, video & song when app is minimized or hidden
+  useEffect(() => {
+    const handleVisibility = () => {
+      const hidden = Boolean(document.hidden);
+      setAppHidden(hidden);
+      if (hidden) {
+        statusVideoRef.current?.pause();
+      }
+    };
+    const forcePause = () => {
+      setAppHidden(true);
+      statusVideoRef.current?.pause();
+    };
+    const handlePageShow = () => {
+      setAppHidden(Boolean(document.hidden));
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', forcePause);
+    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('freeze', forcePause);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', forcePause);
+      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('freeze', forcePause);
+    };
+  }, []);
+
+  const safeIndex = Math.max(0, Math.min(activeGroup.statuses.length - 1, index));
+  const current = activeGroup.statuses[safeIndex];
   const isOwner = Boolean(selfUid && current?.authorUid === selfUid);
   const isVideoStory = isVideoPostMedia(current?.imageUrl, current?.storagePath);
   const imgLoaded = Boolean(current?.id && loadedStatusId === current.id);
@@ -94,28 +192,73 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       : STORY_AUTO_ADVANCE_MS;
 
   const isPaused =
+    appHidden ||
     manualPaused ||
     holdingPause ||
+    isDragging ||
     showViewers ||
     replyFocused ||
     Boolean(replyDraft.trim()) ||
     !imgLoaded;
 
+  const jumpToGroup = useCallback(
+    (nextGroupIndex: number, nextSlideIndex = 0) => {
+      const targetGroup = allGroups[nextGroupIndex];
+      if (!targetGroup) {
+        requestClose();
+        return;
+      }
+      setActiveAuthorUid(targetGroup.authorUid);
+      setIndex(Math.max(0, Math.min(targetGroup.statuses.length - 1, nextSlideIndex)));
+      setProgress(0);
+    },
+    [allGroups, requestClose],
+  );
+
   const goNext = useCallback(() => {
-    if (safeIndex < group.statuses.length - 1) {
-      setIndex((i) => Math.min(group.statuses.length - 1, i + 1));
-    } else {
-      onClose();
+    const next = computeNextStoryCursor(groupLengths, resolvedGroupIndex, safeIndex, 'next');
+    if (!next) {
+      requestClose();
+      return;
     }
-  }, [group.statuses.length, onClose, safeIndex]);
+    if (next.groupIndex !== resolvedGroupIndex) {
+      jumpToGroup(next.groupIndex, next.slideIndex);
+    } else {
+      setIndex(next.slideIndex);
+    }
+  }, [groupLengths, jumpToGroup, requestClose, resolvedGroupIndex, safeIndex]);
 
   const goPrev = useCallback(() => {
-    if (safeIndex > 0) {
-      setIndex((i) => Math.max(0, i - 1));
+    const prev = computeNextStoryCursor(groupLengths, resolvedGroupIndex, safeIndex, 'prev');
+    if (!prev) {
+      setProgress(0);
+      return;
+    }
+    if (prev.groupIndex !== resolvedGroupIndex) {
+      jumpToGroup(prev.groupIndex, prev.slideIndex);
+    } else if (prev.slideIndex !== safeIndex) {
+      setIndex(prev.slideIndex);
     } else {
       setProgress(0);
     }
-  }, [safeIndex]);
+  }, [groupLengths, jumpToGroup, resolvedGroupIndex, safeIndex]);
+
+  const goNextGroup = useCallback(() => {
+    if (resolvedGroupIndex < allGroups.length - 1) {
+      jumpToGroup(resolvedGroupIndex + 1, 0);
+    } else {
+      requestClose();
+    }
+  }, [allGroups.length, jumpToGroup, requestClose, resolvedGroupIndex]);
+
+  const goPrevGroup = useCallback(() => {
+    if (resolvedGroupIndex > 0) {
+      jumpToGroup(resolvedGroupIndex - 1, 0);
+    } else {
+      setIndex(0);
+      setProgress(0);
+    }
+  }, [jumpToGroup, resolvedGroupIndex]);
 
   useEffect(() => {
     setShowViewers(false);
@@ -201,7 +344,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         return;
       }
       if (event.key === 'Escape') {
-        onClose();
+        requestClose();
       } else if (event.key === 'ArrowRight') {
         goNext();
       } else if (event.key === 'ArrowLeft') {
@@ -213,7 +356,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [goNext, goPrev, onClose, replyFocused]);
+  }, [goNext, goPrev, requestClose, replyFocused]);
 
   if (!current) return null;
 
@@ -243,9 +386,17 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setDeleting(true);
     try {
       await onDeleteStatus(current);
-      if (group.statuses.length <= 1) {
-        onClose();
-      } else if (safeIndex >= group.statuses.length - 1) {
+      if (activeGroup.statuses.length <= 1) {
+        if (allGroups.length > 1) {
+          if (resolvedGroupIndex < allGroups.length - 1) {
+            jumpToGroup(resolvedGroupIndex + 1, 0);
+          } else {
+            jumpToGroup(resolvedGroupIndex - 1, 0);
+          }
+        } else {
+          requestClose();
+        }
+      } else if (safeIndex >= activeGroup.statuses.length - 1) {
         setIndex(Math.max(0, safeIndex - 1));
       }
     } finally {
@@ -283,20 +434,97 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   };
 
-  const handleStagePointerDown = () => {
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (showViewers || replyFocused) return;
     didHoldRef.current = false;
-    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    pointerStartRef.current = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      time: Date.now(),
+      isHorizontal: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without pointer capture support
+    }
+    clearHoldTimer();
     holdTimerRef.current = window.setTimeout(() => {
+      if (pointerStartRef.current?.isHorizontal) return;
       didHoldRef.current = true;
       setHoldingPause(true);
     }, 180);
   };
 
-  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = pointerStartRef.current;
+    if (!start || start.id !== e.pointerId) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!start.isHorizontal) {
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        start.isHorizontal = true;
+        clearHoldTimer();
+        setHoldingPause(false);
+        setIsDragging(true);
+      }
     }
+    if (start.isHorizontal) {
+      // Elastic resistance at first/last friend edges
+      const atLeftEdge = dx > 0 && resolvedGroupIndex === 0;
+      const atRightEdge = dx < 0 && resolvedGroupIndex >= allGroups.length - 1;
+      const damped = atLeftEdge || atRightEdge ? dx * 0.25 : dx * 0.85;
+      setDragOffsetX(damped);
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    clearHoldTimer();
+    const start = pointerStartRef.current;
+    pointerStartRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+
+    if (start && start.id === e.pointerId) {
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      const elapsed = Date.now() - start.time;
+      const swipeAction = resolveStorySwipeAction(dx, dy, elapsed);
+      setIsDragging(false);
+      setDragOffsetX(0);
+      if (swipeAction === 'next_group') {
+        didHoldRef.current = false;
+        setHoldingPause(false);
+        goNextGroup();
+        return;
+      }
+      if (swipeAction === 'prev_group') {
+        didHoldRef.current = false;
+        setHoldingPause(false);
+        goPrevGroup();
+        return;
+      }
+      if (start.isHorizontal) {
+        return;
+      }
+    } else {
+      setIsDragging(false);
+      setDragOffsetX(0);
+    }
+
     if (holdingPause || didHoldRef.current) {
       setHoldingPause(false);
       didHoldRef.current = false;
@@ -313,30 +541,59 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   };
 
   const handleStagePointerCancel = () => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
+    clearHoldTimer();
+    pointerStartRef.current = null;
+    setIsDragging(false);
+    setDragOffsetX(0);
     setHoldingPause(false);
     didHoldRef.current = false;
   };
+
+  const hasPrevAny = safeIndex > 0 || resolvedGroupIndex > 0;
+  const hasNextAny =
+    safeIndex < activeGroup.statuses.length - 1 || resolvedGroupIndex < allGroups.length - 1;
+  const nextGroupPreview =
+    resolvedGroupIndex < allGroups.length - 1 ? allGroups[resolvedGroupIndex + 1] : null;
+  const prevGroupPreview = resolvedGroupIndex > 0 ? allGroups[resolvedGroupIndex - 1] : null;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black p-0 sm:bg-[#0E0B16]/90 sm:p-6 sm:backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label={`${group.authorName} status viewer`}
+      aria-label={`${activeGroup.authorName} status viewer`}
       data-testid="story-viewer-modal"
     >
-      <div className="relative h-dvh w-screen overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[840px] sm:w-full sm:max-w-[440px] sm:rounded-[24px] sm:border sm:border-white/15 sm:shadow-2xl">
+      <div
+        style={
+          dragOffsetX !== 0
+            ? {
+                transform: `translateX(${dragOffsetX}px) rotate(${dragOffsetX * 0.012}deg)`,
+                transition: isDragging ? 'none' : 'transform 220ms ease-out',
+              }
+            : { transition: 'transform 220ms ease-out' }
+        }
+        className="relative h-dvh w-screen overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[840px] sm:w-full sm:max-w-[440px] sm:rounded-[24px] sm:border sm:border-white/15 sm:shadow-2xl"
+      >
+        {/* Subtle edge peek hint while dragging horizontally between friends */}
+        {isDragging && dragOffsetX < -24 && nextGroupPreview && (
+          <div className="pointer-events-none absolute right-3 top-1/2 z-30 -translate-y-1/2 rounded-full bg-black/70 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md">
+            Next: {nextGroupPreview.authorName}
+          </div>
+        )}
+        {isDragging && dragOffsetX > 24 && prevGroupPreview && (
+          <div className="pointer-events-none absolute left-3 top-1/2 z-30 -translate-y-1/2 rounded-full bg-black/70 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md">
+            Prev: {prevGroupPreview.authorName}
+          </div>
+        )}
+
         {/* Full-size background image or video */}
         <div
           onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
           onPointerCancel={handleStagePointerCancel}
-          onPointerLeave={handleStagePointerCancel}
-          className="absolute inset-0 bg-black select-none touch-manipulation"
+          className="absolute inset-0 bg-black select-none touch-pan-y"
         >
           {!imgLoaded && (
             <div className="absolute inset-0 animate-pulse bg-white/10" />
@@ -375,7 +632,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             <img
               ref={statusImgRef}
               src={current.imageUrl}
-              alt={statusCleanCaption || `${group.authorName} status`}
+              alt={statusCleanCaption || `${activeGroup.authorName} status`}
               referrerPolicy="no-referrer"
               draggable={false}
               onLoad={() => setLoadedStatusId(current.id)}
@@ -417,7 +674,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         {/* Top overlay: animated progress segments + header */}
         <div className="absolute inset-x-0 top-0 z-20 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex gap-1.5 px-3 sm:px-4">
-            {group.statuses.map((st, i) => {
+            {activeGroup.statuses.map((st, i) => {
               const fillWidth =
                 i < safeIndex ? 100 : i === safeIndex ? Math.min(100, progress * 100) : 0;
               return (
@@ -437,16 +694,16 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           <div className="flex items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
             <div className="flex min-w-0 items-center gap-2.5">
               <Avatar
-                initials={group.authorInitials}
-                color={group.avatarColor}
-                photoUrl={group.authorPhotoURL}
+                initials={activeGroup.authorInitials}
+                color={activeGroup.avatarColor}
+                photoUrl={activeGroup.authorPhotoURL}
                 size="sm"
                 shape="circle"
-                alt={group.authorName}
+                alt={activeGroup.authorName}
               />
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-white drop-shadow-sm">
-                  {isOwner ? 'Your status' : group.authorName}
+                  {isOwner ? 'Your status' : activeGroup.authorName}
                 </p>
                 <p className="flex items-center gap-1.5 text-xs text-white/85 whitespace-nowrap drop-shadow-sm">
                   <span className="shrink-0">{formatRelativeTime(current.createdAtMs)}</span>
@@ -491,7 +748,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               )}
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="Close status viewer"
                 className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-xs hover:bg-black/65"
               >
@@ -501,8 +758,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           </div>
         </div>
 
-        {/* Desktop Prev / Next arrows */}
-        {safeIndex > 0 && (
+        {/* Desktop Prev / Next arrows across slides and friends */}
+        {hasPrevAny && (
           <button
             type="button"
             onClick={goPrev}
@@ -512,7 +769,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             <ChevronLeft className="h-5 w-5" />
           </button>
         )}
-        {safeIndex < group.statuses.length - 1 && (
+        {hasNextAny && (
           <button
             type="button"
             onClick={goNext}
@@ -625,7 +882,56 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               )}
             </div>
           ) : (
-            onReplyToStatus && (
+            <div className="space-y-2">
+              {isUserMentionedInText(statusCleanCaption, selfUsername) &&
+                (onRepostStatusToStory || onRepostStatusToFeed) && (
+                  <div
+                    className="flex flex-wrap items-center justify-center gap-2 pb-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {onRepostStatusToStory && (
+                      <button
+                        type="button"
+                        disabled={repostingKey !== null}
+                        onClick={async () => {
+                          setRepostingKey('story');
+                          try {
+                            await onRepostStatusToStory(current);
+                            flashFeedback('Added to your story!');
+                          } finally {
+                            setRepostingKey(null);
+                          }
+                        }}
+                        data-testid="add-mentioned-to-story"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-lg hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                      >
+                        <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        {repostingKey === 'story' ? 'Adding…' : 'Add to your story'}
+                      </button>
+                    )}
+                    {onRepostStatusToFeed && (
+                      <button
+                        type="button"
+                        disabled={repostingKey !== null}
+                        onClick={async () => {
+                          setRepostingKey('feed');
+                          try {
+                            await onRepostStatusToFeed(current);
+                            flashFeedback('Shared to your feed!');
+                          } finally {
+                            setRepostingKey(null);
+                          }
+                        }}
+                        data-testid="repost-mentioned-story-feed"
+                        className="keep-light-surface inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white/95 px-4 text-xs font-semibold text-[#201C2B] shadow-lg hover:bg-white disabled:opacity-60 cursor-pointer"
+                      >
+                        <Repeat2 className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                        {repostingKey === 'feed' ? 'Posting…' : 'Post to feed'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              {onReplyToStatus && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-1 px-1">
                   {STORY_QUICK_REACTIONS.map((emoji) => (
@@ -653,7 +959,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                     onFocus={() => setReplyFocused(true)}
                     onBlur={() => setReplyFocused(false)}
                     maxLength={240}
-                    placeholder={`Reply to ${group.authorName}…`}
+                    placeholder={`Reply to ${activeGroup.authorName}…`}
                     data-testid="story-reply-input"
                     className="min-h-[42px] min-w-0 flex-1 rounded-full border border-white/35 bg-black/45 px-4 text-sm text-white placeholder:text-white/70 backdrop-blur-md focus:border-white focus:outline-none"
                   />
@@ -670,7 +976,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   )}
                 </form>
               </div>
-            )
+              )}
+            </div>
           )}
         </div>
       </div>

@@ -29,13 +29,19 @@ import {
   playTimerTickSound,
 } from '../../utils/soundEffects';
 import { GameArenaShell } from './GameArenaShell';
+import { HeadToHeadVictoryCard } from './HeadToHeadVictoryCard';
+import { LiveVersusBar } from './LiveVersusBar';
+import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
 
 interface WordScrambleGameProps {
   profile?: UserProfile;
   activeSession?: GameSessionRecord | null;
+  invitedSessions?: GameSessionRecord[];
   selfUid?: string;
   friendOpponent?: Person | null;
   onBack: () => void;
+  onRematch?: () => void;
+  onPlaySolo?: () => void;
   onComplete: (badgeTitle: string, correctCount: number, total: number) => void;
 }
 
@@ -44,9 +50,12 @@ const TOTAL_SEC = 25;
 export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
   profile,
   activeSession = null,
+  invitedSessions = [],
   selfUid,
   friendOpponent = null,
   onBack,
+  onRematch,
+  onPlaySolo,
   onComplete,
 }) => {
   const [index, setIndex] = useState(0);
@@ -68,8 +77,29 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isLiveSession = Boolean(activeSession && selfUid);
+  const isWaitingOrClosed = Boolean(
+    isLiveSession && activeSession && activeSession.status !== 'active',
+  );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
   const currentRound = WORD_SCRAMBLE_ROUNDS[index];
+
+  const sessionStartKey = activeSession ? `${activeSession.id}:${activeSession.status}` : 'solo';
+  useEffect(() => {
+    if (!activeSession || activeSession.status !== 'active') return;
+    setIndex(0);
+    setGuess('');
+    setHintShown(false);
+    setRoundState('playing');
+    setScore(0);
+    setCorrectCount(0);
+    setStreak(0);
+    setBestStreak(0);
+    setShuffleSeed(0);
+    setFinished(false);
+    setTimeLeft(TOTAL_SEC);
+    lastTickRef.current = TOTAL_SEC;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionStartKey]);
 
   const scrambledLetters = useMemo(
     () => scrambleWord(currentRound.word, index + shuffleSeed).split(''),
@@ -118,7 +148,7 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
   }, [index, finished]);
 
   useEffect(() => {
-    if (finished || roundState !== 'playing') return;
+    if (finished || roundState !== 'playing' || isWaitingOrClosed) return;
     const timer = window.setInterval(() => {
       setTimeLeft((prev) => {
         const next = Math.max(0, Number((prev - 0.1).toFixed(1)));
@@ -131,10 +161,10 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
       });
     }, 100);
     return () => window.clearInterval(timer);
-  }, [finished, roundState, index]);
+  }, [finished, roundState, index, isWaitingOrClosed]);
 
   useEffect(() => {
-    if (finished || roundState !== 'playing' || timeLeft > 0) return;
+    if (finished || roundState !== 'playing' || isWaitingOrClosed || timeLeft > 0) return;
     setRoundState('missed');
     setStreak(0);
     playQuizWrongSound();
@@ -248,6 +278,32 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
       ? `Playing with ${friendOpponent.name}`
       : 'Unscramble fast';
 
+  if (isWaitingOrClosed && activeSession && selfUid) {
+    return (
+      <GameArenaShell
+        title="Word Scramble"
+        subtitle={
+          activeSession.status === 'invited'
+            ? `Waiting for ${opponentHud?.name || 'friend'}…`
+            : 'Match lobby'
+        }
+        accent="purple"
+        selfPlayer={selfHud}
+        opponentPlayer={opponentHud}
+        onExit={onBack}
+      >
+        <MultiplayerLobbyOverlay
+          session={activeSession}
+          selfUid={selfUid}
+          invitedSessions={invitedSessions}
+          onCancel={onBack}
+          onRematch={onRematch}
+          onPlaySolo={onPlaySolo}
+        />
+      </GameArenaShell>
+    );
+  }
+
   if (finished) {
     const matchWinner =
       isLiveSession && activeSession
@@ -310,14 +366,33 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
             </div>
           </div>
 
+          {isLiveSession && activeSession && opponentHud && (
+            <HeadToHeadVictoryCard
+              selfName={selfHud.name}
+              selfInitials={selfHud.initials}
+              selfColor={selfHud.color}
+              selfPhotoURL={selfHud.photoURL}
+              selfScore={selfHud.score}
+              opponentName={opponentHud.name}
+              opponentInitials={opponentHud.initials}
+              opponentColor={opponentHud.color}
+              opponentPhotoURL={opponentHud.photoURL}
+              opponentScore={opponentHud.score}
+              opponentFinished={
+                (isHost ? activeSession.guestProgress : activeSession.hostProgress) >=
+                WORD_SCRAMBLE_ROUNDS.length
+              }
+            />
+          )}
+
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
             <button
               type="button"
-              onClick={handleRestart}
+              onClick={isLiveSession && onRematch ? onRematch : handleRestart}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#FFC857] px-6 py-2.5 text-[15px] font-bold text-[#201C2B] hover:bg-[#FFD475]"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              Play again
+              {isLiveSession && onRematch ? 'Rematch' : 'Play again'}
             </button>
             <button
               type="button"
@@ -346,6 +421,24 @@ export const WordScrambleGame: React.FC<WordScrambleGameProps> = ({
       onExit={onBack}
     >
       <div className="mx-auto w-full max-w-2xl space-y-5">
+        {isLiveSession && activeSession && opponentHud && (
+          <LiveVersusBar
+            selfName={selfHud.name}
+            selfInitials={selfHud.initials}
+            selfColor={selfHud.color}
+            selfPhotoURL={selfHud.photoURL}
+            selfScore={selfHud.score}
+            selfProgress={index + (roundState !== 'playing' ? 1 : 0)}
+            opponentName={opponentHud.name}
+            opponentInitials={opponentHud.initials}
+            opponentColor={opponentHud.color}
+            opponentPhotoURL={opponentHud.photoURL}
+            opponentScore={opponentHud.score}
+            opponentProgress={isHost ? activeSession.guestProgress : activeSession.hostProgress}
+            totalSteps={WORD_SCRAMBLE_ROUNDS.length}
+            accent="purple"
+          />
+        )}
         <div
           key={currentRound.id}
           className="game-flip-in relative rounded-[26px] border border-white/15 bg-white/[0.08] p-5 backdrop-blur-xl sm:p-7 space-y-5"

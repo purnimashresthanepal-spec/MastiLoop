@@ -1,19 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AtSign,
   Bookmark,
   Check,
   Edit3,
-  Film,
   Flag,
   Globe,
   Heart,
   ImagePlus,
   MessageCircle,
+  PlusCircle,
+  Repeat2,
   Send,
   Trash2,
   Users,
-  X,
 } from 'lucide-react';
 import type {
   Person,
@@ -22,7 +21,11 @@ import type {
   SocialPost,
   UserProfile,
 } from '../../types';
-import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
+import {
+  compressImageFileToBlob,
+  materializeVideoFileForMobile,
+  type ProcessedImageResult,
+} from '../../services/storageMediaService';
 import { subscribeToPostComments } from '../../services/socialService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
 import {
@@ -30,6 +33,10 @@ import {
   formatRelativeTime,
   getCloudinaryVideoPosterUrl,
   getPlayableVideoUrl,
+  getTextPostBackgroundId,
+  getTextPostBackgroundPreset,
+  isTextOnlyPost,
+  isUserMentionedInText,
   isVideoPostMedia,
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
@@ -40,17 +47,14 @@ import {
 } from '../../utils/socialFeedLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
-import {
-  extractMentionUsernames,
-  parseTextWithMentions,
-  toggleMentionInCaption,
-} from '../../utils/notificationLogic';
+import { parseTextWithMentions } from '../../utils/notificationLogic';
 import {
   loadUserAppSettings,
   subscribeUserAppSettings,
   type UserAppSettings,
 } from '../../utils/userSettings';
 import { Avatar } from '../Avatar';
+import { CreateTextPostModal } from './CreateTextPostModal';
 import { FbStoryEditor } from './FbStoryEditor';
 import { FeedVideoPlayer } from './FeedVideoPlayer';
 import { PostMusicPill } from './PostMusicPill';
@@ -78,6 +82,8 @@ interface SocialFeedSectionProps {
     thumbnailImage?: ProcessedImageResult | null;
     caption: string;
     visibility: PostVisibility;
+    textOnly?: boolean;
+    backgroundId?: string;
   }) => Promise<void>;
   onUpdatePost: (postId: string, caption: string, visibility: PostVisibility) => Promise<void>;
   onDeletePost: (post: SocialPost) => Promise<void>;
@@ -89,6 +95,8 @@ interface SocialFeedSectionProps {
   onOpenReels?: () => void;
   onMentionClick?: (username: string) => void;
   onMessagePerson?: (person: Person) => void;
+  onRepostPost?: (post: SocialPost) => Promise<void> | void;
+  onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
 }
 
 export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
@@ -115,15 +123,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onOpenReels,
   onMentionClick,
   onMessagePerson,
+  onRepostPost,
+  onSharePostToStory,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const localVideoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Composer state
   const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
   const [captionDraft, setCaptionDraft] = useState('');
-  const [showTagPicker, setShowTagPicker] = useState(false);
-  const [tagQuery, setTagQuery] = useState('');
+  const [textComposerOpen, setTextComposerOpen] = useState(false);
+  const [repostBusyKey, setRepostBusyKey] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<PostVisibility>(
     () => loadUserAppSettings().defaultPostVisibility,
   );
@@ -141,6 +152,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   } | null>(null);
   const [composerBusy, setComposerBusy] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [composerVideoReadFailed, setComposerVideoReadFailed] = useState(false);
   const activeVideoUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -327,31 +339,52 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
       /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(file.name);
     if (looksLikeVideo) {
       if (file.size === 0) {
+        input.value = '';
+        setComposerVideoReadFailed(false);
         setComposerError('Selected video appears empty. Please try another clip.');
         return;
       }
       if (file.size > MAX_POST_VIDEO_BYTES) {
+        input.value = '';
+        setComposerVideoReadFailed(false);
         setComposerError(
           'Video is too large (max 50 MB). Please choose a shorter or compressed clip.',
         );
         return;
       }
       setComposerError(null);
-      clearVideoEditor(true);
-      const previewUrl = URL.createObjectURL(file);
-      activeVideoUrlRef.current = previewUrl;
-      setEditorSource(null);
-      setEditorVideoSource({ file, previewUrl });
+      setComposerVideoReadFailed(false);
+      setComposerBusy(true);
+      try {
+        const snapped = await materializeVideoFileForMobile(file);
+        if (snapped.readError) {
+          URL.revokeObjectURL(snapped.previewUrl);
+          setComposerVideoReadFailed(true);
+          setComposerError(
+            `Could not read this video (${snapped.readError}). It may be cloud-only in your gallery. Save it to phone storage or tap "Choose from Files" below.`,
+          );
+          return;
+        }
+        clearVideoEditor(true);
+        activeVideoUrlRef.current = snapped.previewUrl;
+        setEditorSource(null);
+        setEditorVideoSource({ file: snapped.file, previewUrl: snapped.previewUrl });
+      } finally {
+        input.value = '';
+        setComposerBusy(false);
+      }
       return;
     }
 
     const check = validateImageFileCandidate(file);
     if (!check.valid) {
       input.value = '';
+      setComposerVideoReadFailed(false);
       setComposerError(check.error || 'Please choose a JPG, PNG, WebP image, or short video.');
       return;
     }
     setComposerError(null);
+    setComposerVideoReadFailed(false);
     setComposerBusy(true);
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.POST_MAX_DIM);
@@ -407,58 +440,27 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             shape="circle"
             alt={profile.displayName}
           />
-          <label htmlFor="social-post-caption" className="sr-only">
-            What’s happening today?
-          </label>
-          <input
-            id="social-post-caption"
-            type="text"
-            maxLength={SOCIAL_LIMITS.POST_CAPTION_MAX}
-            value={captionDraft}
-            onChange={(e) => {
-              setCaptionDraft(e.target.value);
-              if (composerError) setComposerError(null);
-            }}
-            placeholder="Share a moment…"
-            data-testid="post-caption-input"
-            className="min-h-[46px] min-w-0 flex-1 rounded-full border border-[#E7E3F3] bg-[#F8F7FC] px-3.5 sm:px-4 text-base sm:text-sm text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-          />
           <button
             type="button"
-            onClick={() => setShowTagPicker((prev) => !prev)}
-            disabled={composerBusy}
-            aria-label="Tag friends"
-            title="Tag friends (@mention)"
-            data-testid="post-tag-picker"
-            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-60 ${
-              showTagPicker || extractMentionUsernames(captionDraft).length > 0
-                ? 'border-[#6C4CF1] bg-[#6C4CF1] text-white'
-                : 'border-[#DDD7EE] bg-[#F8F7FC] text-[#6C4CF1] hover:bg-[#F3F0FF]'
-            }`}
+            onClick={() => {
+              if (composerError) setComposerError(null);
+              setTextComposerOpen(true);
+            }}
+            data-testid="post-caption-input"
+            className="min-h-[46px] min-w-0 flex-1 rounded-full border border-[#E7E3F3] bg-[#F8F7FC] px-3.5 sm:px-4 text-left text-sm text-[#716D7D] hover:border-[#6C4CF1]/60 hover:bg-[#F3F0FF] transition cursor-pointer truncate"
           >
-            <AtSign className="h-5 w-5" aria-hidden="true" />
+            {captionDraft.trim() || 'Share a moment…'}
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={composerBusy}
-            aria-label="Choose a photo to post"
-            title="Add photo"
+            aria-label="Choose a photo or video to post"
+            title="Add photo or video"
             data-testid="post-image-picker"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-60"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#6C4CF1] hover:bg-[#F3F0FF] disabled:opacity-60 cursor-pointer"
           >
             <ImagePlus className="h-5 w-5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => videoFileInputRef.current?.click()}
-            disabled={composerBusy}
-            aria-label="Upload video from gallery"
-            title="Upload video"
-            data-testid="post-video-picker"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] text-[#D94A4F] hover:bg-[#FFF0F0] disabled:opacity-60"
-          >
-            <Film className="h-5 w-5" aria-hidden="true" />
           </button>
           <input
             ref={fileInputRef}
@@ -484,84 +486,66 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             aria-label="Upload video from gallery"
             data-testid="post-video-file-input"
           />
+          <input
+            ref={localVideoFileInputRef}
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+            onClick={(e) => {
+              e.currentTarget.value = '';
+            }}
+            onChange={(e) => void handleSelectPostMedia(e)}
+            className="hidden"
+            aria-label="Choose video from local Files"
+            data-testid="post-local-video-file-input"
+          />
         </div>
 
-        {showTagPicker && (() => {
-          const activeMentions = extractMentionUsernames(captionDraft);
-          const q = tagQuery.trim().toLowerCase().replace(/^@/, '');
-          const taggable = friends.filter((p) => {
-            const u = (p.username ?? '').toLowerCase();
-            if (!u || u.length < 3) return false;
-            if (!q) return true;
-            return u.includes(q) || p.name.toLowerCase().includes(q);
-          });
-          return (
-            <div className="space-y-2 rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-2.5">
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={tagQuery}
-                  onChange={(e) => setTagQuery(e.target.value)}
-                  placeholder="Search friends to tag (@username)…"
-                  className="flex-1 rounded-xl border border-[#DDD7EE] bg-white px-3 py-1.5 text-xs text-[#201C2B] placeholder:text-[#716D7D] focus:border-[#6C4CF1] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowTagPicker(false)}
-                  aria-label="Close tag picker"
-                  className="h-7 w-7 rounded-full text-[#716D7D] hover:bg-black/5 flex items-center justify-center"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              {taggable.length === 0 ? (
-                <p className="text-xs text-[#716D7D] px-1">
-                  {friends.length === 0
-                    ? 'Add friends to tag them in posts.'
-                    : 'No matching friends found.'}
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                  {taggable.slice(0, 20).map((person) => {
-                    const uname = (person.username ?? '').toLowerCase();
-                    const tagged = activeMentions.includes(uname);
-                    return (
-                      <button
-                        key={person.uid || person.id}
-                        type="button"
-                        onClick={() =>
-                          setCaptionDraft((prev) =>
-                            toggleMentionInCaption(prev, uname, SOCIAL_LIMITS.POST_CAPTION_MAX),
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
-                          tagged
-                            ? 'bg-[#6C4CF1] text-white'
-                            : 'bg-white border border-[#DDD7EE] text-[#201C2B] hover:border-[#6C4CF1]'
-                        }`}
-                      >
-                        <span>{person.name}</span>
-                        <span className={tagged ? 'text-white/80 text-[10.5px]' : 'text-[#716D7D] text-[10.5px]'}>
-                          @{uname}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })()}
-
         {composerError && (
-          <p
+          <div
             role="alert"
-            className="rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
           >
-            {composerError}
-          </p>
+            <span className="min-w-0 flex-1">{composerError}</span>
+            {composerVideoReadFailed && (
+              <button
+                type="button"
+                onClick={() => localVideoFileInputRef.current?.click()}
+                className="shrink-0 rounded-full bg-[#6C4CF1] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] cursor-pointer"
+              >
+                Choose from Files
+              </button>
+            )}
+          </div>
         )}
       </form>
+
+      {textComposerOpen && (
+        <CreateTextPostModal
+          profile={profile}
+          friends={friends}
+          initialText={captionDraft}
+          initialVisibility={visibility}
+          onClose={() => setTextComposerOpen(false)}
+          onPublishTextPost={async ({ caption, visibility: nextVisibility, backgroundId }) => {
+            await onCreatePost({
+              caption,
+              visibility: nextVisibility,
+              textOnly: true,
+              backgroundId,
+            });
+            setCaptionDraft('');
+            setVisibility(appSettings.defaultPostVisibility);
+          }}
+          onPickPhoto={(draft) => {
+            setCaptionDraft(draft);
+            window.setTimeout(() => fileInputRef.current?.click(), 40);
+          }}
+          onPickVideo={(draft) => {
+            setCaptionDraft(draft);
+            window.setTimeout(() => videoFileInputRef.current?.click(), 40);
+          }}
+        />
+      )}
 
       {(editorSource || editorVideoSource) && (
         <FbStoryEditor
@@ -572,6 +556,13 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           taggablePeople={friends}
           visibility={visibility}
           onChangeVisibility={setVisibility}
+          onReplaceVideo={(next) => {
+            if (activeVideoUrlRef.current && activeVideoUrlRef.current !== next.previewUrl) {
+              URL.revokeObjectURL(activeVideoUrlRef.current);
+            }
+            activeVideoUrlRef.current = next.previewUrl;
+            setEditorVideoSource(next);
+          }}
           onCancel={() => {
             setEditorSource(null);
             clearVideoEditor(true);
@@ -802,8 +793,82 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Edge-to-edge Media */}
-                {isVideoPostMedia(post.imageUrl, post.storagePath) ? (
+                {/* Edge-to-edge Media or Text-Only Status Card */}
+                {isTextOnlyPost(post) ? (() => {
+                  const bgId = getTextPostBackgroundId(post);
+                  const bgPreset = getTextPostBackgroundPreset(bgId);
+                  const isColored = bgId !== 'plain' && Boolean(bgPreset.gradient);
+                  return (
+                    <div
+                      onDoubleClick={() => triggerDoubleTapLike(post)}
+                      onClick={() => handlePhotoTap(post)}
+                      style={isColored ? { background: bgPreset.gradient } : undefined}
+                      data-testid={`text-post-canvas-${post.id}`}
+                      className={`relative select-none cursor-pointer px-6 ${
+                        isColored
+                          ? 'flex min-h-[250px] sm:min-h-[300px] items-center justify-center py-10 text-center'
+                          : 'bg-transparent pt-1 pb-3'
+                      }`}
+                    >
+                      <p
+                        className={`whitespace-pre-wrap break-words ${
+                          isColored
+                            ? 'text-[22px] sm:text-[26px] font-bold leading-snug text-white drop-shadow-sm'
+                            : 'text-[17px] sm:text-[18px] font-normal leading-relaxed text-[#201C2B]'
+                        }`}
+                      >
+                        {parseTextWithMentions(cleanCaption).map((seg, idx) =>
+                          seg.type === 'mention' && seg.username ? (
+                            <button
+                              key={`${seg.username}-${idx}`}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMentionClick?.(seg.username!);
+                              }}
+                              className={`font-semibold hover:underline cursor-pointer ${
+                                isColored ? 'text-white underline decoration-white/60' : 'text-[#6C4CF1]'
+                              }`}
+                            >
+                              {seg.value}
+                            </button>
+                          ) : (
+                            <React.Fragment key={idx}>{seg.value}</React.Fragment>
+                          ),
+                        )}
+                      </p>
+                      {heartBurst?.postId === post.id && (
+                        <span
+                          key={heartBurst.key}
+                          aria-hidden="true"
+                          className="ig-heart-burst pointer-events-none absolute left-1/2 top-1/2 z-20"
+                        >
+                          <Heart className="h-24 w-24 fill-[#FF3040] text-white drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]" />
+                        </span>
+                      )}
+                      {postMusicLabel && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={
+                            isColored
+                              ? `absolute bottom-3 left-3 right-3 z-10 flex ${
+                                  hideMusicDetails ? 'justify-end' : 'justify-start'
+                                }`
+                              : 'mt-3 flex justify-start'
+                          }
+                        >
+                          <PostMusicPill
+                            label={postMusicLabel}
+                            autoPlay={activeAudioPostId === post.id && !playingVideoPostId}
+                            volume={Math.max(0, Math.min(1, postMusicVolume / 100))}
+                            muted={postMusicVolume === 0}
+                            compactHidden={hideMusicDetails}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : isVideoPostMedia(post.imageUrl, post.storagePath) ? (
                   <FeedVideoPlayer
                     postId={post.id}
                     src={getPlayableVideoUrl(post.imageUrl)}
@@ -962,6 +1027,60 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     </button>
                   </div>
 
+                  {/* Mentioned user quick Repost / Add to story strip */}
+                  {!isOwner &&
+                    isUserMentionedInText(cleanCaption, profile.username) &&
+                    (onRepostPost || onSharePostToStory) && (
+                      <div
+                        data-testid={`mention-repost-bar-${post.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DDD7EE] bg-[#F3F0FF] px-3 py-2"
+                      >
+                        <span className="text-xs font-semibold text-[#5738DB]">
+                          You were mentioned in this post
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {onRepostPost && (
+                            <button
+                              type="button"
+                              disabled={repostBusyKey !== null}
+                              onClick={async () => {
+                                setRepostBusyKey(`post:${post.id}`);
+                                try {
+                                  await onRepostPost(post);
+                                } finally {
+                                  setRepostBusyKey(null);
+                                }
+                              }}
+                              data-testid={`repost-post-${post.id}`}
+                              className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                            >
+                              <Repeat2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              {repostBusyKey === `post:${post.id}` ? 'Posting…' : 'Repost'}
+                            </button>
+                          )}
+                          {onSharePostToStory && !isTextOnlyPost(post) && (
+                            <button
+                              type="button"
+                              disabled={repostBusyKey !== null}
+                              onClick={async () => {
+                                setRepostBusyKey(`story:${post.id}`);
+                                try {
+                                  await onSharePostToStory(post);
+                                } finally {
+                                  setRepostBusyKey(null);
+                                }
+                              }}
+                              data-testid={`share-post-story-${post.id}`}
+                              className="keep-light-surface inline-flex min-h-[30px] items-center gap-1 rounded-full border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#201C2B] hover:bg-[#FAF9FE] disabled:opacity-60 cursor-pointer"
+                            >
+                              <PlusCircle className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
+                              {repostBusyKey === `story:${post.id}` ? 'Adding…' : 'Add to story'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                   {/* Caption or Inline Edit */}
                   {editingPostId === post.id ? (
                     <div className="space-y-2.5 rounded-2xl border border-[#DDD7EE] bg-[#F8F7FC] p-3">
@@ -1020,7 +1139,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       </div>
                     </div>
                   ) : (
-                    cleanCaption && (
+                    cleanCaption && !isTextOnlyPost(post) && (
                       <p className="text-[13.5px] leading-snug text-[#201C2B] break-words">
                         <span className="mr-1.5 font-semibold text-[#201C2B]">
                           {authorHandle}

@@ -1,7 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { Person, PostVisibility, StatusGroup, UserProfile } from '../../types';
-import { compressImageFileToBlob, type ProcessedImageResult } from '../../services/storageMediaService';
+import {
+  compressImageFileToBlob,
+  materializeVideoFileForMobile,
+  type ProcessedImageResult,
+} from '../../services/storageMediaService';
 import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { MAX_POST_VIDEO_BYTES, SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
@@ -32,8 +36,10 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   onPublishStatus,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localVideoInputRef = useRef<HTMLInputElement | null>(null);
   const [visibility, setVisibility] = useState<PostVisibility>('public');
   const [error, setError] = useState<string | null>(null);
+  const [videoReadFailed, setVideoReadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
   const [editorVideoSource, setEditorVideoSource] = useState<{
@@ -57,32 +63,59 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   };
 
   const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
 
     const looksLikeVideo =
       file.type.startsWith('video/') ||
-      (!file.type && /\.(mp4|mov|webm|m4v|3gp|mkv)$/i.test(file.name));
+      /\.(mp4|mov|webm|m4v|3gp|ogg|mkv)$/i.test(file.name);
 
     if (looksLikeVideo) {
+      if (file.size === 0) {
+        input.value = '';
+        setVideoReadFailed(false);
+        setError('Selected video appears empty. Please try another clip.');
+        return;
+      }
       if (file.size > MAX_POST_VIDEO_BYTES) {
+        input.value = '';
+        setVideoReadFailed(false);
         setError('Please pick a video under 50 MB for your story.');
         return;
       }
       setError(null);
-      const previewUrl = URL.createObjectURL(file);
-      clearVideoSource(true);
-      setEditorSource(null);
-      setEditorVideoSource({ file, previewUrl });
+      setVideoReadFailed(false);
+      setBusy(true);
+      try {
+        const snapped = await materializeVideoFileForMobile(file);
+        if (snapped.readError) {
+          URL.revokeObjectURL(snapped.previewUrl);
+          setVideoReadFailed(true);
+          setError(
+            `Could not read this video (${snapped.readError}). It may be cloud-only in your gallery. Save it to phone storage or tap "Choose from Files" below.`,
+          );
+          return;
+        }
+        clearVideoSource(true);
+        setEditorSource(null);
+        setEditorVideoSource({ file: snapped.file, previewUrl: snapped.previewUrl });
+      } finally {
+        input.value = '';
+        setBusy(false);
+      }
       return;
     }
 
     const validation = validateImageFileCandidate(file);
     if (!validation.valid) {
+      input.value = '';
+      setVideoReadFailed(false);
       setError(validation.error || 'Please choose a photo or video.');
       return;
     }
     setError(null);
+    setVideoReadFailed(false);
     setBusy(true);
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.STATUS_MAX_DIM);
@@ -91,6 +124,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process this image.');
     } finally {
+      input.value = '';
       setBusy(false);
     }
   };
@@ -98,6 +132,18 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   return (
     <section aria-label="Stories" className="space-y-2">
       {/* Always-mounted file input so tapping Your status opens mobile gallery for both photo & video */}
+      <input
+        ref={localVideoInputRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+        onClick={(e) => {
+          e.currentTarget.value = '';
+        }}
+        onChange={(e) => void handleSelectFile(e)}
+        className="hidden"
+        aria-label="Choose story video from local Files"
+        data-testid="status-local-video-input"
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -182,12 +228,21 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
       </div>
 
       {error && (
-        <p
+        <div
           role="alert"
-          className="rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
         >
-          {error}
-        </p>
+          <span className="min-w-0 flex-1">{error}</span>
+          {videoReadFailed && (
+            <button
+              type="button"
+              onClick={() => localVideoInputRef.current?.click()}
+              className="shrink-0 rounded-full bg-[#6C4CF1] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] cursor-pointer"
+            >
+              Choose from Files
+            </button>
+          )}
+        </div>
       )}
 
       {(editorSource || editorVideoSource) && (
@@ -198,6 +253,14 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           taggablePeople={taggablePeople}
           visibility={visibility}
           onChangeVisibility={setVisibility}
+          onReplaceVideo={(next) => {
+            setEditorVideoSource((prev) => {
+              if (prev && prev.previewUrl !== next.previewUrl) {
+                URL.revokeObjectURL(prev.previewUrl);
+              }
+              return next;
+            });
+          }}
           onCancel={() => {
             setEditorSource(null);
             clearVideoSource(true);

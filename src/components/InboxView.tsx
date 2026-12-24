@@ -21,10 +21,14 @@ import {
   Paperclip,
   Pencil,
   Phone,
+  PhoneIncoming,
   PhoneMissed,
+  PhoneOutgoing,
   Play,
   Plus,
+  PlusCircle,
   RefreshCw,
+  Repeat2,
   Search,
   Send,
   ShieldAlert,
@@ -131,7 +135,9 @@ interface InboxViewProps {
   onBlockPersonById: (personId: string, personName: string) => void;
   onReportPersonById: (personId: string, personName: string) => void;
   onOpenProfile?: () => void;
-  onOpenSharedLink?: (target: { postId: string; isReel: boolean }) => void;
+  onOpenSharedLink?: (target: { postId: string; isReel: boolean; isStory?: boolean }) => void;
+  onRepostPost?: (post: SocialPost) => Promise<void> | void;
+  onRepostStatusToStory?: (status: ImageStatus) => Promise<void> | void;
   socialPosts?: SocialPost[];
   socialStatuses?: ImageStatus[];
 }
@@ -169,9 +175,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
   onReportPersonById,
   onOpenProfile,
   onOpenSharedLink,
+  onRepostPost,
+  onRepostStatusToStory,
   socialPosts = [],
   socialStatuses = [],
 }) => {
+  const [chatRepostBusyId, setChatRepostBusyId] = useState<string | null>(null);
   const streak = useMemo(() => getStreakSnapshot(profile.streak), [profile.streak]);
   const animalBuddy = useMemo(
     () => pickCuteAnimalBuddy(profile.username || profile.displayName || profile.country),
@@ -1323,21 +1332,21 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         : durationLabel || 'Call ended';
                       const outgoingMissed = isSelf && isMissedCall;
                       const bubbleSurface = isSelf
-                        ? 'bg-[#6C4CF1] text-white rounded-tr-[6px] shadow-[0_3px_12px_rgba(108,76,241,0.28)] hover:bg-[#5E3FE6]'
-                        : 'bg-[#F3F0FF] text-[#201C2B] border border-[#E2DAF8] rounded-tl-[6px] shadow-[0_2px_8px_rgba(32,28,43,0.06)] hover:bg-[#EAE4FF]';
+                        ? 'chat-bubble-self rounded-tr-[6px] hover:brightness-95'
+                        : 'chat-bubble-other border border-[#E7E3F3] rounded-tl-[6px] hover:brightness-[0.98]';
                       const iconBadgeClass = isSelf
                         ? outgoingMissed
                           ? 'bg-[#FF6B70] text-white'
-                          : 'bg-white/22 text-white'
+                          : 'bg-white/20 text-white'
                         : isMissedCall
-                          ? 'bg-[#FFE7E8] text-[#D93D43]'
-                          : 'bg-[#6C4CF1]/15 text-[#6C4CF1]';
-                      const subTextClass = isSelf ? 'text-white/80' : 'text-[#6D6680]';
-                      const timeTextClass = isSelf ? 'text-white/75' : 'text-[#7A748B]';
+                          ? 'bg-[#FFF0F0] text-[#D93D43]'
+                          : 'bg-[#F3F0FF] text-[#6C4CF1]';
+                      const subTextClass = isSelf ? 'chat-bubble-meta-self' : 'chat-bubble-meta-other';
+                      const timeTextClass = isSelf ? 'chat-bubble-meta-self' : 'chat-bubble-meta-other';
                       const titleClass = isSelf
                         ? 'text-white'
                         : isMissedCall
-                          ? 'text-[#C83238]'
+                          ? 'text-[#D93D43]'
                           : 'text-[#201C2B]';
                       return (
                         <div
@@ -1349,7 +1358,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             type="button"
                             onClick={() => onRequestDirectCall(activeConversation, callLog.mode)}
                             aria-label={`${callTitle} - tap to call back`}
-                            className={`group flex w-full max-w-[264px] items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition-all active:scale-[0.985] cursor-pointer ${bubbleSurface}`}
+                            className={`group flex w-full max-w-[268px] items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition-all active:scale-[0.985] cursor-pointer ${bubbleSurface}`}
                           >
                             <span
                               className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${iconBadgeClass}`}
@@ -1359,8 +1368,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                 <PhoneMissed className="h-[19px] w-[19px]" />
                               ) : callLog.mode === 'video' ? (
                                 <Video className="h-[19px] w-[19px]" />
+                              ) : isSelf ? (
+                                <PhoneOutgoing className="h-[18px] w-[18px]" />
                               ) : (
-                                <Phone className="h-[19px] w-[19px]" />
+                                <PhoneIncoming className="h-[18px] w-[18px]" />
                               )}
                             </span>
                             <div className="min-w-0 flex-1 pr-1">
@@ -1546,23 +1557,44 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                   );
                                 }
                                 if (sharedLink && msg.mediaType === 'image' && msg.mediaUrl) {
+                                  const matchedPost = !sharedLink.isStory
+                                    ? socialPosts.find((p) => p.id === sharedLink.postId)
+                                    : undefined;
+                                  const matchedStory = sharedLink.isStory
+                                    ? socialStatuses
+                                        .filter((s) => s.authorUid === sharedLink.postId)
+                                        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                                    : undefined;
+                                  const canRepostFromChat =
+                                    !isSelf &&
+                                    Boolean(
+                                      (matchedPost && onRepostPost) ||
+                                        (matchedStory && onRepostStatusToStory),
+                                    );
+                                  const busyToken = `${msg.id}:${sharedLink.postId}`;
                                   return (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (onOpenSharedLink) {
-                                          onOpenSharedLink({
+                                    <div className="block w-full max-w-[260px] overflow-hidden rounded-[10px] text-left">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onOpenSharedLink?.({
                                             postId: sharedLink.postId,
                                             isReel: sharedLink.isReel,
+                                            isStory: sharedLink.isStory,
                                           });
-                                        }
-                                      }}
-                                      className="block w-full max-w-[260px] overflow-hidden rounded-[10px] text-left focus:outline-none"
-                                    >
-                                      <div className="relative overflow-hidden rounded-[10px] bg-black">
+                                        }}
+                                        className="relative block w-full overflow-hidden rounded-[10px] bg-black focus:outline-none cursor-pointer"
+                                      >
                                         <img
                                           src={msg.mediaUrl}
-                                          alt={sharedLink.displayText || (sharedLink.isReel ? 'Shared Reel thumbnail' : 'Shared post thumbnail')}
+                                          alt={
+                                            sharedLink.displayText ||
+                                            (sharedLink.isStory
+                                              ? 'Mentioned story thumbnail'
+                                              : sharedLink.isReel
+                                                ? 'Shared Reel thumbnail'
+                                                : 'Shared post thumbnail')
+                                          }
                                           className="max-h-[260px] w-full object-cover"
                                         />
                                         {sharedLink.isReel && (
@@ -1575,26 +1607,76 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                             </span>
                                           </span>
                                         )}
-                                      </div>
-                                      <div className="px-2 pt-2 pb-1 space-y-1">
+                                      </button>
+                                      <div className="px-2 pt-2 pb-1 space-y-1.5">
                                         {sharedLink.displayText && (
                                           <p className="text-[13.5px] font-medium leading-snug break-words">
                                             {sharedLink.displayText}
                                           </p>
                                         )}
-                                        <div className="flex items-center justify-between gap-2">
-                                          <span
-                                            className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                              isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
-                                            }`}
-                                          >
-                                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                            {sharedLink.isReel ? 'Watch Reel' : 'Open post'}
-                                          </span>
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onOpenSharedLink?.({
+                                                  postId: sharedLink.postId,
+                                                  isReel: sharedLink.isReel,
+                                                  isStory: sharedLink.isStory,
+                                                })
+                                              }
+                                              className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 cursor-pointer ${
+                                                isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
+                                              }`}
+                                            >
+                                              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                              {sharedLink.isStory
+                                                ? 'View story'
+                                                : sharedLink.isReel
+                                                  ? 'Watch Reel'
+                                                  : 'Open post'}
+                                            </button>
+                                            {canRepostFromChat && matchedPost && onRepostPost && (
+                                              <button
+                                                type="button"
+                                                disabled={chatRepostBusyId !== null}
+                                                onClick={async () => {
+                                                  setChatRepostBusyId(busyToken);
+                                                  try {
+                                                    await onRepostPost(matchedPost);
+                                                  } finally {
+                                                    setChatRepostBusyId(null);
+                                                  }
+                                                }}
+                                                className="inline-flex items-center gap-1 rounded-full bg-[#6C4CF1] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                                              >
+                                                <Repeat2 className="h-3 w-3" aria-hidden="true" />
+                                                {chatRepostBusyId === busyToken ? 'Posting…' : 'Repost'}
+                                              </button>
+                                            )}
+                                            {canRepostFromChat && matchedStory && onRepostStatusToStory && (
+                                              <button
+                                                type="button"
+                                                disabled={chatRepostBusyId !== null}
+                                                onClick={async () => {
+                                                  setChatRepostBusyId(busyToken);
+                                                  try {
+                                                    await onRepostStatusToStory(matchedStory);
+                                                  } finally {
+                                                    setChatRepostBusyId(null);
+                                                  }
+                                                }}
+                                                className="inline-flex items-center gap-1 rounded-full bg-[#6C4CF1] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                                              >
+                                                <PlusCircle className="h-3 w-3" aria-hidden="true" />
+                                                {chatRepostBusyId === busyToken ? 'Adding…' : 'Add to story'}
+                                              </button>
+                                            )}
+                                          </div>
                                           {renderMeta(false)}
                                         </div>
                                       </div>
-                                    </button>
+                                    </div>
                                   );
                                 }
                                 if (msg.mediaType === 'image' && msg.mediaUrl) {
@@ -1650,27 +1732,79 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                   );
                                 }
                                 if (sharedLink) {
+                                  const matchedPost = !sharedLink.isStory
+                                    ? socialPosts.find((p) => p.id === sharedLink.postId)
+                                    : undefined;
+                                  const matchedStory = sharedLink.isStory
+                                    ? socialStatuses
+                                        .filter((s) => s.authorUid === sharedLink.postId)
+                                        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                                    : undefined;
+                                  const busyToken = `${msg.id}:${sharedLink.postId}:txt`;
                                   return (
-                                    <div className="space-y-1">
+                                    <div className="space-y-1.5">
                                       {sharedLink.displayText && (
                                         <p className="break-words">{sharedLink.displayText}</p>
                                       )}
-                                      <div className="flex flex-wrap items-end justify-between gap-2">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onOpenSharedLink?.({
-                                              postId: sharedLink.postId,
-                                              isReel: sharedLink.isReel,
-                                            })
-                                          }
-                                          className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 ${
-                                            isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
-                                          }`}
-                                        >
-                                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                          {sharedLink.url}
-                                        </button>
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onOpenSharedLink?.({
+                                                postId: sharedLink.postId,
+                                                isReel: sharedLink.isReel,
+                                                isStory: sharedLink.isStory,
+                                              })
+                                            }
+                                            className={`inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 cursor-pointer ${
+                                              isSelf ? 'text-white/95' : 'text-[#6C4CF1]'
+                                            }`}
+                                          >
+                                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                            {sharedLink.isStory
+                                              ? 'View story'
+                                              : sharedLink.isReel
+                                                ? 'Watch Reel'
+                                                : 'Open post'}
+                                          </button>
+                                          {!isSelf && matchedPost && onRepostPost && (
+                                            <button
+                                              type="button"
+                                              disabled={chatRepostBusyId !== null}
+                                              onClick={async () => {
+                                                setChatRepostBusyId(busyToken);
+                                                try {
+                                                  await onRepostPost(matchedPost);
+                                                } finally {
+                                                  setChatRepostBusyId(null);
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-full bg-[#6C4CF1] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                                            >
+                                              <Repeat2 className="h-3 w-3" aria-hidden="true" />
+                                              {chatRepostBusyId === busyToken ? 'Posting…' : 'Repost'}
+                                            </button>
+                                          )}
+                                          {!isSelf && matchedStory && onRepostStatusToStory && (
+                                            <button
+                                              type="button"
+                                              disabled={chatRepostBusyId !== null}
+                                              onClick={async () => {
+                                                setChatRepostBusyId(busyToken);
+                                                try {
+                                                  await onRepostStatusToStory(matchedStory);
+                                                } finally {
+                                                  setChatRepostBusyId(null);
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-full bg-[#6C4CF1] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 cursor-pointer"
+                                            >
+                                              <PlusCircle className="h-3 w-3" aria-hidden="true" />
+                                              {chatRepostBusyId === busyToken ? 'Adding…' : 'Add to story'}
+                                            </button>
+                                          )}
+                                        </div>
                                         {renderMeta(false)}
                                       </div>
                                     </div>

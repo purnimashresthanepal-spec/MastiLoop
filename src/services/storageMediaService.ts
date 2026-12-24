@@ -433,7 +433,16 @@ export async function uploadCompressedImageToStorage(params: {
 export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null): Promise<void> {
   if (!pathOrUrl) return;
   const trimmed = pathOrUrl.trim();
-  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return;
+  if (
+    !trimmed ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('repost/') ||
+    trimmed.startsWith('text_post/') ||
+    trimmed.startsWith('text://')
+  ) {
+    return;
+  }
 
   const isCloudinaryManaged =
     trimmed.startsWith('cloudinary:mastiloop/') ||
@@ -526,6 +535,154 @@ export async function uploadVoiceNoteToStorage(params: {
     throw new Error('Voice upload returned an incomplete response.');
   }
   return { downloadUrl, storagePath };
+}
+
+function inferVideoMimeFromName(fileName: string, fallbackType?: string): string {
+  const clean = (fallbackType || '').split(';')[0].trim().toLowerCase();
+  if (clean.startsWith('video/')) return clean;
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.mov') || lower.endsWith('.qt')) return 'video/quicktime';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.3gp')) return 'video/3gpp';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  return 'video/mp4';
+}
+
+function readBlobWithFileReader(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('FileReader returned empty buffer.'));
+      }
+    };
+    reader.onerror = () => {
+      reject(reader.error || new Error('FileReader failed.'));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+async function readBlobChunked(blob: Blob, chunkSize = 1024 * 1024): Promise<ArrayBuffer> {
+  const total = blob.size;
+  if (total <= 0) return new ArrayBuffer(0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  while (offset < total) {
+    const slice = blob.slice(offset, Math.min(total, offset + chunkSize));
+    let chunkBuf: ArrayBuffer;
+    try {
+      chunkBuf = await slice.arrayBuffer();
+    } catch {
+      chunkBuf = await readBlobWithFileReader(slice);
+    }
+    const chunkBytes = new Uint8Array(chunkBuf);
+    if (chunkBytes.byteLength === 0) break;
+    out.set(chunkBytes, offset);
+    offset += chunkBytes.byteLength;
+  }
+  return offset === total ? out.buffer : out.buffer.slice(0, offset);
+}
+
+/**
+ * Reliably reads bytes from a File/Blob across Android Chrome, Samsung Gallery,
+ * and nested iframes where single-shot arrayBuffer() can throw NotReadableError.
+ */
+export async function readBlobBytesReliably(file: Blob): Promise<ArrayBuffer> {
+  let lastErr: unknown = null;
+
+  // Stage 1: native arrayBuffer()
+  if (typeof file.arrayBuffer === 'function') {
+    try {
+      const buf = await file.arrayBuffer();
+      if (buf && buf.byteLength > 0) return buf;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Stage 2: classic FileReader
+  try {
+    const buf = await readBlobWithFileReader(file);
+    if (buf && buf.byteLength > 0) return buf;
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Stage 3: ReadableStream via Response (different Chromium blob reader path)
+  if (typeof file.stream === 'function' && typeof Response !== 'undefined') {
+    try {
+      const buf = await new Response(file.stream()).arrayBuffer();
+      if (buf && buf.byteLength > 0) return buf;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Stage 4: 1 MB chunked slice() reads (bypasses Android content:// single-read limits)
+  try {
+    const buf = await readBlobChunked(file, 1024 * 1024);
+    if (buf && buf.byteLength > 0) return buf;
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Stage 5: fetch(blobUrl) via Chromium network pipe
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof fetch === 'function') {
+    let tempUrl = '';
+    try {
+      tempUrl = URL.createObjectURL(file);
+      const res = await fetch(tempUrl);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (buf && buf.byteLength > 0) return buf;
+      }
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('NotReadableError');
+}
+
+/**
+ * Eagerly snapshots a picked video File into an in-memory File + objectURL
+ * right inside the <input onChange> handler while Android content:// permission is fresh.
+ */
+export async function materializeVideoFileForMobile(file: File): Promise<{
+  file: File;
+  previewUrl: string;
+  readError: string | null;
+}> {
+  const safeName = file.name || `video_${Date.now()}.mp4`;
+  const safeMime = inferVideoMimeFromName(safeName, file.type);
+
+  try {
+    const buffer = await readBlobBytesReliably(file);
+    const materialized = new File([buffer], safeName, {
+      type: safeMime,
+      lastModified: file.lastModified || Date.now(),
+    });
+    return {
+      file: materialized,
+      previewUrl: URL.createObjectURL(materialized),
+      readError: null,
+    };
+  } catch (err) {
+    const errName =
+      err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string'
+        ? String((err as { name: string }).name)
+        : 'NotReadableError';
+    return {
+      file,
+      previewUrl: URL.createObjectURL(file),
+      readError: errName,
+    };
+  }
 }
 
 export async function uploadChatVideoToStorage(params: {
