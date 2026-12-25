@@ -177,6 +177,10 @@ export function sanitizePushRequest(rawBody) {
     const rawDelay = typeof rawPayload.delaySec === 'number' ? rawPayload.delaySec : 0;
     const delaySec = Number.isFinite(rawDelay) ? Math.min(6, Math.max(0, Math.floor(rawDelay))) : 0;
     const kind = rawPayload.kind === 'call' ? 'call' : 'message';
+    const subId =
+      typeof rawPayload.subId === 'string' && SAFE_ID_PATTERN.test(rawPayload.subId.trim())
+        ? rawPayload.subId.trim()
+        : '';
     return {
       ok: true,
       targetUid,
@@ -198,6 +202,7 @@ export function sanitizePushRequest(rawBody) {
       urgency: 'high',
       isSelfTest: true,
       delaySec,
+      ...(subId ? { subId } : {}),
     };
   }
 
@@ -307,11 +312,16 @@ export async function fetchTargetPushSubscriptions({
 
     if (res.status === 403 || res.status === 401) {
       let fsStatus = '';
+      let fsMsg = '';
       try {
         const errBody = await res.json();
         const rawStatus = errBody?.error?.status;
         if (typeof rawStatus === 'string' && /^[A-Z_]{3,40}$/.test(rawStatus.trim())) {
           fsStatus = rawStatus.trim();
+        }
+        const rawMsg = errBody?.error?.message;
+        if (typeof rawMsg === 'string' && rawMsg.trim()) {
+          fsMsg = rawMsg.replace(/projects\/[^\s]+/gi, '[db]').replace(/\s+/g, ' ').trim().slice(0, 90);
         }
       } catch {
         // Keep empty status when body is not JSON
@@ -328,7 +338,7 @@ export async function fetchTargetPushSubscriptions({
         ok: false,
         status: 403,
         subscriptions: [],
-        error: `Not allowed to read push targets (HTTP 403${fsStatus ? `: ${fsStatus}` : ''}). Redeploy Firestore rules or check database config.`,
+        error: `Push list denied (HTTP 403${fsStatus ? `: ${fsStatus}` : ''}${fsMsg ? ` — ${fsMsg}` : ''}).`,
       };
     }
     if (res.status === 404) {
@@ -466,13 +476,47 @@ export async function handlePushRequest({
     return { status: 200, json: { configured: true, sent: 0, failed: 0 } };
   }
 
-  const lookup = await fetchTargetPushSubscriptions({
+  let lookup = await fetchTargetPushSubscriptions({
     targetUid: sanitized.targetUid,
     idToken,
     projectId,
     databaseId,
     fetchImpl,
   });
+  let listFallbackUsed = false;
+  if (!lookup.ok && lookup.status === 403 && sanitized.isSelfTest && sanitized.subId) {
+    try {
+      const singleUrl =
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+        `/databases/${encodeURIComponent(databaseId)}` +
+        `/documents/users/${encodeURIComponent(sanitized.targetUid)}/pushSubscriptions/${encodeURIComponent(sanitized.subId)}`;
+      const singleRes = await fetchImpl(singleUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (singleRes.ok) {
+        const singleDoc = await singleRes.json();
+        const parsedSingle = parseFirestoreSubscriptionDoc(singleDoc);
+        if (parsedSingle) {
+          lookup = { ok: true, status: 200, subscriptions: [parsedSingle] };
+          listFallbackUsed = true;
+        }
+      } else {
+        const singleErr = await singleRes.json().catch(() => null);
+        const sCode =
+          typeof singleErr?.error?.status === 'string'
+            ? singleErr.error.status.trim().slice(0, 32)
+            : String(singleRes.status);
+        lookup = {
+          ...lookup,
+          error: `${lookup.error} Single-doc GET: ${singleRes.status} (${sCode}). DB: ...${String(databaseId).slice(-6)}.`,
+        };
+      }
+    } catch {
+      // Keep original list lookup error
+    }
+  }
   if (!lookup.ok) {
     return { status: lookup.status, json: { error: lookup.error } };
   }
@@ -556,6 +600,7 @@ export async function handlePushRequest({
       sent,
       failed,
       expiredSubIds,
+      ...(listFallbackUsed ? { warning: 'list_denied_get_ok' } : {}),
       ...(sent === 0 && failed > 0
         ? {
             lastFailureStatus,

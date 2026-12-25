@@ -87,7 +87,7 @@ test('sanitizePushRequest enforces valid types, IDs, HTTPS photo URLs, and lengt
     payload: { type: 'self-test', title: 'MastiLoop', body: 'Hello!' },
   });
   assert.equal(selfTestRes.ok, true);
-  assert.equal(selfTestRes.isSelfTest, true);
+  assert.equal((selfTestRes as { isSelfTest?: boolean }).isSelfTest, true);
   assert.equal(selfTestRes.urgency, 'high');
 
   const badType = sanitizePushRequest({
@@ -332,6 +332,6 @@ test('validateVapidKeyPair catches mismatched keys and sanitizePushRequest suppo
     payload: { type: 'self-test', kind: 'call', delaySec: 99, title: 'MastiLoop' },
   });
   assert.equal(delayedCall.ok, true);
-  assert.equal(delayedCall.delaySec, 6);
+  assert.equal((delayedCall as { delaySec?: number }).delaySec, 6);
   assert.equal((delayedCall.payload as Record<string, unknown>).type, 'incoming-call');
 });

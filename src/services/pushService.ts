@@ -1,7 +1,11 @@
 import {
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -24,6 +28,7 @@ export interface PushDiagnosticsSnapshot {
   swActive: boolean;
   hasLocalSub: boolean;
   firestoreSaved: boolean;
+  listOk: boolean | null;
   keyMismatch: boolean;
   lastPush: LastPushDiagnostic | null;
 }
@@ -352,17 +357,38 @@ export async function getPushDiagnosticsSnapshot(
 ): Promise<PushDiagnosticsSnapshot> {
   const lastPush = getLastPushDiagnostic();
   if (!isWebPushSupported()) {
-    return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+    return {
+      swActive: false,
+      hasLocalSub: false,
+      firestoreSaved: false,
+      listOk: null,
+      keyMismatch: false,
+      lastPush,
+    };
   }
   try {
     const registration = await ensureServiceWorkerReady(2500);
     const swActive = Boolean(registration?.active);
     if (!registration) {
-      return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+      return {
+        swActive: false,
+        hasLocalSub: false,
+        firestoreSaved: false,
+        listOk: null,
+        keyMismatch: false,
+        lastPush,
+      };
     }
     const sub = await registration.pushManager.getSubscription();
     if (!sub) {
-      return { swActive, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+      return {
+        swActive,
+        hasLocalSub: false,
+        firestoreSaved: false,
+        listOk: null,
+        keyMismatch: false,
+        lastPush,
+      };
     }
     let keyMismatch = false;
     if (expectedPublicKey) {
@@ -370,14 +396,28 @@ export async function getPushDiagnosticsSnapshot(
       keyMismatch = !applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey);
     }
     let firestoreSaved = false;
+    let listOk: boolean | null = null;
     if (uid && sub.endpoint) {
       const subId = await computeSubscriptionId(sub.endpoint);
       const snap = await getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null);
       firestoreSaved = Boolean(snap && snap.exists());
+      try {
+        await getDocs(query(collection(db, 'users', uid, 'pushSubscriptions'), limit(1)));
+        listOk = true;
+      } catch {
+        listOk = false;
+      }
     }
-    return { swActive, hasLocalSub: true, firestoreSaved, keyMismatch, lastPush };
+    return { swActive, hasLocalSub: true, firestoreSaved, listOk, keyMismatch, lastPush };
   } catch {
-    return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+    return {
+      swActive: false,
+      hasLocalSub: false,
+      firestoreSaved: false,
+      listOk: null,
+      keyMismatch: false,
+      lastPush,
+    };
   }
 }
 
@@ -410,7 +450,7 @@ export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
 export async function sendSelfTestWebPush(
   uid: string,
   options?: { delaySec?: number; kind?: 'message' | 'call' },
-): Promise<{ ok: boolean; sent: number; error?: string }> {
+): Promise<{ ok: boolean; sent: number; warning?: string; error?: string }> {
   if (!uid || typeof window === 'undefined') {
     return { ok: false, sent: 0, error: 'Sign in first to test closed-app push.' };
   }
@@ -423,6 +463,16 @@ export async function sendSelfTestWebPush(
       ? Math.min(6, Math.max(0, Math.floor(options.delaySec)))
       : 0;
   const kind = options?.kind === 'call' ? 'call' : 'message';
+  let subId = '';
+  try {
+    const reg = await ensureServiceWorkerReady(2000);
+    const sub = await reg?.pushManager.getSubscription();
+    if (sub?.endpoint) {
+      subId = await computeSubscriptionId(sub.endpoint);
+    }
+  } catch {
+    // Proceed without subId fallback
+  }
   try {
     const res = await postPushWithTokenRetry(
       {
@@ -431,6 +481,7 @@ export async function sendSelfTestWebPush(
           type: 'self-test',
           kind,
           delaySec,
+          ...(subId ? { subId } : {}),
           title: kind === 'call' ? 'MastiLoop Call Test' : 'MastiLoop',
           body:
             delaySec > 0
@@ -448,6 +499,7 @@ export async function sendSelfTestWebPush(
       sent?: number;
       failed?: number;
       expiredSubIds?: string[];
+      warning?: string;
       error?: string;
     };
     if (Array.isArray(data.expiredSubIds) && data.expiredSubIds.length > 0) {
@@ -461,8 +513,16 @@ export async function sendSelfTestWebPush(
     const sent = typeof data.sent === 'number' ? data.sent : 0;
     const failed = typeof data.failed === 'number' ? data.failed : 0;
     if (sent > 0) {
-      recordLastPushDiagnostic(`Test ${kind} push delivered to ${sent} device(s).`, true);
-      return { ok: true, sent };
+      const warnSuffix =
+        data.warning === 'list_denied_get_ok'
+          ? ' (warning: list rule denied, single-doc OK)'
+          : '';
+      recordLastPushDiagnostic(`Test ${kind} push delivered to ${sent} device(s)${warnSuffix}.`, true);
+      return {
+        ok: true,
+        sent,
+        ...(data.warning ? { warning: data.warning } : {}),
+      };
     }
     const errText =
       failed > 0

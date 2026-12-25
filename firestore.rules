@@ -1875,14 +1875,14 @@ service cloud.firestore {
       }
 
       match /pushSubscriptions/{subId} {
+        allow get: if isValidId(userId) && isValidId(subId) && isOwner(userId);
         allow get: if isValidId(userId) && isValidId(subId) && isVerifiedUser() && (
-          request.auth.uid == userId
-          || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+          exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
           || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
         );
+        allow list: if isValidId(userId) && isOwner(userId);
         allow list: if isValidId(userId) && isVerifiedUser() && (
-          request.auth.uid == userId
-          || exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+          exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
           || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
         );
         allow create: if isValidId(userId)

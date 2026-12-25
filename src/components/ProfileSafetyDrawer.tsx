@@ -1761,7 +1761,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   const res = await sendSelfTestWebPush(authUser.uid);
                                   setPushStatus(
                                     res.ok
-                                      ? `Test push sent (${res.sent} device)!`
+                                      ? `Test push sent (${res.sent} device)${res.warning === 'list_denied_get_ok' ? ' — list rule denied, single-doc OK' : '!'}`
                                       : res.error || 'Could not send test push.',
                                   );
                                   const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
@@ -1784,7 +1784,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   }).then(async (res) => {
                                     setPushStatus(
                                       res.ok
-                                        ? `Closed-app test push sent (${res.sent} device)!`
+                                        ? `Closed-app test push sent (${res.sent} device)${res.warning === 'list_denied_get_ok' ? ' — list rule denied, single-doc OK' : '!'}`
                                         : res.error || 'Closed-app test failed.',
                                     );
                                     const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
@@ -1858,6 +1858,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           <span className={pushDiag?.firestoreSaved ? 'text-[#175B40]' : 'text-[#B45309]'}>
                             Device saved: {pushDiag?.firestoreSaved ? 'Yes' : 'No'}
                           </span>
+                          {pushDiag?.listOk !== null && pushDiag?.listOk !== undefined && (
+                            <span className={pushDiag.listOk ? 'text-[#175B40]' : 'text-[#D93D43]'}>
+                              List: {pushDiag.listOk ? 'OK' : 'Denied'}
+                            </span>
+                          )}
                         </div>
                       )}
                       {(pushStatus || pushDiag?.lastPush) && (
