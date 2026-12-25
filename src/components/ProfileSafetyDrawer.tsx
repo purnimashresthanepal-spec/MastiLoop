@@ -83,7 +83,6 @@ import {
 import {
   fetchPushServerConfig,
   getPushDiagnosticsSnapshot,
-  isCurrentDevicePushSubscribed,
   sendSelfTestWebPush,
   subscribeDeviceToWebPush,
   unsubscribeDeviceFromWebPush,
@@ -191,6 +190,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     getCallNotificationPermission(),
   );
   const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(null);
   const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -1759,7 +1759,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                 onClick={async () => {
                                   setPushBusy(true);
                                   const res = await sendSelfTestWebPush(authUser.uid);
-                                  setTestAlertStatus(
+                                  setPushStatus(
                                     res.ok
                                       ? `Test push sent (${res.sent} device)!`
                                       : res.error || 'Could not send test push.',
@@ -1777,14 +1777,16 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                 disabled={pushBusy}
                                 onClick={() => {
                                   setPushBusy(true);
-                                  setTestAlertStatus('Close or lock the app now — real alert arrives in 5s!');
+                                  setPushStatus('Close or lock the app now — real alert arrives in 5s!');
                                   void sendSelfTestWebPush(authUser.uid, {
                                     delaySec: 5,
                                     kind: 'message',
                                   }).then(async (res) => {
-                                    if (!res.ok) {
-                                      setTestAlertStatus(res.error || 'Closed-app test failed.');
-                                    }
+                                    setPushStatus(
+                                      res.ok
+                                        ? `Closed-app test push sent (${res.sent} device)!`
+                                        : res.error || 'Closed-app test failed.',
+                                    );
                                     const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
                                     setPushDiag(snap);
                                     setPushBusy(false);
@@ -1805,11 +1807,11 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                 if (pushSubscribed) {
                                   await unsubscribeDeviceFromWebPush(authUser.uid);
                                   setPushSubscribed(false);
-                                  setTestAlertStatus('Turned off on this device.');
+                                  setPushStatus('Turned off on this device.');
                                 } else {
                                   const res = await subscribeDeviceToWebPush(authUser.uid);
                                   setPushSubscribed(res.ok);
-                                  setTestAlertStatus(
+                                  setPushStatus(
                                     res.ok
                                       ? 'Background alerts active on this device!'
                                       : res.error || 'Could not enable alerts on this browser.',
@@ -1846,8 +1848,8 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                     : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
                       </p>
                       {pushConfig && authUser?.emailVerified && notifPermission !== 'unsupported' && (
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[#ECE8F6] pt-2 text-[10px] font-medium text-[#716D7D]">
-                          <span className={pushConfig.configured && pushConfig.keyPairValid !== false ? 'text-[#175B40]' : 'text-[#B42318]'}>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[#E7E3F3] pt-2 text-[10px] font-medium text-[#716D7D]">
+                          <span className={pushConfig.configured && pushConfig.keyPairValid !== false ? 'text-[#175B40]' : 'text-[#D93D43]'}>
                             Server keys: {pushConfig.configured ? (pushConfig.keyPairValid === false ? 'Mismatch' : 'OK') : 'Missing'}
                           </span>
                           <span className={pushDiag?.swActive ? 'text-[#175B40]' : 'text-[#B45309]'}>
@@ -1858,16 +1860,16 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           </span>
                         </div>
                       )}
-                      {(testAlertStatus || pushDiag?.lastPush) && (
+                      {(pushStatus || pushDiag?.lastPush) && (
                         <p
                           role="status"
                           className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
-                            (testAlertStatus ? /fail|mismatch|error|expired|not|0 device/i.test(testAlertStatus) : !pushDiag?.lastPush?.ok)
-                              ? 'border-[#F3C6C6] bg-[#FEF3F2] text-[#B42318]'
-                              : 'border-[#DDD7EE] bg-white text-[#4B3A99]'
+                            (pushStatus ? /fail|mismatch|error|expired|not|0 device|rejected/i.test(pushStatus) : !pushDiag?.lastPush?.ok)
+                              ? 'border-[#F5C5C7] bg-[#FFF0F0] text-[#B4232A]'
+                              : 'border-[#DDD7EE] bg-white text-[#524E5E]'
                           }`}
                         >
-                          {testAlertStatus || pushDiag?.lastPush?.label}
+                          {pushStatus || pushDiag?.lastPush?.label}
                         </p>
                       )}
                     </div>

@@ -306,11 +306,29 @@ export async function fetchTargetPushSubscriptions({
     }
 
     if (res.status === 403 || res.status === 401) {
+      let fsStatus = '';
+      try {
+        const errBody = await res.json();
+        const rawStatus = errBody?.error?.status;
+        if (typeof rawStatus === 'string' && /^[A-Z_]{3,40}$/.test(rawStatus.trim())) {
+          fsStatus = rawStatus.trim();
+        }
+      } catch {
+        // Keep empty status when body is not JSON
+      }
+      if (res.status === 401) {
+        return {
+          ok: false,
+          status: 401,
+          subscriptions: [],
+          error: `Push auth rejected (HTTP 401${fsStatus ? `: ${fsStatus}` : ''}). Please sign out and sign back in.`,
+        };
+      }
       return {
         ok: false,
         status: 403,
         subscriptions: [],
-        error: 'Not allowed to send push alerts to this user.',
+        error: `Not allowed to read push targets (HTTP 403${fsStatus ? `: ${fsStatus}` : ''}). Redeploy Firestore rules or check database config.`,
       };
     }
     if (res.status === 404) {
