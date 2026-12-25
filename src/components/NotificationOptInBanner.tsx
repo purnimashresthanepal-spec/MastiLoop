@@ -62,7 +62,7 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
       if (perm === 'granted') {
         setCallAlertsEnabled(true);
         setMessageAlertsEnabled(true);
-        await subscribeDeviceToWebPush(uid).catch(() => {});
+        await subscribeDeviceToWebPush(uid, { explicit: true }).catch(() => {});
         setVisible(false);
         onEnabled?.();
       } else {

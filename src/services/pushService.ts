@@ -34,6 +34,56 @@ export interface PushDiagnosticsSnapshot {
 }
 
 const LAST_PUSH_DIAG_KEY = 'mastiloop_last_push_diag_v1';
+const PUSH_OPTED_OUT_KEY = 'mastiloop_push_opted_out_v1';
+const PUSH_ACTIVE_KEY = 'mastiloop_push_active_v1';
+
+export function isPushExplicitlyOptedOut(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PUSH_OPTED_OUT_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function setPushExplicitlyOptedOut(optedOut: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (optedOut) {
+      window.localStorage.setItem(PUSH_OPTED_OUT_KEY, 'true');
+    } else {
+      window.localStorage.removeItem(PUSH_OPTED_OUT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCachedPushActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PUSH_ACTIVE_KEY) === 'true' && !isPushExplicitlyOptedOut();
+  } catch {
+    return false;
+  }
+}
+
+function setCachedPushActive(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (active) {
+      window.localStorage.setItem(PUSH_ACTIVE_KEY, 'true');
+    } else {
+      window.localStorage.removeItem(PUSH_ACTIVE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCachedPushServerConfig(): PushServerConfig | null {
+  return cachedServerConfig;
+}
 
 export function getLastPushDiagnostic(): LastPushDiagnostic | null {
   if (typeof window === 'undefined') return null;
@@ -62,7 +112,7 @@ function recordLastPushDiagnostic(label: string, ok: boolean): void {
 
 export interface WebPushSyncResult {
   ok: boolean;
-  reason?: 'unsupported' | 'permission-denied' | 'not-configured' | 'signed-out' | 'error';
+  reason?: 'unsupported' | 'permission-denied' | 'not-configured' | 'signed-out' | 'opted-out' | 'error';
   subscriptionId?: string;
   error?: string;
 }
@@ -152,7 +202,7 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
   try {
     const res = await fetch('/api/push', { method: 'GET', cache: 'no-store' });
     if (!res.ok) {
-      return { configured: false, publicKey: null };
+      return cachedServerConfig || { configured: false, publicKey: null };
     }
     const data = (await res.json()) as {
       configured?: unknown;
@@ -173,7 +223,7 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
     cachedConfigFetchedAt = Date.now();
     return cachedServerConfig;
   } catch {
-    return { configured: false, publicKey: null };
+    return cachedServerConfig || { configured: false, publicKey: null };
   }
 }
 
@@ -198,6 +248,9 @@ async function ensureServiceWorkerReady(
   }
   try {
     let existing = await navigator.serviceWorker.getRegistration('/');
+    if (!existing) {
+      existing = await navigator.serviceWorker.getRegistration();
+    }
     if (!existing) {
       existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
     }
@@ -255,12 +308,20 @@ async function postPushWithTokenRetry(
   return res;
 }
 
-export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSyncResult> {
+export async function subscribeDeviceToWebPush(
+  uid: string,
+  options?: { explicit?: boolean },
+): Promise<WebPushSyncResult> {
   if (!uid) return { ok: false, reason: 'signed-out' };
   if (!isWebPushSupported()) return { ok: false, reason: 'unsupported' };
   if (Notification.permission !== 'granted') return { ok: false, reason: 'permission-denied' };
+  if (options?.explicit) {
+    setPushExplicitlyOptedOut(false);
+  } else if (isPushExplicitlyOptedOut()) {
+    return { ok: false, reason: 'opted-out' };
+  }
 
-  const cfg = await fetchPushServerConfig(true);
+  const cfg = await fetchPushServerConfig(options?.explicit === true);
   if (!cfg.configured || !cfg.publicKey) {
     return { ok: false, reason: 'not-configured' };
   }
@@ -333,6 +394,7 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
       });
     }
 
+    setCachedPushActive(true);
     return { ok: true, subscriptionId: subId };
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
@@ -367,7 +429,7 @@ export async function getPushDiagnosticsSnapshot(
     };
   }
   try {
-    const registration = await ensureServiceWorkerReady(2500);
+    const registration = await ensureServiceWorkerReady(4500);
     const swActive = Boolean(registration?.active);
     if (!registration) {
       return {
@@ -381,6 +443,7 @@ export async function getPushDiagnosticsSnapshot(
     }
     const sub = await registration.pushManager.getSubscription();
     if (!sub) {
+      setCachedPushActive(false);
       return {
         swActive,
         hasLocalSub: false,
@@ -408,6 +471,9 @@ export async function getPushDiagnosticsSnapshot(
         listOk = false;
       }
     }
+    if (!keyMismatch && (!uid || firestoreSaved)) {
+      setCachedPushActive(true);
+    }
     return { swActive, hasLocalSub: true, firestoreSaved, listOk, keyMismatch, lastPush };
   } catch {
     return {
@@ -430,6 +496,8 @@ export async function isCurrentDevicePushSubscribed(
 }
 
 export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
+  setPushExplicitlyOptedOut(true);
+  setCachedPushActive(false);
   if (!isWebPushSupported()) return;
   try {
     const registration = await ensureServiceWorkerReady(2500);

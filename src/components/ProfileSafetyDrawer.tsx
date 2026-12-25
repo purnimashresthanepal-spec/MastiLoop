@@ -82,7 +82,10 @@ import {
 } from '../utils/callNotification';
 import {
   fetchPushServerConfig,
+  getCachedPushActive,
+  getCachedPushServerConfig,
   getPushDiagnosticsSnapshot,
+  isPushExplicitlyOptedOut,
   sendSelfTestWebPush,
   subscribeDeviceToWebPush,
   unsubscribeDeviceFromWebPush,
@@ -191,9 +194,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   );
   const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
-  const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(null);
+  const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(() =>
+    getCachedPushServerConfig(),
+  );
   const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot | null>(null);
-  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState<boolean>(() => getCachedPushActive());
+  const [pushChecking, setPushChecking] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtoneId());
   const [appSettings, setAppSettings] = useState<UserAppSettings>(() => loadUserAppSettings());
@@ -249,13 +255,15 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
 
   useEffect(() => {
     let active = true;
-    void fetchPushServerConfig(true).then(async (cfg) => {
+    setPushChecking(true);
+    void fetchPushServerConfig(false).then(async (cfg) => {
       if (!active) return;
       setPushConfig(cfg);
       let snap = await getPushDiagnosticsSnapshot(cfg.publicKey, authUser?.uid);
       let sub = snap.hasLocalSub && !snap.keyMismatch && (!authUser?.uid || snap.firestoreSaved);
       if (
         !sub &&
+        !isPushExplicitlyOptedOut() &&
         cfg.configured &&
         cfg.keyPairValid !== false &&
         authUser?.uid &&
@@ -264,12 +272,18 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         Notification.permission === 'granted'
       ) {
         const res = await subscribeDeviceToWebPush(authUser.uid);
-        sub = res.ok;
-        snap = await getPushDiagnosticsSnapshot(cfg.publicKey, authUser.uid);
+        if (res.ok) {
+          sub = true;
+          snap = await getPushDiagnosticsSnapshot(cfg.publicKey, authUser.uid);
+        }
       }
       if (active) {
-        setPushSubscribed(sub);
+        // Only flip cached UI to OFF if SW actually responded and confirmed no active subscription
+        if (sub || snap.swActive || isPushExplicitlyOptedOut()) {
+          setPushSubscribed(sub);
+        }
         setPushDiag(snap);
+        setPushChecking(false);
       }
     });
     return () => {
@@ -1613,7 +1627,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         }
                         if (perm === 'granted' && authUser?.uid && authUser.emailVerified) {
                           setPushBusy(true);
-                          const res = await subscribeDeviceToWebPush(authUser.uid);
+                          const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                           setPushSubscribed(res.ok);
                           setPushBusy(false);
                         }
@@ -1642,7 +1656,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                               setMessageAlertsEnabled(true);
                               if (authUser?.uid && authUser.emailVerified) {
                                 setPushBusy(true);
-                                const res = await subscribeDeviceToWebPush(authUser.uid);
+                                const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                                 setPushSubscribed(res.ok);
                                 setPushBusy(false);
                               }
@@ -1809,7 +1823,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   setPushSubscribed(false);
                                   setPushStatus('Turned off on this device.');
                                 } else {
-                                  const res = await subscribeDeviceToWebPush(authUser.uid);
+                                  const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                                   setPushSubscribed(res.ok);
                                   setPushStatus(
                                     res.ok
@@ -1827,7 +1841,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                 ? 'Syncing…'
                                 : pushSubscribed
                                   ? 'Turn off'
-                                  : 'Turn on'}
+                                  : pushChecking
+                                    ? 'Checking…'
+                                    : 'Turn on'}
                             </button>
                           )}
                         </div>
@@ -1845,7 +1861,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   ? 'Sign in to automatically get call and message alerts when the app is closed.'
                                   : pushSubscribed
                                     ? 'Active on this device. Tap Test closed (5s), then close or lock your phone right away to verify wake-up.'
-                                    : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
+                                    : pushChecking
+                                      ? 'Checking background alert status on this device…'
+                                      : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
                       </p>
                       {pushConfig && authUser?.emailVerified && notifPermission !== 'unsupported' && (
                         <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[#E7E3F3] pt-2 text-[10px] font-medium text-[#716D7D]">
