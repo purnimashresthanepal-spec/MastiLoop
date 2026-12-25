@@ -474,7 +474,7 @@ export async function verifyFirebaseIdToken(
     return {
       ok: false,
       status: 401,
-      error: 'Please sign in before uploading photos.',
+      error: 'Please sign in before uploading photos or videos.',
     };
   }
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
@@ -552,7 +552,7 @@ export async function verifyFirebaseIdToken(
     return {
       ok: false,
       status: 403,
-      error: 'Please verify your email address before uploading photos.',
+      error: 'Please verify your email address before uploading photos or videos.',
     };
   }
 

@@ -18,6 +18,7 @@ import {
   decodeDrawStroke,
   decodeGameEvent,
   encodeDrawRoundGuess,
+  shuffleWithSeed,
   type DrawPoint,
   type DrawStroke,
   type GameGuessRecord,
@@ -85,6 +86,7 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
   const lastLiveKeyRef = useRef<string | null>(null);
   const celebratedRoundsRef = useRef<Set<string>>(new Set());
 
+  const [soloDeckSeed] = useState<string>(() => `draw-${Date.now()}-${Math.random()}`);
   const [promptIndex, setPromptIndex] = useState(0);
   const [brushColor, setBrushColor] = useState<string>('#6C4CF1');
   const [brushSize, setBrushSize] = useState<number>(8);
@@ -107,10 +109,17 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
     isLiveSession && activeSession && activeSession.status !== 'active',
   );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
+
+  // Deterministic shuffled deck per live session (both players share identical words) or fresh random order in solo
+  const promptDeck = useMemo(
+    () => shuffleWithSeed(DRAW_PROMPTS, isLiveSession && activeSession ? activeSession.id : soloDeckSeed),
+    [isLiveSession, activeSession?.id, soloDeckSeed],
+  );
+
   const effectivePromptIndex = isLiveSession
-    ? activeSession!.drawPromptIndex % DRAW_PROMPTS.length
-    : promptIndex;
-  const currentPrompt = DRAW_PROMPTS[effectivePromptIndex];
+    ? activeSession!.drawPromptIndex % promptDeck.length
+    : promptIndex % promptDeck.length;
+  const currentPrompt = promptDeck[effectivePromptIndex];
   const isDrawer = isLiveSession ? activeSession!.drawerUid === selfUid : true;
   const roundKey = isLiveSession && activeSession
     ? `${activeSession.id}:${activeSession.roundIndex}:${effectivePromptIndex}`
@@ -353,7 +362,7 @@ export const DrawGuessGame: React.FC<DrawGuessGameProps> = ({
 
   const nextPrompt = (swapTurn = false) => {
     playTapSound();
-    const nextIdx = (effectivePromptIndex + 1) % DRAW_PROMPTS.length;
+    const nextIdx = (effectivePromptIndex + 1) % promptDeck.length;
     setPromptIndex(nextIdx);
     setLocalStrokes([]);
     setOptimisticStrokes(null);

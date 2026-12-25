@@ -17,6 +17,14 @@ service firebase.storage {
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
+    function isValidVideoUpload(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime|mov|x-m4v|3gpp|ogg)');
+    }
+
     match /avatars/{userId}/{fileName} {
       allow read: if isVerifiedStorageUser();
       allow create, update: if isVerifiedStorageUser()
@@ -40,7 +48,7 @@ service firebase.storage {
       allow create, update: if isVerifiedStorageUser()
         && request.auth.uid == userId
         && fileName.size() <= 160
-        && isValidImageUpload(5 * 1024 * 1024);
+        && (isValidImageUpload(5 * 1024 * 1024) || isValidVideoUpload(50 * 1024 * 1024));
       allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
     }
 
@@ -49,7 +57,16 @@ service firebase.storage {
       allow create, update: if isVerifiedStorageUser()
         && request.auth.uid == userId
         && fileName.size() <= 160
-        && isValidImageUpload(5 * 1024 * 1024);
+        && (isValidImageUpload(5 * 1024 * 1024) || isValidVideoUpload(50 * 1024 * 1024));
+      allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
+    }
+
+    match /chat_videos/{userId}/{fileName} {
+      allow read: if isVerifiedStorageUser();
+      allow create, update: if isVerifiedStorageUser()
+        && request.auth.uid == userId
+        && fileName.size() <= 160
+        && isValidVideoUpload(50 * 1024 * 1024);
       allow delete: if isVerifiedStorageUser() && request.auth.uid == userId;
     }
   }

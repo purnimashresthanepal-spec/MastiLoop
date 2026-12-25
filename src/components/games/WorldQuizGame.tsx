@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   computeQuizScoreDelta,
   determineMatchWinner,
   getComboMultiplier,
+  shuffleWithSeed,
   type GameSessionRecord,
 } from '../../utils/gameSessionLogic';
 import { updateQuizProgressInFirestore } from '../../services/gameSessionService';
@@ -45,6 +46,7 @@ interface WorldQuizGameProps {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
 const TOTAL_SEC = GAME_SESSION_LIMITS.QUIZ_SECONDS_PER_QUESTION;
+const QUESTIONS_PER_ROUND = 10;
 const RING_RADIUS = 20;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -59,6 +61,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   onPlaySolo,
   onComplete,
 }) => {
+  const [soloSeed, setSoloSeed] = useState<string>(() => `quiz-${Date.now()}-${Math.random()}`);
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [timedOutIds, setTimedOutIds] = useState<Record<string, boolean>>({});
@@ -82,7 +85,14 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
     isLiveSession && activeSession && activeSession.status !== 'active',
   );
   const isHost = activeSession && selfUid ? activeSession.hostUid === selfUid : true;
-  const currentQuestion = WORLD_QUIZ_QUESTIONS[index];
+
+  // Deterministic 10-question deck in multiplayer (same order for both friends); fresh random deck in solo
+  const quizQuestions = useMemo(() => {
+    const seed = isLiveSession && activeSession ? activeSession.id : soloSeed;
+    return shuffleWithSeed(WORLD_QUIZ_QUESTIONS, seed).slice(0, QUESTIONS_PER_ROUND);
+  }, [isLiveSession, activeSession?.id, soloSeed]);
+
+  const currentQuestion = quizQuestions[Math.min(index, quizQuestions.length - 1)];
   const selectedOption = answers[currentQuestion.id];
   const isTimedOut = Boolean(timedOutIds[currentQuestion.id]);
   const hasAnswered = selectedOption !== undefined || isTimedOut;
@@ -226,16 +236,16 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
         isHost,
         score: nextScore,
         progress: index + 1,
-        roundIndex: Math.min(WORLD_QUIZ_QUESTIONS.length, index + 1),
+        roundIndex: Math.min(quizQuestions.length, index + 1),
       }).catch(() => {});
     }
   };
 
   const handleNext = () => {
-    if (index < WORLD_QUIZ_QUESTIONS.length - 1) {
+    if (index < quizQuestions.length - 1) {
       setIndex((prev) => prev + 1);
     } else {
-      const result = scoreWorldQuiz(WORLD_QUIZ_QUESTIONS, answers);
+      const result = scoreWorldQuiz(quizQuestions, answers);
       setFinished(true);
       playGameWinSound();
       onComplete(result.badgeTitle, result.correctCount, result.total);
@@ -243,6 +253,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   };
 
   const handleRestart = () => {
+    setSoloSeed(`quiz-${Date.now()}-${Math.random()}`);
     setIndex(0);
     setAnswers({});
     setTimedOutIds({});
@@ -291,7 +302,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   }
 
   if (finished) {
-    const result = scoreWorldQuiz(WORLD_QUIZ_QUESTIONS, answers);
+    const result = scoreWorldQuiz(quizQuestions, answers);
     const accuracy = Math.round((result.correctCount / result.total) * 100);
     const matchWinner =
       isLiveSession && activeSession
@@ -312,8 +323,8 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
         opponentPlayer={isLiveSession ? opponentHud : null}
         streakCount={bestStreak}
         multiplier={getComboMultiplier(bestStreak)}
-        progressCurrent={WORLD_QUIZ_QUESTIONS.length}
-        progressTotal={WORLD_QUIZ_QUESTIONS.length}
+        progressCurrent={quizQuestions.length}
+        progressTotal={quizQuestions.length}
         onExit={onBack}
       >
         <div
@@ -359,7 +370,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
               <Award className="h-4 w-4" aria-hidden="true" />
               Cultural highlights recap
             </p>
-            {WORLD_QUIZ_QUESTIONS.map((q) => (
+            {quizQuestions.map((q) => (
               <p key={q.id} className="text-sm leading-relaxed text-white/80">
                 <span className="font-semibold text-white">{q.region}:</span> {q.fact}
               </p>
@@ -380,7 +391,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
               opponentScore={opponentHud.score}
               opponentFinished={
                 (isHost ? activeSession.guestProgress : activeSession.hostProgress) >=
-                WORLD_QUIZ_QUESTIONS.length
+                quizQuestions.length
               }
             />
           )}
@@ -408,13 +419,6 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
   }
 
   const isCorrect = hasAnswered && selectedOption === currentQuestion.correctIndex;
-  const selfProgressPct = ((index + (hasAnswered ? 1 : 0)) / WORLD_QUIZ_QUESTIONS.length) * 100;
-  const opponentProgressPct =
-    isLiveSession && activeSession
-      ? ((isHost ? activeSession.guestProgress : activeSession.hostProgress) /
-          WORLD_QUIZ_QUESTIONS.length) *
-        100
-      : 0;
 
   return (
     <GameArenaShell
@@ -426,7 +430,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
       streakCount={streak}
       multiplier={multiplier}
       progressCurrent={index + (hasAnswered ? 1 : 0)}
-      progressTotal={WORLD_QUIZ_QUESTIONS.length}
+      progressTotal={quizQuestions.length}
       onExit={onBack}
     >
       <div className="mx-auto w-full max-w-3xl space-y-5">
@@ -445,7 +449,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
             opponentPhotoURL={opponentHud.photoURL}
             opponentScore={opponentHud.score}
             opponentProgress={isHost ? activeSession.guestProgress : activeSession.hostProgress}
-            totalSteps={WORLD_QUIZ_QUESTIONS.length}
+            totalSteps={quizQuestions.length}
             accent="purple"
           />
         )}
@@ -474,7 +478,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-bold uppercase tracking-wider text-[#5CE6D9]">
-                Question {index + 1} of {WORLD_QUIZ_QUESTIONS.length} · {currentQuestion.region}
+                Question {index + 1} of {quizQuestions.length} · {currentQuestion.region}
               </p>
               {streak >= 2 && (
                 <p className="inline-flex items-center gap-1 text-xs font-semibold text-[#FFD982]">
@@ -599,7 +603,7 @@ export const WorldQuizGame: React.FC<WorldQuizGameProps> = ({
                 onClick={handleNext}
                 className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-2xl bg-[#6C4CF1] px-6 py-2.5 text-[15px] font-bold text-white transition-transform hover:scale-[1.02] hover:bg-[#7B5EFF] whitespace-nowrap"
               >
-                {index < WORLD_QUIZ_QUESTIONS.length - 1 ? 'Next question' : 'See results'}
+                {index < quizQuestions.length - 1 ? 'Next question' : 'See results'}
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>

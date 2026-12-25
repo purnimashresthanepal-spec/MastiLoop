@@ -7,7 +7,8 @@ export type GameId =
   | 'word-scramble'
   | 'emoji-decode'
   | 'memory-match'
-  | 'would-you-rather';
+  | 'would-you-rather'
+  | 'imposter-game';
 
 export type RegionFilter = 'Worldwide' | 'Nepal' | 'Nearby';
 

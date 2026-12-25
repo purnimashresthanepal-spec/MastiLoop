@@ -13,6 +13,7 @@ import {
   determineMatchWinner,
   encodeDrawRoundGuess,
   encodeDrawStroke,
+  encodeImposterVote,
   encodeTwoTruthsPick,
   encodeWouldYouRatherPick,
   getGameDisplayTitle,
@@ -183,8 +184,8 @@ test('isGameSessionStale expires old invites and ended matches', () => {
   assert.ok(id.length <= GAME_SESSION_LIMITS.SESSION_ID_MAX);
 });
 
-test('all 7 games are recognized with readable display titles', () => {
-  assert.equal(ALL_GAME_IDS.length, 7);
+test('all 8 games are recognized with readable display titles', () => {
+  assert.equal(ALL_GAME_IDS.length, 8);
   for (const gameId of ALL_GAME_IDS) {
     assert.equal(isValidGameId(gameId), true);
     assert.ok(getGameDisplayTitle(gameId).length > 3);
@@ -194,6 +195,7 @@ test('all 7 games are recognized with readable display titles', () => {
   assert.equal(getGameDisplayTitle('emoji-decode'), 'Emoji Decode');
   assert.equal(getGameDisplayTitle('memory-match'), 'Memory Match');
   assert.equal(getGameDisplayTitle('would-you-rather'), 'Would You Rather');
+  assert.equal(getGameDisplayTitle('imposter-game'), 'Imposter Mystery');
 });
 
 test('shuffleWithSeed produces identical decks for the same session seed and differs across seeds', () => {
@@ -244,6 +246,23 @@ test('multiplayer game event codecs round-trip and respect Firestore text length
   assert.deepEqual(decodeGameEvent('Mount Everest!'), {
     kind: 'plain_guess',
     text: 'Mount Everest!',
+  });
+
+  const impCatch = encodeImposterVote(1, 's3', true);
+  assert.ok(impCatch.length <= GAME_SESSION_LIMITS.MAX_GUESSES_TEXT);
+  assert.deepEqual(decodeGameEvent(impCatch), {
+    kind: 'imp_vote',
+    roundIndex: 1,
+    suspectId: 's3',
+    isCorrect: true,
+  });
+
+  const impMiss = encodeImposterVote(2, 's5', false);
+  assert.deepEqual(decodeGameEvent(impMiss), {
+    kind: 'imp_vote',
+    roundIndex: 2,
+    suspectId: 's5',
+    isCorrect: false,
   });
 });
 

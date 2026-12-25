@@ -97,6 +97,10 @@ interface SocialFeedSectionProps {
   onMessagePerson?: (person: Person) => void;
   onRepostPost?: (post: SocialPost) => Promise<void> | void;
   onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
+  focusPostId?: string | null;
+  focusOpenComments?: boolean;
+  focusOpenLikes?: boolean;
+  onConsumeFocusPost?: () => void;
 }
 
 export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
@@ -125,6 +129,10 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onMessagePerson,
   onRepostPost,
   onSharePostToStory,
+  focusPostId = null,
+  focusOpenComments = false,
+  focusOpenLikes = false,
+  onConsumeFocusPost,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -209,7 +217,35 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const [likesSheetPost, setLikesSheetPost] = useState<SocialPost | null>(null);
   const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(null);
   const [playingVideoPostId, setPlayingVideoPostId] = useState<string | null>(null);
+  const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
   const articleRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  useEffect(() => {
+    if (!focusPostId) return;
+    const match = posts.find((p) => p.id === focusPostId);
+    if (!match) return;
+    setFeedFilter('all');
+    setHighlightedPostId(focusPostId);
+    const scrollTimer = window.setTimeout(() => {
+      const node = articleRefs.current[focusPostId];
+      if (node) {
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (focusOpenComments) {
+        setOpenCommentsPostId(focusPostId);
+      } else if (focusOpenLikes) {
+        setLikesSheetPost(match);
+      }
+    }, 120);
+    const clearHighlightTimer = window.setTimeout(() => {
+      setHighlightedPostId((cur) => (cur === focusPostId ? null : cur));
+    }, 2800);
+    onConsumeFocusPost?.();
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearHighlightTimer);
+    };
+  }, [focusPostId, focusOpenComments, focusOpenLikes, posts, onConsumeFocusPost]);
 
   useEffect(() => {
     return () => {
@@ -720,7 +756,11 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                 }}
                 data-post-id={post.id}
                 data-testid={`social-post-card-${post.id}`}
-                className="overflow-hidden border-b border-[#EFEBF9] bg-white sm:rounded-[20px] sm:border sm:border-[#E7E3F3] sm:shadow-xs"
+                className={`overflow-hidden border-b bg-white transition-shadow duration-500 sm:rounded-[20px] sm:border sm:shadow-xs ${
+                  highlightedPostId === post.id
+                    ? 'border-[#6C4CF1] ring-2 ring-[#6C4CF1]/50 ring-offset-2 sm:border-[#6C4CF1]'
+                    : 'border-[#EFEBF9] sm:border-[#E7E3F3]'
+                }`}
               >
                 {/* Header */}
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">

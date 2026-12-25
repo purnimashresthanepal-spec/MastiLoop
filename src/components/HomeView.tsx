@@ -117,6 +117,12 @@ interface HomeViewProps {
   onMentionClick?: (username: string) => void;
   openStoryAuthorUid?: string | null;
   onConsumeOpenStory?: () => void;
+  focusPostId?: string | null;
+  focusOpenComments?: boolean;
+  focusOpenLikes?: boolean;
+  onConsumeFocusPost?: () => void;
+  focusFriendRequests?: boolean;
+  onConsumeFocusFriendRequests?: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -177,6 +183,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onMentionClick,
   openStoryAuthorUid = null,
   onConsumeOpenStory,
+  focusPostId = null,
+  focusOpenComments = false,
+  focusOpenLikes = false,
+  onConsumeFocusPost,
+  focusFriendRequests = false,
+  onConsumeFocusFriendRequests,
 }) => {
   const [replyDraft, setReplyDraft] = useState('');
   const [activeStoryAuthorUid, setActiveStoryAuthorUid] = useState<string | null>(null);
@@ -185,6 +197,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setActiveStoryAuthorUid(openStoryAuthorUid);
     onConsumeOpenStory?.();
   }, [openStoryAuthorUid, onConsumeOpenStory]);
+  useEffect(() => {
+    if (!focusFriendRequests) return;
+    const timer = window.setTimeout(() => {
+      const el =
+        document.getElementById('friend-requests-section') ||
+        document.getElementById('people-to-add-heading');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    onConsumeFocusFriendRequests?.();
+    return () => window.clearTimeout(timer);
+  }, [focusFriendRequests, onConsumeFocusFriendRequests]);
   const activeStoryGroup = activeStoryAuthorUid
     ? statusGroups.find((g) => g.authorUid === activeStoryAuthorUid) ?? null
     : null;
@@ -275,6 +298,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onMessagePerson={onMessagePerson}
           onRepostPost={onRepostPost}
           onSharePostToStory={onSharePostToStory}
+          focusPostId={focusPostId}
+          focusOpenComments={focusOpenComments}
+          focusOpenLikes={focusOpenLikes}
+          onConsumeFocusPost={onConsumeFocusPost}
         />
       )}
 
@@ -557,7 +584,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         <section className="lg:col-span-4 space-y-5" aria-labelledby="active-friends-heading">
           {incomingRequests.length > 0 && (
-            <div className="space-y-3" aria-label="Friend requests">
+            <div id="friend-requests-section" className="space-y-3" aria-label="Friend requests">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold text-[#201C2B]">
                   Friend requests ({incomingRequests.length})

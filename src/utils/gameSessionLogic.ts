@@ -104,6 +104,7 @@ export const ALL_GAME_IDS: readonly GameId[] = [
   'emoji-decode',
   'memory-match',
   'would-you-rather',
+  'imposter-game',
 ] as const;
 
 export function isValidGameId(value: unknown): value is GameId {
@@ -126,6 +127,8 @@ export function getGameDisplayTitle(gameId: GameId): string {
       return 'Memory Match';
     case 'would-you-rather':
       return 'Would You Rather';
+    case 'imposter-game':
+      return 'Imposter Mystery';
   }
 }
 
@@ -349,6 +352,7 @@ export type DecodedGameEvent =
   | { kind: 'wyr_pick'; roundIndex: number; side: 'A' | 'B' }
   | { kind: 'tt_pick'; cardIndex: number; pickIndex: number; isCorrect: boolean }
   | { kind: 'draw_guess'; roundIndex: number; text: string }
+  | { kind: 'imp_vote'; roundIndex: number; suspectId: string; isCorrect: boolean }
   | { kind: 'plain_guess'; text: string };
 
 export function encodeWouldYouRatherPick(roundIndex: number, side: 'A' | 'B'): string {
@@ -367,6 +371,15 @@ export function encodeDrawRoundGuess(roundIndex: number, text: string): string {
   const prefix = `__DRW__:${Math.max(0, Math.round(roundIndex))}:`;
   const maxBody = Math.max(1, GAME_SESSION_LIMITS.MAX_GUESSES_TEXT - prefix.length);
   return `${prefix}${text.trim().slice(0, maxBody)}`;
+}
+
+export function encodeImposterVote(
+  roundIndex: number,
+  suspectId: string,
+  isCorrect: boolean,
+): string {
+  const safeSuspect = suspectId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 's0';
+  return `__IMP__:${Math.max(0, Math.round(roundIndex))}:${safeSuspect}:${isCorrect ? 1 : 0}`;
 }
 
 export function decodeGameEvent(rawText: string): DecodedGameEvent {
@@ -399,6 +412,16 @@ export function decodeGameEvent(rawText: string): DecodedGameEvent {
       kind: 'draw_guess',
       roundIndex: Number(drawMatch[1]),
       text: drawMatch[2].trim(),
+    };
+  }
+
+  const impMatch = /^__IMP__:(\d+):([a-zA-Z0-9_-]+):([01])$/.exec(rawText);
+  if (impMatch) {
+    return {
+      kind: 'imp_vote',
+      roundIndex: Number(impMatch[1]),
+      suspectId: impMatch[2],
+      isCorrect: impMatch[3] === '1',
     };
   }
 

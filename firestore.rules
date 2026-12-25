@@ -1363,7 +1363,7 @@ service cloud.firestore {
       && data.id == sessionId
       && data.id.size() >= 3
       && data.id.size() <= 128
-      && data.gameId in ['world-quiz', 'draw-guess', 'two-truths', 'word-scramble', 'emoji-decode', 'memory-match', 'would-you-rather']
+      && data.gameId in ['world-quiz', 'draw-guess', 'two-truths', 'word-scramble', 'emoji-decode', 'memory-match', 'would-you-rather', 'imposter-game']
       && isValidId(data.hostUid)
       && isValidId(data.guestUid)
       && data.hostUid != data.guestUid

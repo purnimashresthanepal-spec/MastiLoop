@@ -70,10 +70,15 @@ import {
   parseQuotedReplyMessage,
 } from '../utils/chatLogic';
 import {
+  TEXT_POST_BACKGROUNDS,
   getCloudinaryVideoPosterUrl,
   getPlayableVideoUrl,
+  getTextPostBackgroundId,
+  isTextOnlyPost,
+  isVideoPostMedia,
   parseSharedPostLinkFromText,
 } from '../utils/socialFeedLogic';
+import { stripCaptionMetadataTags } from '../utils/notificationLogic';
 import {
   getFriendRequestId,
   getRelationshipStatus,
@@ -1085,6 +1090,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     { id: 'emoji-decode', label: 'Emoji Decode' },
                                     { id: 'memory-match', label: 'Memory Match' },
                                     { id: 'would-you-rather', label: 'Would You Rather' },
+                                    { id: 'imposter-game', label: 'Imposter Mystery' },
                                   ] as { id: GameId; label: string }[]
                                 ).map((game) => (
                                   <button
@@ -1478,6 +1484,285 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         clearLongPressTimer();
                       }
                     };
+
+                    const isMentionLinkMsg = Boolean(
+                      !isTombstone &&
+                      !msg.isVoiceNote &&
+                      sharedLink &&
+                      /mentioned you in/i.test(sharedLink.displayText),
+                    );
+
+                    if (isMentionLinkMsg && sharedLink) {
+                      const matchedPost = !sharedLink.isStory
+                        ? socialPosts.find((p) => p.id === sharedLink.postId)
+                        : undefined;
+                      const matchedStory = sharedLink.isStory
+                        ? socialStatuses
+                            .filter((s) => s.authorUid === sharedLink.postId)
+                            .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                        : undefined;
+                      const isTextOnlyMatchedPost = Boolean(
+                        matchedPost && isTextOnlyPost(matchedPost),
+                      );
+                      const textBg = isTextOnlyMatchedPost && matchedPost
+                        ? TEXT_POST_BACKGROUNDS.find(
+                            (b) => b.id === getTextPostBackgroundId(matchedPost),
+                          ) ?? TEXT_POST_BACKGROUNDS[0]
+                        : null;
+                      const previewMediaUrl =
+                        msg.mediaUrl ||
+                        (matchedStory ? matchedStory.imageUrl : undefined) ||
+                        (matchedPost && !isTextOnlyMatchedPost
+                          ? matchedPost.thumbnailUrl || matchedPost.imageUrl
+                          : undefined);
+                      const previewIsVideo = Boolean(
+                        !isTextOnlyMatchedPost &&
+                        ((msg.mediaType === 'video' && msg.mediaUrl) ||
+                          (previewMediaUrl &&
+                            isVideoPostMedia(
+                              previewMediaUrl,
+                              matchedStory?.storagePath || matchedPost?.storagePath,
+                            ))),
+                      );
+                      const posterUrl = previewIsVideo && previewMediaUrl
+                        ? getCloudinaryVideoPosterUrl(previewMediaUrl)
+                        : null;
+                      const hasAvailablePreview = Boolean(
+                        previewMediaUrl || isTextOnlyMatchedPost || matchedStory || matchedPost,
+                      );
+                      const noun = sharedLink.isStory
+                        ? 'story'
+                        : sharedLink.isReel
+                          ? 'reel'
+                          : 'post';
+                      const peerHandle =
+                        activePerson?.username ||
+                        activeConversation.personName.toLowerCase().replace(/\s+/g, '');
+                      const headerLabel = isSelf
+                        ? `You mentioned @${peerHandle} in your ${noun}`
+                        : `Mentioned you in their ${noun}`;
+                      const unavailableLabel = sharedLink.isStory
+                        ? 'Story unavailable'
+                        : sharedLink.isReel
+                          ? 'Reel unavailable'
+                          : 'Post unavailable';
+                      const busyToken = `${msg.id}:${sharedLink.postId}:mention`;
+                      const canAddToStory = Boolean(
+                        !isSelf && sharedLink.isStory && matchedStory && onRepostStatusToStory,
+                      );
+                      const canRepostPostFromCard = Boolean(
+                        !isSelf && !sharedLink.isStory && matchedPost && onRepostPost,
+                      );
+
+                      return (
+                        <div
+                          key={msg.id}
+                          data-testid={`mention-chat-card-${msg.id}`}
+                          className={`relative flex flex-col ${spacingClass} ${
+                            msg.reaction ? 'mb-3' : ''
+                          } ${isSelf ? 'items-end pr-1.5' : 'items-start pl-1.5'}`}
+                        >
+                          <div
+                            onTouchStart={handleTouchStart}
+                            onTouchMove={handleTouchMove}
+                            onTouchEnd={clearLongPressTimer}
+                            onTouchCancel={clearLongPressTimer}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              openMessageActionSheet(msg.id);
+                            }}
+                            className={`flex max-w-[85%] flex-col gap-1.5 sm:max-w-[74%] select-none sm:select-text ${
+                              isSelf ? 'items-end' : 'items-start'
+                            } ${isSheetSelected ? 'scale-[0.98] transition-transform' : ''}`}
+                          >
+                            <p
+                              className={`text-[12.5px] font-medium leading-snug text-[#6B6578] ${
+                                isSelf ? 'text-right' : 'pl-9 text-left'
+                              }`}
+                            >
+                              {headerLabel}
+                            </p>
+
+                            {!hasAvailablePreview ? (
+                              <p
+                                className={`text-[13px] font-medium text-[#8C8798] ${
+                                  isSelf ? 'text-right' : 'pl-9 text-left'
+                                }`}
+                              >
+                                {unavailableLabel}
+                              </p>
+                            ) : (
+                              <div
+                                className={`flex items-end gap-2 ${
+                                  isSelf ? 'flex-row-reverse' : 'flex-row'
+                                }`}
+                              >
+                                {!isSelf && (
+                                  <Avatar
+                                    initials={activeConversation.personInitials}
+                                    color={activeConversation.avatarColor}
+                                    photoUrl={activeConversation.personPhotoURL}
+                                    size="sm"
+                                    shape="circle"
+                                    alt={activeConversation.personName}
+                                    className="mb-1 !h-7 !w-7 shrink-0"
+                                  />
+                                )}
+                                <div
+                                  className={`relative w-[192px] sm:w-[216px] overflow-hidden rounded-[22px] border border-black/10 bg-[#1B1824] shadow-md ${
+                                    sharedLink.isStory || sharedLink.isReel
+                                      ? 'aspect-[3/4]'
+                                      : 'aspect-[4/5]'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenSharedLink?.({
+                                        postId: sharedLink.postId,
+                                        isReel: sharedLink.isReel,
+                                        isStory: sharedLink.isStory,
+                                      })
+                                    }
+                                    className="relative block h-full w-full cursor-pointer text-left focus:outline-none"
+                                    aria-label={
+                                      sharedLink.isStory
+                                        ? 'Open mentioned story'
+                                        : sharedLink.isReel
+                                          ? 'Open mentioned Reel'
+                                          : 'Open mentioned post'
+                                    }
+                                  >
+                                    {isTextOnlyMatchedPost && matchedPost && textBg ? (
+                                      <div
+                                        className={`flex h-full w-full items-center justify-center p-4 text-center ${
+                                          textBg.isLight ? 'text-[#201C2B]' : 'text-white'
+                                        }`}
+                                        style={{ background: textBg.gradient || textBg.swatch }}
+                                      >
+                                        <p className="line-clamp-5 text-[15px] font-bold leading-snug">
+                                          {stripCaptionMetadataTags(matchedPost.caption)}
+                                        </p>
+                                      </div>
+                                    ) : previewIsVideo && previewMediaUrl ? (
+                                      posterUrl ? (
+                                        <img
+                                          src={posterUrl}
+                                          alt={headerLabel}
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <video
+                                          src={getPlayableVideoUrl(previewMediaUrl)}
+                                          muted
+                                          playsInline
+                                          preload="metadata"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      )
+                                    ) : previewMediaUrl ? (
+                                      <img
+                                        src={previewMediaUrl}
+                                        alt={headerLabel}
+                                        className="h-full w-full object-cover"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#6C4CF1] to-[#22C7B8] p-4 text-center text-white">
+                                        <p className="text-sm font-semibold">{headerLabel}</p>
+                                      </div>
+                                    )}
+
+                                    {/* Subtle top author pill matching Instagram preview */}
+                                    <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1.5 bg-gradient-to-b from-black/55 to-transparent px-3 pt-2.5 pb-5">
+                                      <span className="truncate text-[11px] font-semibold text-white/95 drop-shadow-xs">
+                                        {isSelf ? `@${profile.username}` : `@${peerHandle}`}
+                                      </span>
+                                    </div>
+
+                                    {previewIsVideo && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                                      >
+                                        <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs shadow-lg">
+                                          <Play className="h-5 w-5 fill-white translate-x-0.5" />
+                                        </span>
+                                      </span>
+                                    )}
+                                  </button>
+
+                                  {(canAddToStory || canRepostPostFromCard) && (
+                                    <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
+                                      {canAddToStory && matchedStory && onRepostStatusToStory && (
+                                        <button
+                                          type="button"
+                                          disabled={chatRepostBusyId !== null}
+                                          onClick={async (e) => {
+                                            e.stopPropagation();
+                                            setChatRepostBusyId(busyToken);
+                                            try {
+                                              await onRepostStatusToStory(matchedStory);
+                                            } finally {
+                                              setChatRepostBusyId(null);
+                                            }
+                                          }}
+                                          data-testid={`chat-add-to-story-${msg.id}`}
+                                          className="pointer-events-auto inline-flex min-h-[38px] max-w-full items-center justify-center gap-1.5 rounded-2xl bg-[#1E1C28]/88 px-4 py-2 text-[13px] font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-[#1E1C28] active:scale-[0.97] disabled:opacity-65 cursor-pointer"
+                                        >
+                                          <span className="truncate">
+                                            {chatRepostBusyId === busyToken
+                                              ? 'Adding…'
+                                              : 'Add to your story'}
+                                          </span>
+                                        </button>
+                                      )}
+                                      {canRepostPostFromCard && matchedPost && onRepostPost && (
+                                        <button
+                                          type="button"
+                                          disabled={chatRepostBusyId !== null}
+                                          onClick={async (e) => {
+                                            e.stopPropagation();
+                                            setChatRepostBusyId(busyToken);
+                                            try {
+                                              await onRepostPost(matchedPost);
+                                            } finally {
+                                              setChatRepostBusyId(null);
+                                            }
+                                          }}
+                                          data-testid={`chat-repost-mention-${msg.id}`}
+                                          className="pointer-events-auto inline-flex min-h-[38px] max-w-full items-center justify-center gap-1.5 rounded-2xl bg-[#1E1C28]/88 px-4 py-2 text-[13px] font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-[#1E1C28] active:scale-[0.97] disabled:opacity-65 cursor-pointer"
+                                        >
+                                          <Repeat2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                          <span className="truncate">
+                                            {chatRepostBusyId === busyToken
+                                              ? 'Posting…'
+                                              : 'Repost'}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className={isSelf ? 'pr-0.5' : 'pl-9'}>
+                              {renderMeta(false)}
+                            </div>
+
+                            {msg.reaction && (
+                              <span
+                                className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-[#E7E3F3] bg-white px-1.5 text-xs shadow-sm ${
+                                  isSelf ? 'mr-1' : 'ml-9'
+                                }`}
+                              >
+                                {msg.reaction}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
 
                     return (
                       <div

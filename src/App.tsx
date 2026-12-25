@@ -409,6 +409,16 @@ export default function App() {
   const [liveNotifications, setLiveNotifications] = useState<UserNotification[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [openStoryAuthorUid, setOpenStoryAuthorUid] = useState<string | null>(null);
+  const [focusPostTarget, setFocusPostTarget] = useState<{
+    postId: string;
+    openComments?: boolean;
+    openLikes?: boolean;
+  } | null>(null);
+  const [focusReelTarget, setFocusReelTarget] = useState<{
+    reelId: string;
+    openComments?: boolean;
+  } | null>(null);
+  const [focusFriendRequests, setFocusFriendRequests] = useState(false);
   const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const [loadingLivePosts, setLoadingLivePosts] = useState(false);
   const [loadingMoreLivePosts, setLoadingMoreLivePosts] = useState(false);
@@ -4584,6 +4594,9 @@ export default function App() {
               onReportPost={(post) =>
                 setReportTarget({ type: 'post', id: post.id, name: `${post.authorName}’s reel` })
               }
+              focusReelId={focusReelTarget?.reelId ?? null}
+              focusOpenComments={Boolean(focusReelTarget?.openComments)}
+              onConsumeFocusReel={() => setFocusReelTarget(null)}
             />
           )}
           {activeTab === 'home' && (
@@ -4646,6 +4659,12 @@ export default function App() {
               onOpenProfile={() => setProfileOpen(true)}
               openStoryAuthorUid={openStoryAuthorUid}
               onConsumeOpenStory={() => setOpenStoryAuthorUid(null)}
+              focusPostId={focusPostTarget?.postId ?? null}
+              focusOpenComments={Boolean(focusPostTarget?.openComments)}
+              focusOpenLikes={Boolean(focusPostTarget?.openLikes)}
+              onConsumeFocusPost={() => setFocusPostTarget(null)}
+              focusFriendRequests={focusFriendRequests}
+              onConsumeFocusFriendRequests={() => setFocusFriendRequests(false)}
               onMentionClick={(username) => {
                 const match = effectivePeople.find(
                   (p) => (p.username ?? '').toLowerCase() === username.toLowerCase(),
@@ -4825,10 +4844,31 @@ export default function App() {
               onOpenSharedLink={({ postId, isReel, isStory }) => {
                 setActiveConversationId(null);
                 if (isStory) {
+                  const hasStory = (verifiedAuthUser ? liveStatuses : state.socialStatuses ?? []).some(
+                    (s) => s.authorUid === postId,
+                  );
                   handleNavigate('home');
-                  setOpenStoryAuthorUid(postId);
+                  if (hasStory) {
+                    setOpenStoryAuthorUid(postId);
+                  } else {
+                    showToast('This story is no longer available.', 'info');
+                  }
+                } else if (isReel) {
+                  handleNavigate('reels');
+                  setFocusReelTarget({ reelId: postId });
                 } else {
-                  handleNavigate(isReel ? 'reels' : 'home');
+                  const matched = effectiveSocialPosts.find((p) => p.id === postId);
+                  if (matched && isVideoPostMedia(matched.imageUrl, matched.storagePath)) {
+                    handleNavigate('reels');
+                    setFocusReelTarget({ reelId: postId });
+                  } else {
+                    handleNavigate('home');
+                    if (matched) {
+                      setFocusPostTarget({ postId });
+                    } else {
+                      showToast('This post is no longer available.', 'info');
+                    }
+                  }
                 }
               }}
               onRepostPost={handleRepostPost}
@@ -5100,15 +5140,56 @@ export default function App() {
             void markNotificationRead(verifiedAuthUser.uid, notif.id).catch(() => {});
           }
           if (notif.type === 'story_mention') {
+            const targetAuthorUid = notif.targetId || notif.actorUid;
+            const hasStory = (verifiedAuthUser ? liveStatuses : state.socialStatuses ?? []).some(
+              (s) => s.authorUid === targetAuthorUid,
+            );
             handleNavigate('home');
-            setOpenStoryAuthorUid(notif.actorUid);
-          } else if (notif.type === 'friend_request' || notif.type === 'friend_accept') {
+            if (hasStory) {
+              setOpenStoryAuthorUid(targetAuthorUid);
+            } else {
+              showToast('This story is no longer available.', 'info');
+            }
+          } else if (
+            notif.type === 'post_like' ||
+            notif.type === 'post_comment' ||
+            notif.type === 'post_mention' ||
+            notif.type === 'friend_post'
+          ) {
+            const targetPostId = notif.targetId;
+            const matchedPost = targetPostId
+              ? effectiveSocialPosts.find((p) => p.id === targetPostId)
+              : undefined;
+            if (!matchedPost) {
+              handleNavigate('home');
+              showToast('This post is no longer available.', 'info');
+              return;
+            }
+            const isReelTarget = isVideoPostMedia(matchedPost.imageUrl, matchedPost.storagePath);
+            if (isReelTarget) {
+              handleNavigate('reels');
+              setFocusReelTarget({
+                reelId: matchedPost.id,
+                openComments: notif.type === 'post_comment',
+              });
+            } else {
+              handleNavigate('home');
+              setFocusPostTarget({
+                postId: matchedPost.id,
+                openComments: notif.type === 'post_comment',
+                openLikes: notif.type === 'post_like',
+              });
+            }
+          } else if (notif.type === 'friend_accept') {
             const match = effectivePeople.find((p) => (p.uid ?? p.id) === notif.actorUid);
-            if (match && notif.type === 'friend_accept') {
+            if (match) {
               handleMessagePerson(match);
             } else {
               handleNavigate('home');
             }
+          } else if (notif.type === 'friend_request') {
+            handleNavigate('home');
+            setFocusFriendRequests(true);
           } else {
             handleNavigate('home');
           }

@@ -23,6 +23,7 @@ import { WordScrambleGame } from './games/WordScrambleGame';
 import { EmojiDecodeGame } from './games/EmojiDecodeGame';
 import { MemoryMatchGame } from './games/MemoryMatchGame';
 import { WouldYouRatherGame } from './games/WouldYouRatherGame';
+import { ImposterGame } from './games/ImposterGame';
 import { EntertainmentHub } from './EntertainmentHub';
 
 interface PlayViewProps {
@@ -310,6 +311,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
     );
   }
 
+  if (effectiveActiveGame === 'imposter-game') {
+    return (
+      <ImposterGame
+        profile={profile}
+        activeSession={activeGameSession}
+        invitedSessions={invitedGameSessions}
+        selfUid={selfUid}
+        friendOpponent={activeFriendOpponent}
+        onBack={onExitGameArena}
+        onRematch={onRematchGame}
+        onPlaySolo={onPlayGameSolo}
+        onComplete={onQuizComplete}
+      />
+    );
+  }
+
   const visibleGames =
     category === 'All'
       ? GAME_CATALOG
@@ -511,7 +528,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
               Add friends first to unlock multiplayer games together
             </p>
             <p className="mx-auto max-w-md text-sm text-[#716D7D]">
-              Once a friend request is accepted, you can challenge one or more friends to all 7
+              Once a friend request is accepted, you can challenge one or more friends to all 8
               animated games.
             </p>
             <button
@@ -575,7 +592,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                     <button
                       type="button"
                       onClick={() => onInviteFriendToGame(friend, 'world-quiz')}
@@ -596,6 +613,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       className="min-h-[36px] rounded-xl bg-[#FF6B70] px-2 text-xs font-semibold text-white hover:bg-[#F1585D] whitespace-nowrap"
                     >
                       Emoji
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onInviteFriendToGame(friend, 'imposter-game')}
+                      className="min-h-[36px] rounded-xl bg-[#201C2B] px-2 text-xs font-semibold text-white hover:bg-[#342E45] whitespace-nowrap"
+                    >
+                      Imposter
                     </button>
                   </div>
                 </div>

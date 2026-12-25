@@ -1937,7 +1937,7 @@
         },
         "gameId": {
           "type": "string",
-          "enum": ["world-quiz", "draw-guess", "two-truths"],
+          "enum": ["world-quiz", "draw-guess", "two-truths", "word-scramble", "emoji-decode", "memory-match", "would-you-rather", "imposter-game"],
           "description": "Game type identifier."
         },
         "hostUid": {

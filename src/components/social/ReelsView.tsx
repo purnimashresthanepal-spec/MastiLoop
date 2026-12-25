@@ -85,6 +85,9 @@ interface ReelsViewProps {
   onDeleteComment: (postId: string, commentId: string) => Promise<void>;
   onSharePostToPerson: (post: SocialPost, person: Person) => Promise<void> | void;
   onReportPost: (post: SocialPost) => void;
+  focusReelId?: string | null;
+  focusOpenComments?: boolean;
+  onConsumeFocusReel?: () => void;
 }
 
 interface ReelSlideProps {
@@ -638,6 +641,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   onDeleteComment,
   onSharePostToPerson,
   onReportPost,
+  focusReelId = null,
+  focusOpenComments = false,
+  onConsumeFocusReel,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -707,6 +713,25 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       setActiveIndex(visibleReels.length - 1);
     }
   }, [activeIndex, visibleReels.length]);
+
+  useEffect(() => {
+    if (!focusReelId || allReels.length === 0) return;
+    const idx = allReels.findIndex((r) => r.id === focusReelId);
+    if (idx === -1) return;
+    setFilterMode('all');
+    setActiveIndex(idx);
+    const timer = window.setTimeout(() => {
+      const targetSlide = slideRefs.current[idx];
+      if (targetSlide) {
+        targetSlide.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (focusOpenComments) {
+        setCommentsReelId(focusReelId);
+      }
+    }, 100);
+    onConsumeFocusReel?.();
+    return () => window.clearTimeout(timer);
+  }, [focusReelId, focusOpenComments, allReels, onConsumeFocusReel]);
 
   useEffect(() => {
     return () => {
