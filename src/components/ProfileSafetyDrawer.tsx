@@ -82,10 +82,12 @@ import {
 } from '../utils/callNotification';
 import {
   fetchPushServerConfig,
+  getPushDiagnosticsSnapshot,
   isCurrentDevicePushSubscribed,
   sendSelfTestWebPush,
   subscribeDeviceToWebPush,
   unsubscribeDeviceFromWebPush,
+  type PushDiagnosticsSnapshot,
   type PushServerConfig,
 } from '../services/pushService';
 import {
@@ -190,6 +192,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   );
   const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
   const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(null);
+  const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtoneId());
@@ -249,10 +252,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     void fetchPushServerConfig(true).then(async (cfg) => {
       if (!active) return;
       setPushConfig(cfg);
-      let sub = await isCurrentDevicePushSubscribed(cfg.publicKey, authUser?.uid);
+      let snap = await getPushDiagnosticsSnapshot(cfg.publicKey, authUser?.uid);
+      let sub = snap.hasLocalSub && !snap.keyMismatch && (!authUser?.uid || snap.firestoreSaved);
       if (
         !sub &&
         cfg.configured &&
+        cfg.keyPairValid !== false &&
         authUser?.uid &&
         authUser.emailVerified &&
         typeof Notification !== 'undefined' &&
@@ -260,8 +265,12 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
       ) {
         const res = await subscribeDeviceToWebPush(authUser.uid);
         sub = res.ok;
+        snap = await getPushDiagnosticsSnapshot(cfg.publicKey, authUser.uid);
       }
-      if (active) setPushSubscribed(sub);
+      if (active) {
+        setPushSubscribed(sub);
+        setPushDiag(snap);
+      }
     });
     return () => {
       active = false;
@@ -1736,31 +1745,56 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         );
                       })}
                     </div>
-                    <div className="mt-2 rounded-xl border border-[#E7E3F3] bg-[#FAF9FE] p-3 space-y-2">
+                    <div className="mt-2 rounded-xl border border-[#E7E3F3] bg-[#FAF9FE] p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-[#201C2B]">
                           Background &amp; closed-app alerts
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && pushSubscribed && (
-                            <button
-                              type="button"
-                              disabled={pushBusy}
-                              onClick={async () => {
-                                setPushBusy(true);
-                                const res = await sendSelfTestWebPush(authUser.uid);
-                                setTestAlertStatus(
-                                  res.ok
-                                    ? 'Closed-app push sent to this device!'
-                                    : res.error || 'Could not send closed-app push.',
-                                );
-                                setPushBusy(false);
-                                window.setTimeout(() => setTestAlertStatus(null), 4000);
-                              }}
-                              className="min-h-[30px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-2.5 text-[11px] font-semibold text-[#175B40] hover:bg-[#E1F7EC] disabled:opacity-60"
-                            >
-                              Test push
-                            </button>
+                          {pushConfig?.configured && pushConfig.keyPairValid !== false && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && pushSubscribed && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={pushBusy}
+                                onClick={async () => {
+                                  setPushBusy(true);
+                                  const res = await sendSelfTestWebPush(authUser.uid);
+                                  setTestAlertStatus(
+                                    res.ok
+                                      ? `Test push sent (${res.sent} device)!`
+                                      : res.error || 'Could not send test push.',
+                                  );
+                                  const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
+                                  setPushDiag(snap);
+                                  setPushBusy(false);
+                                }}
+                                className="min-h-[30px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-2.5 text-[11px] font-semibold text-[#175B40] hover:bg-[#E1F7EC] disabled:opacity-60"
+                              >
+                                Test push
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pushBusy}
+                                onClick={() => {
+                                  setPushBusy(true);
+                                  setTestAlertStatus('Close or lock the app now — real alert arrives in 5s!');
+                                  void sendSelfTestWebPush(authUser.uid, {
+                                    delaySec: 5,
+                                    kind: 'message',
+                                  }).then(async (res) => {
+                                    if (!res.ok) {
+                                      setTestAlertStatus(res.error || 'Closed-app test failed.');
+                                    }
+                                    const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
+                                    setPushDiag(snap);
+                                    setPushBusy(false);
+                                  });
+                                }}
+                                className="min-h-[30px] rounded-lg border border-[#6C4CF1]/30 bg-[#F3F0FF] px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#E9E2FF] disabled:opacity-60"
+                              >
+                                Test closed (5s)
+                              </button>
+                            </>
                           )}
                           {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
                             <button
@@ -1781,8 +1815,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                       : res.error || 'Could not enable alerts on this browser.',
                                   );
                                 }
+                                const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
+                                setPushDiag(snap);
                                 setPushBusy(false);
-                                window.setTimeout(() => setTestAlertStatus(null), 3500);
                               }}
                               className="min-h-[30px] rounded-lg border border-[#DDD7EE] bg-white px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#F3F0FF] disabled:opacity-60"
                             >
@@ -1802,18 +1837,37 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                             ? 'Checking notification status…'
                             : !pushConfig.configured
                               ? 'Background alerts are not enabled on this server yet.'
-                              : !authUser?.emailVerified
-                                ? 'Sign in to automatically get call and message alerts when the app is closed.'
-                                : pushSubscribed
-                                  ? 'Active on this device. You will receive call and message alerts even when the app is closed or screen is locked.'
-                                  : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
+                              : pushConfig.keyPairValid === false
+                                ? 'Server VAPID public and private keys do not match. Update both keys together in server settings.'
+                                : !authUser?.emailVerified
+                                  ? 'Sign in to automatically get call and message alerts when the app is closed.'
+                                  : pushSubscribed
+                                    ? 'Active on this device. Tap Test closed (5s), then close or lock your phone right away to verify wake-up.'
+                                    : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
                       </p>
-                      {testAlertStatus && (
+                      {pushConfig && authUser?.emailVerified && notifPermission !== 'unsupported' && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[#ECE8F6] pt-2 text-[10px] font-medium text-[#716D7D]">
+                          <span className={pushConfig.configured && pushConfig.keyPairValid !== false ? 'text-[#175B40]' : 'text-[#B42318]'}>
+                            Server keys: {pushConfig.configured ? (pushConfig.keyPairValid === false ? 'Mismatch' : 'OK') : 'Missing'}
+                          </span>
+                          <span className={pushDiag?.swActive ? 'text-[#175B40]' : 'text-[#B45309]'}>
+                            Worker: {pushDiag?.swActive ? 'Active' : 'Not ready'}
+                          </span>
+                          <span className={pushDiag?.firestoreSaved ? 'text-[#175B40]' : 'text-[#B45309]'}>
+                            Device saved: {pushDiag?.firestoreSaved ? 'Yes' : 'No'}
+                          </span>
+                        </div>
+                      )}
+                      {(testAlertStatus || pushDiag?.lastPush) && (
                         <p
                           role="status"
-                          className="rounded-lg border border-[#DDD7EE] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#4B3A99]"
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                            (testAlertStatus ? /fail|mismatch|error|expired|not|0 device/i.test(testAlertStatus) : !pushDiag?.lastPush?.ok)
+                              ? 'border-[#F3C6C6] bg-[#FEF3F2] text-[#B42318]'
+                              : 'border-[#DDD7EE] bg-white text-[#4B3A99]'
+                          }`}
                         >
-                          {testAlertStatus}
+                          {testAlertStatus || pushDiag?.lastPush?.label}
                         </p>
                       )}
                     </div>

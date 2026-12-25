@@ -1823,7 +1823,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         {!activeTool && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-3 z-20 flex touch-pan-x items-center gap-3 overflow-x-auto px-3.5 pb-1"
+            className="no-scrollbar absolute inset-x-0 bottom-3 z-20 flex touch-pan-x items-center gap-3 overflow-x-auto px-3.5 pb-1"
           >
             {availableTools.map((tool) => {
               const Icon = tool.icon;
@@ -2643,7 +2643,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
               {activeTool === 'stickers' && !isVideoMode && (
                 <div className="space-y-2.5">
-                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
                     {STICKER_CATEGORY_TABS.map((cat) => (
                       <button
                         key={cat.id}
@@ -2743,7 +2743,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
                     {PHOTO_TEXT_FONTS.map((f) => (
                       <button
                         key={f.id}
@@ -2760,7 +2760,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
                     {TEXT_GRADIENTS.map((g) => (
                       <button
                         key={g.id}
@@ -2815,7 +2815,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               )}
 
               {activeTool === 'effects' && sourceImage && !isVideoMode && (
-                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
                   {PHOTO_FILTERS.map((preset) => {
                     const active = edit.filterId === preset.id;
                     return (
@@ -2863,7 +2863,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                     </button>
                   </div>
                   {aiError && <p className="text-xs text-[#FF9A9E]">{aiError}</p>}
-                  <div className="flex gap-2 overflow-x-auto pb-1">
+                  <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
                     {QUICK_LOOK_PRESETS.map((p) => (
                       <button
                         key={p.id}

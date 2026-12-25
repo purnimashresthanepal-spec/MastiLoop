@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import * as webPush from 'web-push';
 import { verifyFirebaseIdToken } from './mediaUploadCore.mjs';
 
@@ -26,6 +27,28 @@ function cleanEnvValue(value) {
     .trim();
 }
 
+/**
+ * Mathematically verifies that a base64url VAPID public/private key pair matches on P-256.
+ * `web-push.setVapidDetails()` only checks string length and will silently accept mismatched pairs.
+ * @param {string} publicKey
+ * @param {string} privateKey
+ */
+export function validateVapidKeyPair(publicKey, privateKey) {
+  if (!publicKey || !privateKey) return null;
+  try {
+    const privBuf = Buffer.from(privateKey, 'base64url');
+    const pubBuf = Buffer.from(publicKey, 'base64url');
+    if (privBuf.length !== 32 || pubBuf.length !== 65 || pubBuf[0] !== 0x04) {
+      return false;
+    }
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.setPrivateKey(privBuf);
+    return ecdh.getPublicKey().equals(pubBuf);
+  } catch {
+    return false;
+  }
+}
+
 export function getVapidConfig(env = process.env) {
   const publicKey = cleanEnvValue(env.VAPID_PUBLIC_KEY || env.VITE_VAPID_PUBLIC_KEY);
   const privateKey = cleanEnvValue(env.VAPID_PRIVATE_KEY);
@@ -37,8 +60,12 @@ export function getVapidConfig(env = process.env) {
     subject = `mailto:${rawSubject}`;
   }
 
+  const configured = Boolean(publicKey && privateKey);
+  const keyPairValid = configured ? validateVapidKeyPair(publicKey, privateKey) : null;
+
   return {
-    configured: Boolean(publicKey && privateKey),
+    configured,
+    keyPairValid,
     publicKey,
     privateKey,
     subject,
@@ -147,18 +174,30 @@ export function sanitizePushRequest(rawBody) {
   if (type === 'self-test') {
     const title = cleanText(rawPayload.title, 40) || 'MastiLoop';
     const text = cleanText(rawPayload.body ?? rawPayload.text, 140) || 'Background push notifications are working!';
+    const rawDelay = typeof rawPayload.delaySec === 'number' ? rawPayload.delaySec : 0;
+    const delaySec = Number.isFinite(rawDelay) ? Math.min(6, Math.max(0, Math.floor(rawDelay))) : 0;
+    const kind = rawPayload.kind === 'call' ? 'call' : 'message';
     return {
       ok: true,
       targetUid,
-      payload: {
-        type: 'chat-message',
-        conversationId: 'test-push',
-        senderName: title,
-        body: text,
-      },
+      payload:
+        kind === 'call'
+          ? {
+              type: 'incoming-call',
+              callId: 'test-call-closed',
+              mode: 'video',
+              callerName: title,
+            }
+          : {
+              type: 'chat-message',
+              conversationId: 'test-push',
+              senderName: title,
+              body: text,
+            },
       ttl: 120,
       urgency: 'high',
       isSelfTest: true,
+      delaySec,
     };
   }
 
@@ -349,6 +388,7 @@ export async function handlePushRequest({
       status: 200,
       json: {
         configured: vapid.configured,
+        keyPairValid: vapid.keyPairValid,
         publicKey: vapid.configured ? vapid.publicKey : null,
       },
     };
@@ -365,6 +405,18 @@ export async function handlePushRequest({
         configured: false,
         sent: 0,
         error: 'Web Push VAPID keys are not configured on the server yet.',
+      },
+    };
+  }
+
+  if (webPushLib === webPush && vapid.keyPairValid === false) {
+    return {
+      status: 503,
+      json: {
+        configured: true,
+        keyPairValid: false,
+        sent: 0,
+        error: 'Server VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY do not match. Regenerate the pair and update server env vars.',
       },
     };
   }
@@ -423,6 +475,10 @@ export async function handlePushRequest({
     };
   }
 
+  if (sanitized.isSelfTest && sanitized.delaySec && sanitized.delaySec > 0) {
+    await new Promise((resolve) => setTimeout(resolve, sanitized.delaySec * 1000));
+  }
+
   const jsonPayload = JSON.stringify(sanitized.payload);
   let sent = 0;
   let failed = 0;
@@ -478,6 +534,7 @@ export async function handlePushRequest({
     status: 200,
     json: {
       configured: true,
+      attempted: lookup.subscriptions.length,
       sent,
       failed,
       expiredSubIds,

@@ -135,7 +135,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex flex-col bg-[#F6F5FB]"
+      className="fixed inset-0 z-[120] flex flex-col bg-[#F8F7FC]"
       role="dialog"
       aria-modal="true"
       aria-label="Notifications"
@@ -187,7 +187,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             className={`rounded-full px-4 py-1.5 text-[13px] font-semibold transition cursor-pointer ${
               filter === 'all'
                 ? 'bg-[#6C4CF1] text-white shadow-sm'
-                : 'bg-[#F0EDF8] text-[#4B4659] hover:bg-[#E7E2F4]'
+                : 'bg-[#F1EEF8] text-[#524E5E] hover:bg-[#E8E2FF]'
             }`}
           >
             All
@@ -199,7 +199,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             className={`rounded-full px-4 py-1.5 text-[13px] font-semibold transition cursor-pointer ${
               filter === 'unread'
                 ? 'bg-[#6C4CF1] text-white shadow-sm'
-                : 'bg-[#F0EDF8] text-[#4B4659] hover:bg-[#E7E2F4]'
+                : 'bg-[#F1EEF8] text-[#524E5E] hover:bg-[#E8E2FF]'
             }`}
           >
             Unread{unreadCount > 0 ? ` (${unreadCount})` : ''}
@@ -218,12 +218,12 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
               <p className="font-display text-[17px] font-semibold text-[#201C2B]">
                 {filter === 'unread' ? 'All caught up!' : 'No notifications yet'}
               </p>
-              <p className="mt-1.5 max-w-[290px] text-[13.5px] leading-relaxed text-[#6B6578]">
+              <p className="mt-1.5 max-w-[290px] text-[13.5px] leading-relaxed text-[#716D7D]">
                 Likes, comments, friend requests, new posts from friends, and story or post mentions will appear here.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#ECE8F6] bg-white sm:my-4 sm:overflow-hidden sm:rounded-[22px] sm:border sm:border-[#E7E3F3]">
+            <div className="divide-y divide-[#E7E3F3] bg-white sm:my-4 sm:overflow-hidden sm:rounded-[22px] sm:border sm:border-[#E7E3F3]">
               {groupedSections.map((section) => (
                 <section key={section.label} aria-label={section.label}>
                   <h3 className="bg-[#FAF9FE] px-4 py-2 text-[12px] font-bold uppercase tracking-wider text-[#716D7D] sm:px-5">
@@ -253,7 +253,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                           className={`group flex min-h-[68px] items-start gap-3.5 px-4 py-3.5 cursor-pointer transition sm:px-5 ${
                             notif.read
                               ? 'hover:bg-[#FAF9FE]'
-                              : 'bg-[#6C4CF1]/[0.06] hover:bg-[#6C4CF1]/[0.10]'
+                              : 'bg-[#F3F0FF]/55 hover:bg-[#F3F0FF]/80'
                           }`}
                         >
                           {/* Avatar + type badge */}
@@ -267,7 +267,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                               alt={notif.actorName}
                             />
                             <span
-                              className={`absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full ${badge.bg} ring-2 ring-white shadow-sm`}
+                              className={`absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full ${badge.bg} border-2 border-white shadow-sm`}
                             >
                               {badge.icon}
                             </span>
@@ -277,16 +277,16 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                           <div className="min-w-0 flex-1">
                             <p className="text-[14px] leading-snug text-[#201C2B]">
                               <span className="font-bold">{notif.actorName}</span>{' '}
-                              <span className="font-normal text-[#4A4458]">{copy.actionText}</span>
+                              <span className="font-normal text-[#524E5E]">{copy.actionText}</span>
                             </p>
                             {copy.detail && (
-                              <p className="mt-0.5 line-clamp-2 text-[12.5px] text-[#6A6476]">
+                              <p className="mt-0.5 line-clamp-2 text-[12.5px] text-[#716D7D]">
                                 {copy.detail}
                               </p>
                             )}
                             <p
                               className={`mt-1 text-[11.5px] font-semibold ${
-                                notif.read ? 'text-[#8A8496]' : 'text-[#6C4CF1]'
+                                notif.read ? 'text-[#716D7D]' : 'text-[#6C4CF1]'
                               }`}
                             >
                               {formatRelativeTime(notif.createdAtMs)}
@@ -308,7 +308,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onRejectFriendRequest(pendingRequestId, notif)}
-                                  className="min-h-[36px] rounded-xl bg-[#F0EDF8] px-4 py-1.5 text-[12.5px] font-semibold text-[#3A3547] hover:bg-[#E4DFEF] active:scale-[0.98] transition cursor-pointer"
+                                  className="min-h-[36px] rounded-xl bg-[#F1EEF8] px-4 py-1.5 text-[12.5px] font-semibold text-[#524E5E] hover:bg-[#E8E2FF] active:scale-[0.98] transition cursor-pointer"
                                 >
                                   Delete
                                 </button>
@@ -342,7 +342,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                                   onDeleteNotification(notif.id);
                                 }}
                                 aria-label="Remove notification"
-                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#8A8496] opacity-75 hover:bg-[#FFF0F0] hover:text-[#E5484D] sm:opacity-0 sm:group-hover:opacity-100 transition cursor-pointer"
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#716D7D] opacity-75 hover:bg-[#FFF0F0] hover:text-[#D93D43] sm:opacity-0 sm:group-hover:opacity-100 transition cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>

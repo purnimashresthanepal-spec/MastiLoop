@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   checkPushRateLimit,
+  generateServerVapidKeys,
   getVapidConfig,
   handlePushRequest,
   parseFirestoreSubscriptionDoc,
   sanitizePushRequest,
+  validateVapidKeyPair,
 } from '../server/webPushCore.mjs';
 
 test('getVapidConfig reports unconfigured when keys are missing and never leaks private key on GET', async () => {
@@ -26,6 +28,7 @@ test('getVapidConfig reports unconfigured when keys are missing and never leaks 
   assert.equal(configuredRes.status, 200);
   assert.deepEqual(configuredRes.json, {
     configured: true,
+    keyPairValid: false,
     publicKey: 'BPublicKey123',
   });
   assert.equal('privateKey' in (configuredRes.json || {}), false);
@@ -302,4 +305,33 @@ test('parseFirestoreSubscriptionDoc falls back to doc.name ID and handlePushRequ
   assert.deepEqual(deliveredEndpoints, ['https://fcm.googleapis.com/fcm/send/active-dev']);
   assert.ok(requestedUrls.some((u) => u.includes('pageSize=50')));
   assert.ok(requestedUrls.some((u) => u.includes('pageToken=tok_page_2')));
+});
+
+test('validateVapidKeyPair catches mismatched keys and sanitizePushRequest supports bounded self-test delay', async () => {
+  const pairA = generateServerVapidKeys();
+  const pairB = generateServerVapidKeys();
+  assert.equal(validateVapidKeyPair(pairA.publicKey, pairA.privateKey), true);
+  assert.equal(validateVapidKeyPair(pairA.publicKey, pairB.privateKey), false);
+
+  const mismatchPost = await handlePushRequest({
+    method: 'POST',
+    env: {
+      VAPID_PUBLIC_KEY: pairA.publicKey,
+      VAPID_PRIVATE_KEY: pairB.privateKey,
+    },
+    body: { targetUid: 'u1', payload: { type: 'self-test' } },
+    firebaseApiKey: 'test-key',
+    projectId: 'test-proj',
+    databaseId: 'test-db',
+  });
+  assert.equal(mismatchPost.status, 503);
+  assert.equal((mismatchPost.json as { keyPairValid?: boolean })?.keyPairValid, false);
+
+  const delayedCall = sanitizePushRequest({
+    targetUid: 'me_1',
+    payload: { type: 'self-test', kind: 'call', delaySec: 99, title: 'MastiLoop' },
+  });
+  assert.equal(delayedCall.ok, true);
+  assert.equal(delayedCall.delaySec, 6);
+  assert.equal((delayedCall.payload as Record<string, unknown>).type, 'incoming-call');
 });

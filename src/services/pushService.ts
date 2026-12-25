@@ -10,7 +10,49 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 
 export interface PushServerConfig {
   configured: boolean;
+  keyPairValid?: boolean | null;
   publicKey: string | null;
+}
+
+export interface LastPushDiagnostic {
+  label: string;
+  atMs: number;
+  ok: boolean;
+}
+
+export interface PushDiagnosticsSnapshot {
+  swActive: boolean;
+  hasLocalSub: boolean;
+  firestoreSaved: boolean;
+  keyMismatch: boolean;
+  lastPush: LastPushDiagnostic | null;
+}
+
+const LAST_PUSH_DIAG_KEY = 'mastiloop_last_push_diag_v1';
+
+export function getLastPushDiagnostic(): LastPushDiagnostic | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_PUSH_DIAG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastPushDiagnostic>;
+    if (typeof parsed.label !== 'string' || typeof parsed.atMs !== 'number') return null;
+    return { label: parsed.label, atMs: parsed.atMs, ok: Boolean(parsed.ok) };
+  } catch {
+    return null;
+  }
+}
+
+function recordLastPushDiagnostic(label: string, ok: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      LAST_PUSH_DIAG_KEY,
+      JSON.stringify({ label: label.slice(0, 160), atMs: Date.now(), ok }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export interface WebPushSyncResult {
@@ -107,13 +149,20 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
     if (!res.ok) {
       return { configured: false, publicKey: null };
     }
-    const data = (await res.json()) as { configured?: unknown; publicKey?: unknown };
+    const data = (await res.json()) as {
+      configured?: unknown;
+      keyPairValid?: unknown;
+      publicKey?: unknown;
+    };
     const configured =
       data.configured === true &&
       typeof data.publicKey === 'string' &&
       data.publicKey.length > 0;
+    const keyPairValid =
+      typeof data.keyPairValid === 'boolean' ? data.keyPairValid : configured ? true : null;
     cachedServerConfig = {
       configured,
+      keyPairValid,
       publicKey: configured ? (data.publicKey as string) : null,
     };
     cachedConfigFetchedAt = Date.now();
@@ -297,33 +346,47 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
   }
 }
 
+export async function getPushDiagnosticsSnapshot(
+  expectedPublicKey?: string | null,
+  uid?: string | null,
+): Promise<PushDiagnosticsSnapshot> {
+  const lastPush = getLastPushDiagnostic();
+  if (!isWebPushSupported()) {
+    return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+  }
+  try {
+    const registration = await ensureServiceWorkerReady(2500);
+    const swActive = Boolean(registration?.active);
+    if (!registration) {
+      return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+    }
+    const sub = await registration.pushManager.getSubscription();
+    if (!sub) {
+      return { swActive, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+    }
+    let keyMismatch = false;
+    if (expectedPublicKey) {
+      const expectedKey = urlBase64ToUint8Array(expectedPublicKey);
+      keyMismatch = !applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey);
+    }
+    let firestoreSaved = false;
+    if (uid && sub.endpoint) {
+      const subId = await computeSubscriptionId(sub.endpoint);
+      const snap = await getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null);
+      firestoreSaved = Boolean(snap && snap.exists());
+    }
+    return { swActive, hasLocalSub: true, firestoreSaved, keyMismatch, lastPush };
+  } catch {
+    return { swActive: false, hasLocalSub: false, firestoreSaved: false, keyMismatch: false, lastPush };
+  }
+}
+
 export async function isCurrentDevicePushSubscribed(
   expectedPublicKey?: string | null,
   uid?: string | null,
 ): Promise<boolean> {
-  if (!isWebPushSupported()) return false;
-  try {
-    const registration = await ensureServiceWorkerReady(2500);
-    if (!registration) return false;
-    const sub = await registration.pushManager.getSubscription();
-    if (!sub) return false;
-    if (expectedPublicKey) {
-      const expectedKey = urlBase64ToUint8Array(expectedPublicKey);
-      if (!applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey)) {
-        return false;
-      }
-    }
-    if (uid && sub.endpoint) {
-      const subId = await computeSubscriptionId(sub.endpoint);
-      const snap = await getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null);
-      if (snap && !snap.exists()) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const snap = await getPushDiagnosticsSnapshot(expectedPublicKey, uid);
+  return snap.hasLocalSub && !snap.keyMismatch && (!uid || snap.firestoreSaved);
 }
 
 export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
@@ -346,6 +409,7 @@ export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
 
 export async function sendSelfTestWebPush(
   uid: string,
+  options?: { delaySec?: number; kind?: 'message' | 'call' },
 ): Promise<{ ok: boolean; sent: number; error?: string }> {
   if (!uid || typeof window === 'undefined') {
     return { ok: false, sent: 0, error: 'Sign in first to test closed-app push.' };
@@ -354,19 +418,33 @@ export async function sendSelfTestWebPush(
   if (!currentUser || !currentUser.emailVerified || currentUser.uid !== uid) {
     return { ok: false, sent: 0, error: 'Verify your account email first.' };
   }
+  const delaySec =
+    typeof options?.delaySec === 'number' && Number.isFinite(options.delaySec)
+      ? Math.min(6, Math.max(0, Math.floor(options.delaySec)))
+      : 0;
+  const kind = options?.kind === 'call' ? 'call' : 'message';
   try {
-    const res = await postPushWithTokenRetry({
-      targetUid: uid,
-      payload: {
-        type: 'self-test',
-        title: 'MastiLoop',
-        body: 'Closed-app & mobile push notification is working!',
+    const res = await postPushWithTokenRetry(
+      {
+        targetUid: uid,
+        payload: {
+          type: 'self-test',
+          kind,
+          delaySec,
+          title: kind === 'call' ? 'MastiLoop Call Test' : 'MastiLoop',
+          body:
+            delaySec > 0
+              ? 'Closed-app background push woke up this device!'
+              : 'Closed-app & mobile push notification is working!',
+        },
       },
-    });
+      { keepalive: true },
+    );
     if (!res) {
       return { ok: false, sent: 0, error: 'Verify your account email first.' };
     }
     const data = (await res.json().catch(() => ({}))) as {
+      attempted?: number;
       sent?: number;
       failed?: number;
       expiredSubIds?: string[];
@@ -376,24 +454,26 @@ export async function sendSelfTestWebPush(
       void deleteExpiredPushSubscriptions(uid, data.expiredSubIds);
     }
     if (!res.ok) {
-      return { ok: false, sent: 0, error: data.error || `Push server error (HTTP ${res.status}).` };
+      const msg = data.error || `Push server error (HTTP ${res.status}).`;
+      recordLastPushDiagnostic(`Test push failed: ${msg}`, false);
+      return { ok: false, sent: 0, error: msg };
     }
     const sent = typeof data.sent === 'number' ? data.sent : 0;
     const failed = typeof data.failed === 'number' ? data.failed : 0;
-    return {
-      ok: sent > 0,
-      sent,
-      ...(sent === 0
-        ? {
-            error:
-              failed > 0
-                ? data.error || 'Push service rejected this device subscription.'
-                : 'No active push subscription found for this device. Tap Turn off then Turn on.',
-          }
-        : {}),
-    };
+    if (sent > 0) {
+      recordLastPushDiagnostic(`Test ${kind} push delivered to ${sent} device(s).`, true);
+      return { ok: true, sent };
+    }
+    const errText =
+      failed > 0
+        ? data.error || 'Push service rejected this device subscription.'
+        : 'No active push subscription found for this device. Tap Turn off then Turn on.';
+    recordLastPushDiagnostic(`Test ${kind} push: ${errText}`, false);
+    return { ok: false, sent: 0, error: errText };
   } catch {
-    return { ok: false, sent: 0, error: 'Network error sending test push.' };
+    const msg = 'Network error sending test push.';
+    recordLastPushDiagnostic(msg, false);
+    return { ok: false, sent: 0, error: msg };
   }
 }
 
@@ -405,28 +485,47 @@ export async function sendServerWebPush(
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.emailVerified || currentUser.uid === targetUid) return;
 
+  const label = payload.type === 'incoming-call' ? 'Call push' : 'Message push';
   try {
     let cfg = await fetchPushServerConfig();
     if (!cfg.configured && payload.type === 'incoming-call') {
       cfg = await fetchPushServerConfig(true);
     }
-    if (!cfg.configured) return;
+    if (!cfg.configured) {
+      recordLastPushDiagnostic(`${label}: server VAPID keys not configured.`, false);
+      return;
+    }
+    if (cfg.keyPairValid === false) {
+      recordLastPushDiagnostic(`${label}: server VAPID key pair mismatch.`, false);
+      return;
+    }
     const res = await postPushWithTokenRetry(
       { targetUid, payload },
       { keepalive: true },
     );
     if (!res) return;
     const data = (await res.json().catch(() => ({}))) as {
+      attempted?: number;
       sent?: number;
       failed?: number;
       error?: string;
     };
     if (!res.ok) {
+      const msg = `${label} failed (HTTP ${res.status}): ${data.error || 'rejected'}`;
+      recordLastPushDiagnostic(msg, false);
       console.warn('[MastiLoop Push] Request failed:', res.status, data.error || '');
       return;
     }
-    if ((data.sent ?? 0) === 0 && (data.failed ?? 0) > 0) {
+    const sent = typeof data.sent === 'number' ? data.sent : 0;
+    const failed = typeof data.failed === 'number' ? data.failed : 0;
+    if (sent > 0) {
+      recordLastPushDiagnostic(`${label} sent to ${sent} device(s).`, true);
+    } else if (failed > 0) {
+      const msg = `${label} rejected: ${data.error || 'push service error'}`;
+      recordLastPushDiagnostic(msg, false);
       console.warn('[MastiLoop Push] Delivery failed:', data.error || '');
+    } else {
+      recordLastPushDiagnostic(`${label}: friend has 0 devices registered for background alerts.`, false);
     }
   } catch {
     // Push delivery is best-effort and must never break calls or chat sends
