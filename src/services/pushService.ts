@@ -17,6 +17,7 @@ export interface WebPushSyncResult {
   ok: boolean;
   reason?: 'unsupported' | 'permission-denied' | 'not-configured' | 'signed-out' | 'error';
   subscriptionId?: string;
+  error?: string;
 }
 
 export type ServerPushPayload =
@@ -107,7 +108,10 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
       return { configured: false, publicKey: null };
     }
     const data = (await res.json()) as { configured?: unknown; publicKey?: unknown };
-    const configured = data.configured === true && typeof data.publicKey === 'string' && data.publicKey.length > 0;
+    const configured =
+      data.configured === true &&
+      typeof data.publicKey === 'string' &&
+      data.publicKey.length > 0;
     cachedServerConfig = {
       configured,
       publicKey: configured ? (data.publicKey as string) : null,
@@ -154,6 +158,49 @@ async function ensureServiceWorkerReady(
   }
 }
 
+async function deleteExpiredPushSubscriptions(uid: string, expiredSubIds: unknown): Promise<void> {
+  if (!uid || !Array.isArray(expiredSubIds) || expiredSubIds.length === 0) return;
+  const uniqueIds = Array.from(
+    new Set(
+      expiredSubIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id)),
+    ),
+  );
+  await Promise.all(
+    uniqueIds.map((subId) =>
+      deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => {}),
+    ),
+  );
+}
+
+async function postPushWithTokenRetry(
+  body: Record<string, unknown>,
+  options?: { keepalive?: boolean },
+): Promise<Response | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return null;
+
+  const sendOnce = async (forceRefresh: boolean) => {
+    const idToken = await currentUser.getIdToken(forceRefresh);
+    return fetch('/api/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(body),
+      ...(options?.keepalive ? { keepalive: true } : {}),
+    });
+  };
+
+  let res = await sendOnce(false);
+  if (res.status === 401) {
+    res = await sendOnce(true);
+  }
+  return res;
+}
+
 export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSyncResult> {
   if (!uid) return { ok: false, reason: 'signed-out' };
   if (!isWebPushSupported()) return { ok: false, reason: 'unsupported' };
@@ -165,9 +212,13 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
   }
 
   try {
-    const registration = await ensureServiceWorkerReady();
+    const registration = await ensureServiceWorkerReady(7000);
     if (!registration) {
-      return { ok: false, reason: 'error' };
+      return {
+        ok: false,
+        reason: 'error',
+        error: 'Service worker is not ready yet. Please refresh the app.',
+      };
     }
     const expectedKey = urlBase64ToUint8Array(cfg.publicKey);
     let subscription = await registration.pushManager.getSubscription();
@@ -195,7 +246,11 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
     const p256dh = typeof json.keys?.p256dh === 'string' ? json.keys.p256dh.trim() : '';
     const authKey = typeof json.keys?.auth === 'string' ? json.keys.auth.trim() : '';
     if (!endpoint.startsWith('https://') || !p256dh || !authKey) {
-      return { ok: false, reason: 'error' };
+      return {
+        ok: false,
+        reason: 'error',
+        error: 'Browser returned an incomplete push subscription.',
+      };
     }
 
     const subId = await computeSubscriptionId(endpoint);
@@ -226,13 +281,25 @@ export async function subscribeDeviceToWebPush(uid: string): Promise<WebPushSync
 
     return { ok: true, subscriptionId: subId };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/pushSubscriptions`);
-    return { ok: false, reason: 'error' };
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    try {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/pushSubscriptions`);
+    } catch {
+      // Already logged cleanly via handleFirestoreError; avoid unhandled rejection during background sync
+    }
+    return {
+      ok: false,
+      reason: 'error',
+      error: rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')
+        ? 'Finish signing in / profile setup first, then turn on alerts.'
+        : 'Could not sync push alerts on this device right now.',
+    };
   }
 }
 
 export async function isCurrentDevicePushSubscribed(
   expectedPublicKey?: string | null,
+  uid?: string | null,
 ): Promise<boolean> {
   if (!isWebPushSupported()) return false;
   try {
@@ -242,7 +309,16 @@ export async function isCurrentDevicePushSubscribed(
     if (!sub) return false;
     if (expectedPublicKey) {
       const expectedKey = urlBase64ToUint8Array(expectedPublicKey);
-      return applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey);
+      if (!applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey)) {
+        return false;
+      }
+    }
+    if (uid && sub.endpoint) {
+      const subId = await computeSubscriptionId(sub.endpoint);
+      const snap = await getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null);
+      if (snap && !snap.exists()) {
+        return false;
+      }
     }
     return true;
   } catch {
@@ -279,27 +355,26 @@ export async function sendSelfTestWebPush(
     return { ok: false, sent: 0, error: 'Verify your account email first.' };
   }
   try {
-    const idToken = await currentUser.getIdToken();
-    const res = await fetch('/api/push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
+    const res = await postPushWithTokenRetry({
+      targetUid: uid,
+      payload: {
+        type: 'self-test',
+        title: 'MastiLoop',
+        body: 'Closed-app & mobile push notification is working!',
       },
-      body: JSON.stringify({
-        targetUid: uid,
-        payload: {
-          type: 'self-test',
-          title: 'MastiLoop',
-          body: 'Closed-app & mobile push notification is working!',
-        },
-      }),
     });
+    if (!res) {
+      return { ok: false, sent: 0, error: 'Verify your account email first.' };
+    }
     const data = (await res.json().catch(() => ({}))) as {
       sent?: number;
       failed?: number;
+      expiredSubIds?: string[];
       error?: string;
     };
+    if (Array.isArray(data.expiredSubIds) && data.expiredSubIds.length > 0) {
+      void deleteExpiredPushSubscriptions(uid, data.expiredSubIds);
+    }
     if (!res.ok) {
       return { ok: false, sent: 0, error: data.error || `Push server error (HTTP ${res.status}).` };
     }
@@ -331,17 +406,16 @@ export async function sendServerWebPush(
   if (!currentUser || !currentUser.emailVerified || currentUser.uid === targetUid) return;
 
   try {
-    const cfg = await fetchPushServerConfig();
+    let cfg = await fetchPushServerConfig();
+    if (!cfg.configured && payload.type === 'incoming-call') {
+      cfg = await fetchPushServerConfig(true);
+    }
     if (!cfg.configured) return;
-    const idToken = await currentUser.getIdToken();
-    const res = await fetch('/api/push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ targetUid, payload }),
-    });
+    const res = await postPushWithTokenRetry(
+      { targetUid, payload },
+      { keepalive: true },
+    );
+    if (!res) return;
     const data = (await res.json().catch(() => ({}))) as {
       sent?: number;
       failed?: number;

@@ -191,3 +191,115 @@ test('parseFirestoreSubscriptionDoc and handlePushRequest deliver real encrypted
   assert.equal(sentCalls[0].urgency, 'high');
   assert.ok(checkPushRateLimit('fresh_user_rate_test', 1000));
 });
+
+test('parseFirestoreSubscriptionDoc falls back to doc.name ID and handlePushRequest paginates and flags 410 expired tokens', async () => {
+  const fromName = parseFirestoreSubscriptionDoc({
+    name: 'projects/proj-1/databases/db-1/documents/users/u1/pushSubscriptions/sub_legacy_99',
+    fields: {
+      endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/legacy99' },
+      p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+      auth: { stringValue: 'AuthSecretVal' },
+    },
+  });
+  assert.equal(fromName?.id, 'sub_legacy_99');
+
+  const requestedUrls: string[] = [];
+  const fakeFetch: typeof fetch = async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href.includes('identitytoolkit.googleapis.com')) {
+      return new Response(
+        JSON.stringify({ users: [{ localId: 'sender_page_test', emailVerified: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (!href.includes('pageToken=')) {
+      return new Response(
+        JSON.stringify({
+          documents: [
+            {
+              name: 'projects/p/databases/d/documents/users/r2/pushSubscriptions/sub_old',
+              fields: {
+                endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/expired-dev' },
+                p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+                auth: { stringValue: 'AuthSecretVal' },
+              },
+            },
+          ],
+          nextPageToken: 'tok_page_2',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        documents: [
+          {
+            fields: {
+              id: { stringValue: 'sub_active' },
+              endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/active-dev' },
+              p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+              auth: { stringValue: 'AuthSecretVal' },
+            },
+          },
+          {
+            fields: {
+              id: { stringValue: 'sub_active_dup' },
+              endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/active-dev' },
+              p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
+              auth: { stringValue: 'AuthSecretVal' },
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  const deliveredEndpoints: string[] = [];
+  const fakeWebPush = {
+    setVapidDetails: () => {},
+    sendNotification: async (sub: { endpoint: string }) => {
+      if (sub.endpoint.endsWith('/expired-dev')) {
+        const err = new Error('Gone') as Error & { statusCode: number };
+        err.statusCode = 410;
+        throw err;
+      }
+      deliveredEndpoints.push(sub.endpoint);
+      return {} as never;
+    },
+  };
+
+  const res = await handlePushRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-id-token' },
+    body: {
+      targetUid: 'receiver_2',
+      payload: {
+        type: 'chat-message',
+        conversationId: 'a_b',
+        senderName: 'Raju',
+        text: 'Hello!',
+      },
+    },
+    env: {
+      VAPID_PUBLIC_KEY: 'BPublicKey123',
+      VAPID_PRIVATE_KEY: 'PrivateKey456',
+      VAPID_SUBJECT: 'mailto:admin@example.com',
+    },
+    firebaseApiKey: 'fb-key',
+    projectId: 'proj-1',
+    databaseId: 'db-1',
+    fetchImpl: fakeFetch,
+    webPushLib: fakeWebPush as never,
+  });
+
+  assert.equal(res.status, 200);
+  const resJson = res.json as { sent?: number; failed?: number; expiredSubIds?: string[] } | null;
+  assert.equal(resJson?.sent, 1);
+  assert.equal(resJson?.failed, 1);
+  assert.deepEqual(resJson?.expiredSubIds, ['sub_old']);
+  assert.deepEqual(deliveredEndpoints, ['https://fcm.googleapis.com/fcm/send/active-dev']);
+  assert.ok(requestedUrls.some((u) => u.includes('pageSize=50')));
+  assert.ok(requestedUrls.some((u) => u.includes('pageToken=tok_page_2')));
+});

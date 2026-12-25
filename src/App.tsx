@@ -449,6 +449,10 @@ export default function App() {
   } | null>(null);
   const handledCallParamRef = useRef(false);
   const handledConversationParamRef = useRef(false);
+  const pendingSwCallActionRef = useRef<{
+    action: 'answer' | 'decline' | 'open';
+    callId: string;
+  } | null>(null);
   const activeTabRef = useRef<TabId>(activeTab);
   activeTabRef.current = activeTab;
 
@@ -1194,6 +1198,24 @@ export default function App() {
       params.delete('tab');
       params.delete('reel');
       params.delete('post');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    const callActionParam = params.get('callAction');
+    const callIdParam = params.get('callId');
+    if (
+      !pendingSwCallActionRef.current &&
+      callIdParam &&
+      (callActionParam === 'answer' || callActionParam === 'decline' || callActionParam === 'open')
+    ) {
+      pendingSwCallActionRef.current = {
+        action: callActionParam,
+        callId: callIdParam,
+      };
+      params.delete('callAction');
+      params.delete('callId');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
@@ -4097,6 +4119,36 @@ export default function App() {
   const handleSelectConversationRef = useRef(handleSelectConversation);
   handleSelectConversationRef.current = handleSelectConversation;
 
+  // Re-sync push subscription once profile/friendships finish loading (recovers brand-new accounts)
+  useEffect(() => {
+    if (!authReady || !verifiedAuthUser || !state.onboardingComplete || !friendshipsLoaded) return;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
+    }
+  }, [authReady, verifiedAuthUser, state.onboardingComplete, friendshipsLoaded]);
+
+  // Execute Answer / Decline / Open tapped on a call notification while the app was closed
+  useEffect(() => {
+    const pending = pendingSwCallActionRef.current;
+    if (!pending || !authReady || !verifiedAuthUser) return;
+    if (pending.action === 'decline') {
+      pendingSwCallActionRef.current = null;
+      if (callSession.incomingCall?.callId === pending.callId) {
+        declineIncomingCallRef.current();
+      } else {
+        void declineDirectCall(pending.callId, verifiedAuthUser.uid).catch(() => {});
+      }
+      return;
+    }
+    if (callSession.incomingCall?.callId === pending.callId) {
+      const action = pending.action;
+      pendingSwCallActionRef.current = null;
+      if (action === 'answer') {
+        handleAcceptIncomingCallRef.current();
+      }
+    }
+  }, [authReady, verifiedAuthUser, callSession.incomingCall?.callId]);
+
   // Handle Answer / Decline tapped directly on the installed app notification banner
   useEffect(() => {
     return subscribeToSwCallActions((msg) => {
@@ -4114,6 +4166,7 @@ export default function App() {
       setActiveTab('inbox');
       if (conversationId) {
         handleSelectConversationRef.current(conversationId);
+        closeMessageNotifications(conversationId);
       }
     });
   }, []);

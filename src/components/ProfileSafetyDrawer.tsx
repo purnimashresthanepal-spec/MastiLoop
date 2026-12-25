@@ -249,13 +249,24 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
     void fetchPushServerConfig(true).then(async (cfg) => {
       if (!active) return;
       setPushConfig(cfg);
-      const sub = await isCurrentDevicePushSubscribed(cfg.publicKey);
+      let sub = await isCurrentDevicePushSubscribed(cfg.publicKey, authUser?.uid);
+      if (
+        !sub &&
+        cfg.configured &&
+        authUser?.uid &&
+        authUser.emailVerified &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        const res = await subscribeDeviceToWebPush(authUser.uid);
+        sub = res.ok;
+      }
       if (active) setPushSubscribed(sub);
     });
     return () => {
       active = false;
     };
-  }, [authUser?.uid, open, section]);
+  }, [authUser?.uid, authUser?.emailVerified, open, section]);
 
   useEffect(() => {
     setDisplayName(profile.displayName);
@@ -1767,7 +1778,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                                   setTestAlertStatus(
                                     res.ok
                                       ? 'Background alerts active on this device!'
-                                      : 'Could not enable alerts on this browser.',
+                                      : res.error || 'Could not enable alerts on this browser.',
                                   );
                                 }
                                 setPushBusy(false);

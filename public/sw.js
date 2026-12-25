@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mastiloop-shell-v7';
+const CACHE_NAME = 'mastiloop-shell-v8';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
@@ -83,13 +83,14 @@ async function showIncomingCallOsNotification(payload = {}) {
       : 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
   const title = `${callerName} is calling…`;
+  const callId = payload.callId || null;
   const data = {
     kind: 'call',
-    callId: payload.callId || null,
+    callId,
     channelId: payload.channelId || null,
     mode,
     callerName,
-    url: '/',
+    url: callId ? `/?callAction=open&callId=${encodeURIComponent(callId)}` : '/',
   };
   const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
   const fullOptions = {
@@ -259,13 +260,28 @@ self.addEventListener('push', (event) => {
 });
 
 self.addEventListener('pushsubscriptionchange', (event) => {
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+  const renewAndNotify = async () => {
+    try {
+      const hasNew = Boolean(event && event.newSubscription);
+      if (!hasNew && event?.oldSubscription?.options?.applicationServerKey) {
+        await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: event.oldSubscription.options.applicationServerKey,
+        });
+      }
+    } catch {
+      // Client will re-subscribe automatically when reopened
+    }
+    try {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       clients.forEach((client) => {
         client.postMessage({ type: 'PUSH_SUBSCRIPTION_CHANGED' });
       });
-    }),
-  );
+    } catch {
+      // Ignore client notification errors
+    }
+  };
+  event.waitUntil(renewAndNotify());
 });
 
 self.addEventListener('notificationclick', (event) => {

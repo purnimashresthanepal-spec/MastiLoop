@@ -665,9 +665,14 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
+    const pushConfigured = Boolean(
+      (pushEnv.VAPID_PUBLIC_KEY || pushEnv.VITE_VAPID_PUBLIC_KEY || '').trim() &&
+        (pushEnv.VAPID_PRIVATE_KEY || '').trim(),
+    );
     res.json({
       ok: true,
       wsSupported: true,
+      pushConfigured,
       activeChannels: channels.size,
       activeRelays: relayChannels.size,
     });

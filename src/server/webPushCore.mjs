@@ -200,9 +200,14 @@ export function parseFirestoreSubscriptionDoc(rawDoc) {
   const auth = typeof fields.auth?.stringValue === 'string'
     ? fields.auth.stringValue.trim()
     : '';
-  const id = typeof fields.id?.stringValue === 'string'
-    ? fields.id.stringValue.trim()
-    : '';
+  const nameId =
+    typeof doc.name === 'string' && doc.name.includes('/')
+      ? doc.name.split('/').pop()?.trim() || ''
+      : '';
+  const id =
+    typeof fields.id?.stringValue === 'string' && fields.id.stringValue.trim()
+      ? fields.id.stringValue.trim()
+      : nameId;
   if (!endpoint.startsWith('https://') || !p256dh || !auth) return null;
   return {
     id,
@@ -214,6 +219,7 @@ export function parseFirestoreSubscriptionDoc(rawDoc) {
 /**
  * Reads recipient push subscriptions via Firestore REST using the caller's verified ID token,
  * so Firestore security rules enforce friend/thread permissions with zero IAM secrets.
+ * Fetches up to 100 docs across pages so stale subscriptions never hide an active phone.
  * @param {{
  *   targetUid: string;
  *   idToken: string;
@@ -232,48 +238,69 @@ export async function fetchTargetPushSubscriptions({
   if (!projectId || !databaseId) {
     return { ok: false, status: 503, subscriptions: [], error: 'Firestore config missing.' };
   }
-  const url =
+  const baseUrl =
     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
     `/databases/${encodeURIComponent(databaseId)}` +
-    `/documents/users/${encodeURIComponent(targetUid)}/pushSubscriptions?pageSize=10`;
+    `/documents/users/${encodeURIComponent(targetUid)}/pushSubscriptions?pageSize=50`;
 
-  let res;
-  try {
-    res = await fetchImpl(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch {
-    return { ok: false, status: 502, subscriptions: [], error: 'Could not reach Firestore.' };
+  /** @type {Array<{ id: string; endpoint: string; keys: { p256dh: string; auth: string } }>} */
+  const subscriptions = [];
+  const seenEndpoints = new Set();
+  let pageToken = '';
+
+  for (let page = 0; page < 2; page += 1) {
+    const url = pageToken
+      ? `${baseUrl}&pageToken=${encodeURIComponent(pageToken)}`
+      : baseUrl;
+
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      return { ok: false, status: 502, subscriptions: [], error: 'Could not reach Firestore.' };
+    }
+
+    if (res.status === 403 || res.status === 401) {
+      return {
+        ok: false,
+        status: 403,
+        subscriptions: [],
+        error: 'Not allowed to send push alerts to this user.',
+      };
+    }
+    if (res.status === 404) {
+      break;
+    }
+    if (!res.ok) {
+      return { ok: false, status: 502, subscriptions: [], error: 'Failed to load push targets.' };
+    }
+
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      return { ok: false, status: 502, subscriptions: [], error: 'Invalid Firestore response.' };
+    }
+
+    const docs = Array.isArray(data?.documents) ? data.documents : [];
+    for (const doc of docs) {
+      const parsed = parseFirestoreSubscriptionDoc(doc);
+      if (parsed && !seenEndpoints.has(parsed.endpoint)) {
+        seenEndpoints.add(parsed.endpoint);
+        subscriptions.push(parsed);
+      }
+    }
+
+    pageToken = typeof data?.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+    if (!pageToken) break;
   }
 
-  if (res.status === 403 || res.status === 401) {
-    return {
-      ok: false,
-      status: 403,
-      subscriptions: [],
-      error: 'Not allowed to send push alerts to this user.',
-    };
-  }
-  if (res.status === 404) {
-    return { ok: true, status: 200, subscriptions: [] };
-  }
-  if (!res.ok) {
-    return { ok: false, status: 502, subscriptions: [], error: 'Failed to load push targets.' };
-  }
-
-  let data;
-  try {
-    data = await res.json();
-  } catch {
-    return { ok: false, status: 502, subscriptions: [], error: 'Invalid Firestore response.' };
-  }
-
-  const docs = Array.isArray(data?.documents) ? data.documents : [];
-  const subscriptions = docs.map(parseFirestoreSubscriptionDoc).filter(Boolean);
   return { ok: true, status: 200, subscriptions };
 }
 
