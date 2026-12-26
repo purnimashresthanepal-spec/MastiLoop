@@ -8,18 +8,23 @@ import {
 } from '../utils/callNotification';
 import { subscribeDeviceToWebPush } from '../services/pushService';
 
-const DISMISS_STORAGE_KEY = 'mastiloop_notif_banner_dismissed_v1';
-const DISMISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PROMPT_SEEN_STORAGE_KEY = 'mastiloop_notif_prompt_seen_v1';
 
-function wasDismissedRecently(): boolean {
+function hasSeenPrompt(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    const raw = window.localStorage.getItem(DISMISS_STORAGE_KEY);
-    if (!raw) return false;
-    const ts = Number(raw);
-    return Number.isFinite(ts) && Date.now() - ts < DISMISS_TTL_MS;
+    return window.localStorage.getItem(PROMPT_SEEN_STORAGE_KEY) === 'true';
   } catch {
     return false;
+  }
+}
+
+function markPromptSeen(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PROMPT_SEEN_STORAGE_KEY, 'true');
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -41,24 +46,21 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
       return;
     }
     const perm = getCallNotificationPermission();
-    setVisible(perm === 'default' && !wasDismissedRecently());
+    setVisible(perm === 'default' && !hasSeenPrompt());
   }, [uid]);
 
   if (!visible || !uid) return null;
 
   const handleDismiss = () => {
+    markPromptSeen();
     setVisible(false);
-    try {
-      window.localStorage.setItem(DISMISS_STORAGE_KEY, String(Date.now()));
-    } catch {
-      // Ignore storage errors
-    }
   };
 
   const handleAllow = async () => {
     setBusy(true);
     try {
       const perm = await requestCallNotificationPermission();
+      markPromptSeen();
       if (perm === 'granted') {
         setCallAlertsEnabled(true);
         setMessageAlertsEnabled(true);
@@ -66,7 +68,7 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
         setVisible(false);
         onEnabled?.();
       } else {
-        handleDismiss();
+        setVisible(false);
       }
     } finally {
       setBusy(false);
@@ -75,38 +77,59 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
 
   return (
     <div
-      role="region"
-      aria-label="Enable notifications"
-      className="mb-4 flex items-center gap-3 rounded-2xl border border-[#DDD7EE] bg-white px-3.5 py-3 shadow-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="notif-prompt-title"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) {
+          handleDismiss();
+        }
+      }}
     >
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F3F0FF] text-[#6C4CF1]">
-        <BellRing className="h-5 w-5" aria-hidden="true" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold leading-snug text-[#201C2B]">
-          Turn on call &amp; message alerts
-        </p>
-        <p className="text-xs leading-snug text-[#716D7D]">
-          Receive voice, video call, and chat notifications even when the app is closed.
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleAllow()}
-          className="min-h-[36px] rounded-xl bg-[#6C4CF1] px-3.5 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 transition-colors whitespace-nowrap"
-        >
-          {busy ? 'Enabling…' : 'Allow'}
-        </button>
+      <div className="relative w-full max-w-sm rounded-3xl border border-[#DDD7EE] bg-white p-6 text-center shadow-2xl">
         <button
           type="button"
           onClick={handleDismiss}
-          aria-label="Dismiss notification prompt"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF] hover:text-[#201C2B] transition-colors"
+          disabled={busy}
+          aria-label="Close notification prompt"
+          className="absolute right-3.5 top-3.5 inline-flex h-8 w-8 items-center justify-center rounded-full text-[#716D7D] hover:bg-[#F3F0FF] hover:text-[#201C2B] disabled:opacity-50"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
+
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F3F0FF] text-[#6C4CF1]">
+          <BellRing className="h-7 w-7" aria-hidden="true" />
+        </div>
+
+        <h2
+          id="notif-prompt-title"
+          className="text-lg font-bold tracking-tight text-[#201C2B]"
+        >
+          Allow notifications
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-[#716D7D]">
+          Turn on call, message, and background alerts together so you never miss updates even when the app is closed.
+        </p>
+
+        <div className="mt-5 flex flex-col gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAllow()}
+            className="min-h-[44px] w-full rounded-xl bg-[#6C4CF1] px-4 text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 transition-colors"
+          >
+            {busy ? 'Enabling alerts…' : 'Allow'}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleDismiss}
+            className="min-h-[40px] w-full rounded-xl border border-[#E7E3F3] bg-white px-4 text-sm font-medium text-[#716D7D] hover:bg-[#F8F7FC] hover:text-[#201C2B] disabled:opacity-60 transition-colors"
+          >
+            Not now
+          </button>
+        </div>
       </div>
     </div>
   );

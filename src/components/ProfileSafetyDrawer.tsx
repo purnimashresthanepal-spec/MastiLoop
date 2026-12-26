@@ -76,21 +76,15 @@ import {
   requestCallNotificationPermission,
   setCallAlertsEnabled,
   setMessageAlertsEnabled,
-  showIncomingCallNotification,
-  showMessageNotification,
-  closeIncomingCallNotification,
 } from '../utils/callNotification';
 import {
-  clearLastPushDiagnostic,
   fetchPushServerConfig,
   getCachedPushActive,
   getCachedPushServerConfig,
   getPushDiagnosticsSnapshot,
   isPushExplicitlyOptedOut,
-  sendSelfTestWebPush,
   subscribeDeviceToWebPush,
   unsubscribeDeviceFromWebPush,
-  type PushDiagnosticsSnapshot,
   type PushServerConfig,
 } from '../services/pushService';
 import {
@@ -193,12 +187,10 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
   const [notifPermission, setNotifPermission] = useState(() =>
     getCallNotificationPermission(),
   );
-  const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [pushConfig, setPushConfig] = useState<PushServerConfig | null>(() =>
     getCachedPushServerConfig(),
   );
-  const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(() => getCachedPushActive());
   const [pushChecking, setPushChecking] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -283,7 +275,6 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
         if (sub || snap.swActive || isPushExplicitlyOptedOut()) {
           setPushSubscribed(sub);
         }
-        setPushDiag(snap);
         setPushChecking(false);
       }
     });
@@ -1543,13 +1534,20 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
               </div>
 
               <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC]/70 p-4 space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#201C2B]">
-                    Calls &amp; Message Notifications
-                  </h3>
-                  <p className="text-xs text-[#716D7D]">
-                    Get Messenger-style call &amp; chat banners, vibration, and ringtones in your installed app.
-                  </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#201C2B]">
+                      Notifications
+                    </h3>
+                    <p className="text-xs text-[#716D7D]">
+                      Call, message, and background alerts together — even when the app is closed.
+                    </p>
+                  </div>
+                  {authUser?.emailVerified && notifPermission === 'granted' && (callAlertsEnabled || messageAlertsEnabled) && pushSubscribed && (
+                    <span className="shrink-0 rounded-full bg-[#E9FBF8] px-2.5 py-0.5 text-[11px] font-semibold text-[#0E9A8E]">
+                      Active
+                    </span>
+                  )}
                 </div>
 
                 <div className="rounded-xl border border-[#E7E3F3] bg-white p-3.5 space-y-3">
@@ -1566,19 +1564,29 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           Voice &amp; video call alerts
                         </span>
                         <span className="block text-xs text-[#716D7D]">
-                          Show Answer &amp; Decline notification banners when a call comes in.
+                          Ring and show Answer &amp; Decline alerts, including in the background.
                         </span>
                       </span>
                     </label>
                     <input
                       id="set-call-alerts"
                       type="checkbox"
+                      disabled={pushBusy}
                       checked={callAlertsEnabled}
                       onChange={async (e) => {
                         const next = e.target.checked;
                         setCallAlertsEnabledState(next);
                         setCallAlertsEnabled(next);
-                        if (!next) return;
+                        setPushStatus(null);
+                        if (!next) {
+                          if (!messageAlertsEnabled && authUser?.uid) {
+                            setPushBusy(true);
+                            await unsubscribeDeviceFromWebPush(authUser.uid);
+                            setPushSubscribed(false);
+                            setPushBusy(false);
+                          }
+                          return;
+                        }
                         let perm = notifPermission;
                         if (perm === 'default') {
                           perm = await requestCallNotificationPermission();
@@ -1586,8 +1594,9 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         }
                         if (perm === 'granted' && authUser?.uid && authUser.emailVerified) {
                           setPushBusy(true);
-                          const res = await subscribeDeviceToWebPush(authUser.uid);
+                          const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                           setPushSubscribed(res.ok);
+                          if (!res.ok && res.error) setPushStatus(res.error);
                           setPushBusy(false);
                         }
                       }}
@@ -1605,22 +1614,32 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       </span>
                       <span className="min-w-0">
                         <span className="block text-sm font-semibold text-[#201C2B]">
-                          Message notifications
+                          Message &amp; activity alerts
                         </span>
                         <span className="block text-xs text-[#716D7D]">
-                          Notify you when a new chat message arrives outside the open chat.
+                          Get chat and notification updates outside the app and when closed.
                         </span>
                       </span>
                     </label>
                     <input
                       id="set-message-alerts"
                       type="checkbox"
+                      disabled={pushBusy}
                       checked={messageAlertsEnabled}
                       onChange={async (e) => {
                         const next = e.target.checked;
                         setMessageAlertsEnabledState(next);
                         setMessageAlertsEnabled(next);
-                        if (!next) return;
+                        setPushStatus(null);
+                        if (!next) {
+                          if (!callAlertsEnabled && authUser?.uid) {
+                            setPushBusy(true);
+                            await unsubscribeDeviceFromWebPush(authUser.uid);
+                            setPushSubscribed(false);
+                            setPushBusy(false);
+                          }
+                          return;
+                        }
                         let perm = notifPermission;
                         if (perm === 'default') {
                           perm = await requestCallNotificationPermission();
@@ -1630,6 +1649,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           setPushBusy(true);
                           const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                           setPushSubscribed(res.ok);
+                          if (!res.ok && res.error) setPushStatus(res.error);
                           setPushBusy(false);
                         }
                       }}
@@ -1637,85 +1657,69 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                     />
                   </div>
 
-                  {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                  {(notifPermission !== 'granted' ||
+                    (authUser?.emailVerified &&
+                      pushConfig?.configured &&
+                      pushConfig.keyPairValid !== false &&
+                      (callAlertsEnabled || messageAlertsEnabled) &&
+                      !pushSubscribed &&
+                      !pushChecking)) && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F3F0FF] px-3 py-2.5">
                       <span className="text-xs text-[#4B3A99]">
-                        {notifPermission === 'denied'
-                          ? 'Notifications are blocked in browser/phone settings.'
-                          : 'Allow notifications for incoming call and message alerts.'}
+                        {notifPermission === 'unsupported'
+                          ? 'On iPhone Safari, tap Share → Add to Home Screen to enable notifications.'
+                          : notifPermission === 'denied'
+                            ? 'Notifications are blocked in browser or phone settings.'
+                            : 'Allow notifications to get alerts when the app is open or closed.'}
                       </span>
-                      {notifPermission === 'default' && (
+                      {notifPermission !== 'denied' && notifPermission !== 'unsupported' && (
                         <button
                           type="button"
+                          disabled={pushBusy}
                           onClick={async () => {
-                            const perm = await requestCallNotificationPermission();
-                            setNotifPermission(perm);
+                            setPushBusy(true);
+                            setPushStatus(null);
+                            let perm: NotificationPermission | 'unsupported' = notifPermission;
+                            if (perm === 'default') {
+                              perm = await requestCallNotificationPermission();
+                              setNotifPermission(perm);
+                            }
                             if (perm === 'granted') {
                               setCallAlertsEnabledState(true);
                               setCallAlertsEnabled(true);
                               setMessageAlertsEnabledState(true);
                               setMessageAlertsEnabled(true);
                               if (authUser?.uid && authUser.emailVerified) {
-                                setPushBusy(true);
                                 const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
                                 setPushSubscribed(res.ok);
-                                setPushBusy(false);
+                                setPushStatus(
+                                  res.ok
+                                    ? 'Notifications and background alerts enabled!'
+                                    : res.error || 'Could not enable background alerts on this device.',
+                                );
                               }
                             }
+                            setPushBusy(false);
                           }}
-                          className="min-h-[34px] rounded-lg bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB]"
+                          className="min-h-[34px] rounded-lg bg-[#6C4CF1] px-3 text-xs font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60"
                         >
-                          Enable notifications
+                          {pushBusy ? 'Enabling…' : 'Enable notifications'}
                         </button>
                       )}
                     </div>
                   )}
 
-                  {notifPermission === 'granted' && (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[#F1EEF8] pt-3">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await showMessageNotification({
-                            conversationId: 'test-preview',
-                            senderName: 'MastiLoop Test',
-                            text: 'Chat message notification is working!',
-                          });
-                          setTestAlertStatus(
-                            ok ? 'Test message notification sent.' : 'Enable message alerts first.',
-                          );
-                          window.setTimeout(() => setTestAlertStatus(null), 3000);
-                        }}
-                        className="min-h-[34px] rounded-lg border border-[#DDD7EE] bg-[#FAF9FE] px-3 text-xs font-semibold text-[#4B3A99] hover:bg-[#F3F0FF]"
-                      >
-                        Test message alert
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await showIncomingCallNotification({
-                            callId: 'test-call-preview',
-                            mode: 'video',
-                            callerName: 'MastiLoop Test',
-                          });
-                          setTestAlertStatus(
-                            ok ? 'Test video call alert sent.' : 'Enable call alerts first.',
-                          );
-                          window.setTimeout(() => {
-                            closeIncomingCallNotification();
-                            setTestAlertStatus(null);
-                          }, 4500);
-                        }}
-                        className="min-h-[34px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-3 text-xs font-semibold text-[#175B40] hover:bg-[#E1F7EC]"
-                      >
-                        Test call alert
-                      </button>
-                      {testAlertStatus && (
-                        <span className="text-[11px] font-medium text-[#0E9A8E]">
-                          {testAlertStatus}
-                        </span>
-                      )}
-                    </div>
+                  {pushStatus && (
+                    <p
+                      role="status"
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                        /fail|mismatch|error|expired|not|denied|could not/i.test(pushStatus)
+                          ? 'border-[#F5C5C7] bg-[#FFF0F0] text-[#B4232A]'
+                          : 'border-[#CBEEDA] bg-[#F1FBF6] text-[#175B40]'
+                      }`}
+                    >
+                      {pushStatus}
+                    </p>
                   )}
 
                   <div className="border-t border-[#F1EEF8] pt-3 space-y-2">
@@ -1759,164 +1763,6 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           </div>
                         );
                       })}
-                    </div>
-                    <div className="mt-2 rounded-xl border border-[#E7E3F3] bg-[#FAF9FE] p-3 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-[#201C2B]">
-                          Background &amp; closed-app alerts
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {pushConfig?.configured && pushConfig.keyPairValid !== false && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && pushSubscribed && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={pushBusy}
-                                onClick={async () => {
-                                  setPushBusy(true);
-                                  const res = await sendSelfTestWebPush(authUser.uid);
-                                  setPushStatus(
-                                    res.ok
-                                      ? `Test push sent (${res.sent} device)${res.warning === 'list_denied_get_ok' ? ' — list rule denied, single-doc OK' : '!'}`
-                                      : res.error || 'Could not send test push.',
-                                  );
-                                  const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
-                                  setPushDiag(snap);
-                                  setPushBusy(false);
-                                }}
-                                className="min-h-[30px] rounded-lg border border-[#CBEEDA] bg-[#F1FBF6] px-2.5 text-[11px] font-semibold text-[#175B40] hover:bg-[#E1F7EC] disabled:opacity-60"
-                              >
-                                Test push
-                              </button>
-                              <button
-                                type="button"
-                                disabled={pushBusy}
-                                onClick={() => {
-                                  setPushBusy(true);
-                                  setPushStatus('Close or lock the app now — real alert arrives in 5s!');
-                                  void sendSelfTestWebPush(authUser.uid, {
-                                    delaySec: 5,
-                                    kind: 'message',
-                                  }).then(async (res) => {
-                                    setPushStatus(
-                                      res.ok
-                                        ? `Closed-app test push sent (${res.sent} device)${res.warning === 'list_denied_get_ok' ? ' — list rule denied, single-doc OK' : '!'}`
-                                        : res.error || 'Closed-app test failed.',
-                                    );
-                                    const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
-                                    setPushDiag(snap);
-                                    setPushBusy(false);
-                                  });
-                                }}
-                                className="min-h-[30px] rounded-lg border border-[#6C4CF1]/30 bg-[#F3F0FF] px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#E9E2FF] disabled:opacity-60"
-                              >
-                                Test closed (5s)
-                              </button>
-                            </>
-                          )}
-                          {pushConfig?.configured && authUser?.uid && authUser.emailVerified && notifPermission === 'granted' && (
-                            <button
-                              type="button"
-                              disabled={pushBusy}
-                              onClick={async () => {
-                                setPushBusy(true);
-                                if (pushSubscribed) {
-                                  await unsubscribeDeviceFromWebPush(authUser.uid);
-                                  setPushSubscribed(false);
-                                  setPushStatus('Turned off on this device.');
-                                } else {
-                                  const res = await subscribeDeviceToWebPush(authUser.uid, { explicit: true });
-                                  setPushSubscribed(res.ok);
-                                  setPushStatus(
-                                    res.ok
-                                      ? 'Background alerts active on this device!'
-                                      : res.error || 'Could not enable alerts on this browser.',
-                                  );
-                                }
-                                const snap = await getPushDiagnosticsSnapshot(pushConfig.publicKey, authUser.uid);
-                                setPushDiag(snap);
-                                setPushBusy(false);
-                              }}
-                              className="min-h-[30px] rounded-lg border border-[#DDD7EE] bg-white px-2.5 text-[11px] font-semibold text-[#4B3A99] hover:bg-[#F3F0FF] disabled:opacity-60"
-                            >
-                              {pushBusy
-                                ? 'Syncing…'
-                                : pushSubscribed
-                                  ? 'Turn off'
-                                  : pushChecking
-                                    ? 'Checking…'
-                                    : 'Turn on'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-[#716D7D]">
-                        {notifPermission === 'unsupported'
-                          ? 'On mobile browsers (especially iPhone Safari), tap Share → Add to Home Screen, then open the installed app to enable mobile & closed-app notifications.'
-                          : pushConfig === null
-                            ? 'Checking notification status…'
-                            : !pushConfig.configured
-                              ? 'Background alerts are not enabled on this server yet.'
-                              : pushConfig.keyPairValid === false
-                                ? 'Server VAPID public and private keys do not match. Update both keys together in server settings.'
-                                : !authUser?.emailVerified
-                                  ? 'Sign in to automatically get call and message alerts when the app is closed.'
-                                  : pushSubscribed
-                                    ? 'Active on this device. Tap Test closed (5s), then close or lock your phone right away to verify wake-up.'
-                                    : pushChecking
-                                      ? 'Checking background alert status on this device…'
-                                      : 'Tap Allow on the alert banner or Enable notifications above to turn on mobile & closed-app alerts.'}
-                      </p>
-                      {pushConfig && authUser?.emailVerified && notifPermission !== 'unsupported' && (
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[#E7E3F3] pt-2 text-[10px] font-medium text-[#716D7D]">
-                          <span className={pushConfig.configured && pushConfig.keyPairValid !== false ? 'text-[#175B40]' : 'text-[#D93D43]'}>
-                            Server keys: {pushConfig.configured ? (pushConfig.keyPairValid === false ? 'Mismatch' : 'OK') : 'Missing'}
-                          </span>
-                          <span className={pushDiag?.swActive ? 'text-[#175B40]' : 'text-[#B45309]'}>
-                            Worker: {pushDiag?.swActive ? 'Active' : 'Not ready'}
-                          </span>
-                          <span className={pushDiag?.firestoreSaved ? 'text-[#175B40]' : 'text-[#B45309]'}>
-                            Device saved: {pushDiag?.firestoreSaved ? 'Yes' : 'No'}
-                          </span>
-                          {!pushDiag?.registrySaved && pushDiag?.listOk !== null && pushDiag?.listOk !== undefined && (
-                            <span className={pushDiag.listOk ? 'text-[#175B40]' : 'text-[#D93D43]'}>
-                              List: {pushDiag.listOk ? 'OK' : 'Denied'}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {(pushStatus || pushDiag?.lastPush) && (
-                        <div
-                          role="status"
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold space-y-1 ${
-                            (pushStatus ? /fail|mismatch|error|expired|not|0 device|rejected|denied/i.test(pushStatus) : !pushDiag?.lastPush?.ok)
-                              ? 'border-[#F5C5C7] bg-[#FFF0F0] text-[#B4232A]'
-                              : 'border-[#DDD7EE] bg-white text-[#524E5E]'
-                          }`}
-                        >
-                          <p>{pushStatus || pushDiag?.lastPush?.label}</p>
-                          {!pushStatus && pushDiag?.lastPush && (
-                            <div className="flex items-center justify-between gap-2 text-[10px] font-medium opacity-80">
-                              <span>
-                                Logged{' '}
-                                {new Date(pushDiag.lastPush.atMs).toLocaleTimeString([], {
-                                  hour: 'numeric',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  clearLastPushDiagnostic();
-                                  setPushDiag((prev) => (prev ? { ...prev, lastPush: null } : null));
-                                }}
-                                className="underline hover:opacity-100"
-                              >
-                                Clear
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
                   </div>
                 </div>

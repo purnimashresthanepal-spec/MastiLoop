@@ -4635,7 +4635,7 @@ export default function App() {
           {!(activeTab === 'inbox' && activeConversationId) && activeTab !== 'reels' && (
             <NotificationOptInBanner
               uid={verifiedAuthUser?.uid}
-              onEnabled={() => showToast('Call & message alerts turned on!')}
+              onEnabled={() => showToast('Notifications & background alerts turned on!')}
             />
           )}
           {activeTab === 'reels' && (
