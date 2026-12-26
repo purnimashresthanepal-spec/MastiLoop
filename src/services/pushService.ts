@@ -110,12 +110,21 @@ export function getLastPushDiagnostic(): LastPushDiagnostic | null {
   }
 }
 
+export function clearLastPushDiagnostic(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LAST_PUSH_DIAG_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function recordLastPushDiagnostic(label: string, ok: boolean): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(
       LAST_PUSH_DIAG_KEY,
-      JSON.stringify({ label: label.slice(0, 160), atMs: Date.now(), ok }),
+      JSON.stringify({ label: label.slice(0, 220), atMs: Date.now(), ok }),
     );
   } catch {
     // Ignore storage quota errors
@@ -480,30 +489,6 @@ export async function subscribeDeviceToWebPush(
 
     const subId = await computeSubscriptionId(endpoint);
     const userAgent = (navigator.userAgent || 'Browser').slice(0, 180);
-    const subRef = doc(db, 'users', uid, 'pushSubscriptions', subId);
-
-    const existingSnap = await getDoc(subRef);
-    if (existingSnap.exists()) {
-      await updateDoc(subRef, {
-        endpoint,
-        p256dh,
-        auth: authKey,
-        userAgent,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(subRef, {
-        id: subId,
-        ownerUid: uid,
-        endpoint,
-        p256dh,
-        auth: authKey,
-        userAgent,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
     await upsertPushTargetRegistry(uid, {
       id: subId,
       endpoint,
@@ -512,6 +497,34 @@ export async function subscribeDeviceToWebPush(
       userAgent: userAgent.slice(0, 120),
       updatedAtMs: Date.now(),
     });
+
+    // Best-effort legacy mirror for any older open tabs
+    const subRef = doc(db, 'users', uid, 'pushSubscriptions', subId);
+    try {
+      const existingSnap = await getDoc(subRef);
+      if (existingSnap.exists()) {
+        await updateDoc(subRef, {
+          endpoint,
+          p256dh,
+          auth: authKey,
+          userAgent,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(subRef, {
+          id: subId,
+          ownerUid: uid,
+          endpoint,
+          p256dh,
+          auth: authKey,
+          userAgent,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Primary pushTargets/active registry is already saved
+    }
 
     setCachedPushActive(true);
     return { ok: true, subscriptionId: subId };

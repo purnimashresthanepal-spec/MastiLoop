@@ -391,6 +391,7 @@ export async function fetchTargetPushSubscriptions({
     `/documents/users/${encodeURIComponent(targetUid)}`;
 
   // 1) Fast single-document GET on the authoritative push device registry.
+  let registryStatus = 0;
   try {
     const registryRes = await fetchImpl(`${userDocPrefix}/pushTargets/active`, {
       method: 'GET',
@@ -399,6 +400,7 @@ export async function fetchTargetPushSubscriptions({
       },
       signal: AbortSignal.timeout(10_000),
     });
+    registryStatus = registryRes.status;
 
     if (registryRes.ok) {
       let registryDoc;
@@ -421,7 +423,6 @@ export async function fetchTargetPushSubscriptions({
     }
     // 404 falls through to the legacy pushSubscriptions list query for unmigrated devices.
   } catch {
-    // Fall through cleanly only if the registry fetch times out or throws? Return 502 instead.
     return { ok: false, status: 502, subscriptions: [], error: 'Could not reach Firestore.' };
   }
 
@@ -452,11 +453,20 @@ export async function fetchTargetPushSubscriptions({
     }
 
     if (res.status === 403 || res.status === 401) {
+      const baseError = await formatFirestorePermissionError(
+        res,
+        registryStatus === 404
+          ? 'Friend device not synced yet (registry 404, legacy list 403)'
+          : 'Push list denied',
+      );
       return {
         ok: false,
         status: res.status,
         subscriptions: [],
-        error: await formatFirestorePermissionError(res, 'Push list denied'),
+        error:
+          res.status === 403 && registryStatus === 404
+            ? `${baseError} Have your friend open the updated app and tap Enable/Turn on.`
+            : baseError,
       };
     }
     if (res.status === 404) {

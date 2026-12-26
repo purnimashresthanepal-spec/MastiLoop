@@ -81,6 +81,7 @@ import {
   closeIncomingCallNotification,
 } from '../utils/callNotification';
 import {
+  clearLastPushDiagnostic,
   fetchPushServerConfig,
   getCachedPushActive,
   getCachedPushServerConfig,
@@ -1884,16 +1885,37 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         </div>
                       )}
                       {(pushStatus || pushDiag?.lastPush) && (
-                        <p
+                        <div
                           role="status"
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
-                            (pushStatus ? /fail|mismatch|error|expired|not|0 device|rejected/i.test(pushStatus) : !pushDiag?.lastPush?.ok)
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold space-y-1 ${
+                            (pushStatus ? /fail|mismatch|error|expired|not|0 device|rejected|denied/i.test(pushStatus) : !pushDiag?.lastPush?.ok)
                               ? 'border-[#F5C5C7] bg-[#FFF0F0] text-[#B4232A]'
                               : 'border-[#DDD7EE] bg-white text-[#524E5E]'
                           }`}
                         >
-                          {pushStatus || pushDiag?.lastPush?.label}
-                        </p>
+                          <p>{pushStatus || pushDiag?.lastPush?.label}</p>
+                          {!pushStatus && pushDiag?.lastPush && (
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-medium opacity-80">
+                              <span>
+                                Logged{' '}
+                                {new Date(pushDiag.lastPush.atMs).toLocaleTimeString([], {
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  clearLastPushDiagnostic();
+                                  setPushDiag((prev) => (prev ? { ...prev, lastPush: null } : null));
+                                }}
+                                className="underline hover:opacity-100"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
