@@ -281,6 +281,27 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidPushTargetRegistry(data, userId) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'devicesJson',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid',
+        'devicesJson',
+        'updatedAt'
+      ])
+      && data.ownerUid is string
+      && isValidId(data.ownerUid)
+      && data.ownerUid == request.auth.uid
+      && data.ownerUid == userId
+      && data.devicesJson is string
+      && data.devicesJson.size() >= 2
+      && data.devicesJson.size() <= 10000
+      && data.updatedAt is timestamp;
+    }
+
     function isValidFriendRequest(data, requestId) {
       return data.keys().hasAll([
         'id',
@@ -2075,15 +2096,25 @@ service cloud.firestore {
       }
 
       match /pushSubscriptions/{subId} {
-        allow get: if isValidId(userId) && isValidId(subId) && isOwner(userId);
         allow get: if isValidId(userId) && isValidId(subId) && isVerifiedUser() && (
-          exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
-          || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+          request.auth.uid == userId
+          || (
+            (
+              exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+              || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+            )
+            && !exists(/databases/$(database)/documents/users/$(userId)/blocks/$(request.auth.uid))
+          )
         );
-        allow list: if isValidId(userId) && isOwner(userId);
         allow list: if isValidId(userId) && isVerifiedUser() && (
-          exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
-          || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+          request.auth.uid == userId
+          || (
+            (
+              exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+              || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+            )
+            && !exists(/databases/$(database)/documents/users/$(userId)/blocks/$(request.auth.uid))
+          )
         );
         allow create: if isValidId(userId)
           && isValidId(subId)
@@ -2108,6 +2139,38 @@ service cloud.firestore {
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+      }
+
+      match /pushTargets/{docId} {
+        allow get: if isValidId(userId) && docId == 'active' && isVerifiedUser() && (
+          request.auth.uid == userId
+          || (
+            (
+              exists(/databases/$(database)/documents/friendships/$(orderedFriendshipId(request.auth.uid, userId)))
+              || exists(/databases/$(database)/documents/directThreads/$(orderedFriendshipId(request.auth.uid, userId)))
+            )
+            && !exists(/databases/$(database)/documents/users/$(userId)/blocks/$(request.auth.uid))
+          )
+        );
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'active'
+          && isOwner(userId)
+          && isValidPushTargetRegistry(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && docId == 'active'
+          && isOwner(userId)
+          && isValidPushTargetRegistry(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'devicesJson',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && docId == 'active' && isOwner(userId);
       }
 
       match /notifications/{notificationId} {

@@ -28,14 +28,26 @@ export interface PushDiagnosticsSnapshot {
   swActive: boolean;
   hasLocalSub: boolean;
   firestoreSaved: boolean;
+  registrySaved?: boolean;
   listOk: boolean | null;
   keyMismatch: boolean;
   lastPush: LastPushDiagnostic | null;
 }
 
+interface PushRegistryEntry {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent: string;
+  updatedAtMs: number;
+}
+
 const LAST_PUSH_DIAG_KEY = 'mastiloop_last_push_diag_v1';
 const PUSH_OPTED_OUT_KEY = 'mastiloop_push_opted_out_v1';
 const PUSH_ACTIVE_KEY = 'mastiloop_push_active_v1';
+const MAX_REGISTRY_DEVICES = 6;
+const MAX_REGISTRY_JSON_BYTES = 9800;
 
 export function isPushExplicitlyOptedOut(): boolean {
   if (typeof window === 'undefined') return false;
@@ -134,6 +146,14 @@ export type ServerPushPayload =
       text: string;
       isVoiceNote?: boolean;
       mediaType?: 'image' | 'video';
+    }
+  | {
+      type: 'activity';
+      title: string;
+      body: string;
+      url?: string;
+      icon?: string;
+      tag?: string;
     };
 
 let cachedServerConfig: PushServerConfig | null = null;
@@ -265,6 +285,92 @@ async function ensureServiceWorkerReady(
   }
 }
 
+async function readPushTargetRegistry(uid: string): Promise<PushRegistryEntry[]> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'pushTargets', 'active'));
+    if (!snap.exists()) return [];
+    const raw = snap.data()?.devicesJson;
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        id: typeof item.id === 'string' ? item.id.trim() : '',
+        endpoint: typeof item.endpoint === 'string' ? item.endpoint.trim() : '',
+        p256dh: typeof item.p256dh === 'string' ? item.p256dh.trim() : '',
+        auth: typeof item.auth === 'string' ? item.auth.trim() : '',
+        userAgent: typeof item.userAgent === 'string' ? item.userAgent.slice(0, 120) : 'Browser',
+        updatedAtMs: typeof item.updatedAtMs === 'number' ? item.updatedAtMs : 0,
+      }))
+      .filter(
+        (entry) =>
+          entry.id.length > 0 &&
+          entry.endpoint.startsWith('https://') &&
+          entry.p256dh.length >= 20 &&
+          entry.auth.length >= 8,
+      );
+  } catch {
+    return [];
+  }
+}
+
+async function writePushTargetRegistry(uid: string, entries: PushRegistryEntry[]): Promise<void> {
+  const deduped: PushRegistryEntry[] = [];
+  const seenIds = new Set<string>();
+  const seenEndpoints = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.id || !entry.endpoint.startsWith('https://')) continue;
+    if (seenIds.has(entry.id) || seenEndpoints.has(entry.endpoint)) continue;
+    seenIds.add(entry.id);
+    seenEndpoints.add(entry.endpoint);
+    deduped.push({
+      ...entry,
+      userAgent: entry.userAgent.slice(0, 120),
+    });
+    if (deduped.length >= MAX_REGISTRY_DEVICES) break;
+  }
+
+  const trimmed = [...deduped];
+  let devicesJson = JSON.stringify(trimmed);
+  while (devicesJson.length > MAX_REGISTRY_JSON_BYTES && trimmed.length > 1) {
+    trimmed.pop();
+    devicesJson = JSON.stringify(trimmed);
+  }
+
+  await setDoc(doc(db, 'users', uid, 'pushTargets', 'active'), {
+    ownerUid: uid,
+    devicesJson,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+async function upsertPushTargetRegistry(uid: string, entry: PushRegistryEntry): Promise<void> {
+  const existing = await readPushTargetRegistry(uid);
+  const filtered = existing.filter((d) => d.id !== entry.id && d.endpoint !== entry.endpoint);
+  await writePushTargetRegistry(uid, [entry, ...filtered]);
+}
+
+async function removeFromPushTargetRegistry(
+  uid: string,
+  subIdsToRemove: string[],
+  endpointToRemove?: string,
+): Promise<void> {
+  if (!uid) return;
+  const idSet = new Set(subIdsToRemove.filter(Boolean));
+  try {
+    const existing = await readPushTargetRegistry(uid);
+    if (existing.length === 0) return;
+    const next = existing.filter(
+      (d) => !idSet.has(d.id) && (!endpointToRemove || d.endpoint !== endpointToRemove),
+    );
+    if (next.length === existing.length) return;
+    await writePushTargetRegistry(uid, next);
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
 async function deleteExpiredPushSubscriptions(uid: string, expiredSubIds: unknown): Promise<void> {
   if (!uid || !Array.isArray(expiredSubIds) || expiredSubIds.length === 0) return;
   const uniqueIds = Array.from(
@@ -274,11 +380,12 @@ async function deleteExpiredPushSubscriptions(uid: string, expiredSubIds: unknow
         .filter((id) => id.length > 0 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id)),
     ),
   );
-  await Promise.all(
-    uniqueIds.map((subId) =>
+  await Promise.all([
+    ...uniqueIds.map((subId) =>
       deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => {}),
     ),
-  );
+    removeFromPushTargetRegistry(uid, uniqueIds),
+  ]);
 }
 
 async function postPushWithTokenRetry(
@@ -345,7 +452,10 @@ export async function subscribeDeviceToWebPush(
       await subscription.unsubscribe().catch(() => {});
       if (staleEndpoint) {
         const staleId = await computeSubscriptionId(staleEndpoint);
-        await deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', staleId)).catch(() => {});
+        await Promise.all([
+          deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', staleId)).catch(() => {}),
+          removeFromPushTargetRegistry(uid, [staleId], staleEndpoint),
+        ]);
       }
       subscription = null;
     }
@@ -393,6 +503,15 @@ export async function subscribeDeviceToWebPush(
         updatedAt: serverTimestamp(),
       });
     }
+
+    await upsertPushTargetRegistry(uid, {
+      id: subId,
+      endpoint,
+      p256dh,
+      auth: authKey,
+      userAgent: userAgent.slice(0, 120),
+      updatedAtMs: Date.now(),
+    });
 
     setCachedPushActive(true);
     return { ok: true, subscriptionId: subId };
@@ -459,22 +578,55 @@ export async function getPushDiagnosticsSnapshot(
       keyMismatch = !applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKey);
     }
     let firestoreSaved = false;
+    let registrySaved = false;
     let listOk: boolean | null = null;
     if (uid && sub.endpoint) {
       const subId = await computeSubscriptionId(sub.endpoint);
-      const snap = await getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null);
-      firestoreSaved = Boolean(snap && snap.exists());
-      try {
-        await getDocs(query(collection(db, 'users', uid, 'pushSubscriptions'), limit(1)));
-        listOk = true;
-      } catch {
-        listOk = false;
+      const [legacySnap, registryDevices] = await Promise.all([
+        getDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => null),
+        readPushTargetRegistry(uid),
+      ]);
+      const legacyExists = Boolean(legacySnap && legacySnap.exists());
+      registrySaved = registryDevices.some((d) => d.id === subId || d.endpoint === sub.endpoint);
+      if (
+        !registrySaved &&
+        legacyExists &&
+        !keyMismatch &&
+        !isPushExplicitlyOptedOut()
+      ) {
+        const json = sub.toJSON();
+        const p256dh = typeof json.keys?.p256dh === 'string' ? json.keys.p256dh.trim() : '';
+        const authKey = typeof json.keys?.auth === 'string' ? json.keys.auth.trim() : '';
+        if (p256dh.length >= 20 && authKey.length >= 8) {
+          try {
+            await upsertPushTargetRegistry(uid, {
+              id: subId,
+              endpoint: sub.endpoint.trim(),
+              p256dh,
+              auth: authKey,
+              userAgent: (navigator.userAgent || 'Browser').slice(0, 120),
+              updatedAtMs: Date.now(),
+            });
+            registrySaved = true;
+          } catch {
+            // Keep diagnostic state accurate if sync fails
+          }
+        }
+      }
+      firestoreSaved = registrySaved || legacyExists;
+      if (!registrySaved) {
+        try {
+          await getDocs(query(collection(db, 'users', uid, 'pushSubscriptions'), limit(1)));
+          listOk = true;
+        } catch {
+          listOk = false;
+        }
       }
     }
     if (!keyMismatch && (!uid || firestoreSaved)) {
       setCachedPushActive(true);
     }
-    return { swActive, hasLocalSub: true, firestoreSaved, listOk, keyMismatch, lastPush };
+    return { swActive, hasLocalSub: true, firestoreSaved, registrySaved, listOk, keyMismatch, lastPush };
   } catch {
     return {
       swActive: false,
@@ -508,7 +660,10 @@ export async function unsubscribeDeviceFromWebPush(uid: string): Promise<void> {
     await sub.unsubscribe().catch(() => {});
     if (uid && endpoint) {
       const subId = await computeSubscriptionId(endpoint);
-      await deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => {});
+      await Promise.all([
+        deleteDoc(doc(db, 'users', uid, 'pushSubscriptions', subId)).catch(() => {}),
+        removeFromPushTargetRegistry(uid, [subId], endpoint),
+      ]);
     }
   } catch {
     // Ignore cleanup errors
@@ -613,7 +768,12 @@ export async function sendServerWebPush(
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.emailVerified || currentUser.uid === targetUid) return;
 
-  const label = payload.type === 'incoming-call' ? 'Call push' : 'Message push';
+  const label =
+    payload.type === 'incoming-call'
+      ? 'Call push'
+      : payload.type === 'activity'
+        ? 'Notification push'
+        : 'Message push';
   try {
     let cfg = await fetchPushServerConfig();
     if (!cfg.configured && payload.type === 'incoming-call') {

@@ -5,6 +5,7 @@ import {
   generateServerVapidKeys,
   getVapidConfig,
   handlePushRequest,
+  parseFirestorePushTargetsDoc,
   parseFirestoreSubscriptionDoc,
   sanitizePushRequest,
   validateVapidKeyPair,
@@ -129,21 +130,27 @@ test('parseFirestoreSubscriptionDoc and handlePushRequest deliver real encrypted
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    return new Response(
-      JSON.stringify({
-        documents: [
-          {
-            fields: {
-              id: { stringValue: 'sub_1' },
-              endpoint: { stringValue: 'https://fcm.googleapis.com/fcm/send/dev1' },
-              p256dh: { stringValue: 'BExampleP256dhKeyValueLongEnough' },
-              auth: { stringValue: 'AuthSecretVal' },
+    if (href.includes('/pushTargets/active')) {
+      return new Response(
+        JSON.stringify({
+          fields: {
+            ownerUid: { stringValue: 'receiver_2' },
+            devicesJson: {
+              stringValue: JSON.stringify([
+                {
+                  id: 'sub_1',
+                  endpoint: 'https://fcm.googleapis.com/fcm/send/dev1',
+                  p256dh: 'BExampleP256dhKeyValueLongEnough',
+                  auth: 'AuthSecretVal',
+                },
+              ]),
             },
           },
-        ],
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected list query when registry exists: ${href}`);
   };
 
   const fakeWebPush = {
@@ -215,6 +222,12 @@ test('parseFirestoreSubscriptionDoc falls back to doc.name ID and handlePushRequ
         JSON.stringify({ users: [{ localId: 'sender_page_test', emailVerified: true }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
+    }
+    if (href.includes('/pushTargets/active')) {
+      return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     if (!href.includes('pageToken=')) {
       return new Response(
@@ -334,4 +347,33 @@ test('validateVapidKeyPair catches mismatched keys and sanitizePushRequest suppo
   assert.equal(delayedCall.ok, true);
   assert.equal((delayedCall as { delaySec?: number }).delaySec, 6);
   assert.equal((delayedCall.payload as Record<string, unknown>).type, 'incoming-call');
+
+  const registryParsed = parseFirestorePushTargetsDoc({
+    fields: {
+      devicesJson: {
+        stringValue: JSON.stringify([
+          {
+            id: 'sub_good',
+            endpoint: 'https://fcm.googleapis.com/fcm/send/good',
+            p256dh: 'BExampleP256dhKeyValueLongEnough',
+            auth: 'AuthSecretVal',
+          },
+          {
+            id: 'sub_bad',
+            endpoint: 'http://insecure.example.com/nope',
+            p256dh: 'BExampleP256dhKeyValueLongEnough',
+            auth: 'AuthSecretVal',
+          },
+          {
+            id: 'sub_dup',
+            endpoint: 'https://fcm.googleapis.com/fcm/send/good',
+            p256dh: 'BExampleP256dhKeyValueLongEnough',
+            auth: 'AuthSecretVal',
+          },
+        ]),
+      },
+    },
+  });
+  assert.equal(registryParsed?.length, 1);
+  assert.equal(registryParsed?.[0].id, 'sub_good');
 });

@@ -53,7 +53,6 @@ import type {
 } from '../types';
 import {
   formatRelativeMinutes,
-  getIcebreakerSuggestions,
   getLoopTranslateText,
   getStreakSnapshot,
 } from '../utils/appLogic';
@@ -108,6 +107,7 @@ interface InboxViewProps {
   selfUid?: string;
   isLiveMode?: boolean;
   loadingPeople?: boolean;
+  loadingMessages?: boolean;
   incomingRequests?: FriendRequestItem[];
   outgoingRequestUids?: string[];
   friendUids?: string[];
@@ -157,6 +157,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   selfUid,
   isLiveMode = false,
   loadingPeople = false,
+  loadingMessages = false,
   incomingRequests = [],
   outgoingRequestUids = [],
   friendUids = [],
@@ -196,7 +197,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatQuery, setNewChatQuery] = useState('');
-  const [icebreakerOffset, setIcebreakerOffset] = useState(0);
   const [showGameMenu, setShowGameMenu] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
@@ -477,15 +477,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
     [activeConversation, people],
   );
 
-  const isNewConversation = Boolean(
-    activeConversation && !activeConversation.isRequest && activeConversation.messages.length === 0,
-  );
-
-  const icebreakers = useMemo(
-    () => getIcebreakerSuggestions(activePerson, profile, icebreakerOffset, 3),
-    [activePerson, profile, icebreakerOffset],
-  );
-
   const incomingFromSet = useMemo(
     () => new Set(incomingRequests.map((r) => r.fromUid)),
     [incomingRequests],
@@ -549,7 +540,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
   };
 
   useEffect(() => {
-    setIcebreakerOffset(0);
     setDraft('');
     setReactionPickerMsgId(null);
     closeMessageActionSheet();
@@ -704,19 +694,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   const handleCancelEdit = () => {
     setEditingMsg(null);
-    setDraft('');
-  };
-
-  const handleUseIcebreaker = (prompt: string) => {
-    setDraft(prompt);
-    window.setTimeout(() => {
-      replyInputRef.current?.focus();
-    }, 0);
-  };
-
-  const handleSendIcebreaker = (prompt: string) => {
-    if (!activeConversation) return;
-    onSendMessage(activeConversation.id, prompt);
     setDraft('');
   };
 
@@ -1244,64 +1221,20 @@ export const InboxView: React.FC<InboxViewProps> = ({
               )}
 
               <div ref={messagesContainerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
-                {isNewConversation && (
-                  <section
-                    aria-label="Icebreaker prompt suggestions"
-                    className="rounded-[18px] bg-[#F3F0FF]/65 p-4 sm:p-5 space-y-3.5"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <h3 className="font-display text-base font-semibold text-[#201C2B]">
-                          Break the ice with {activeConversation.personName}
-                        </h3>
-                        <p className="mt-0.5 text-sm text-[#524E5E]">
-                          Tailored starters from shared interests — edit first or send right away.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIcebreakerOffset((prev) => prev + 3)}
-                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-xs font-semibold text-[#201C2B] hover:bg-[#FAF9FE] whitespace-nowrap shrink-0"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5 text-[#6C4CF1]" aria-hidden="true" />
-                        Shuffle ideas
-                      </button>
-                    </div>
-
-                    <div className="space-y-2.5">
-                      {icebreakers.map((item) => (
-                        <div
-                          key={item.id}
-                          className="rounded-[14px] border border-[#E7E3F3] bg-white p-3.5 space-y-2.5"
-                        >
-                          <p className="text-xs font-semibold text-[#6C4CF1]">
-                            {item.category}
-                          </p>
-                          <p className="text-[15px] leading-snug text-[#201C2B]">
-                            {item.prompt}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleUseIcebreaker(item.prompt)}
-                              className="min-h-[42px] rounded-xl border border-[#DDD7EE] bg-white px-3.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
-                            >
-                              Use in message
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSendIcebreaker(item.prompt)}
-                              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
-                            >
-                              <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                              Send now
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
+                {loadingMessages && activeConversation.messages.length === 0 && (
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-xs text-[#716D7D]">
+                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#E7E3F3] border-t-[#6C4CF1]" />
+                    <span>Loading messages…</span>
+                  </div>
                 )}
+
+                {!loadingMessages &&
+                  !activeConversation.isRequest &&
+                  activeConversation.messages.length === 0 && (
+                    <div className="flex h-full min-h-[160px] items-center justify-center text-sm text-[#716D7D]">
+                      No messages yet — say hi!
+                    </div>
+                  )}
 
                 {(() => {
                   const msgs = activeConversation.messages;

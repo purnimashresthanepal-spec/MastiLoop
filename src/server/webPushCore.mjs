@@ -171,6 +171,32 @@ export function sanitizePushRequest(rawBody) {
     };
   }
 
+  if (type === 'activity') {
+    const title = cleanText(rawPayload.title, 48) || 'MastiLoop';
+    const body = cleanText(rawPayload.body ?? rawPayload.text, 140) || 'You have a new update on MastiLoop';
+    const icon = cleanHttpsUrl(rawPayload.icon);
+    const rawUrl = typeof rawPayload.url === 'string' ? rawPayload.url.trim() : '';
+    const url = rawUrl.startsWith('/') && rawUrl.length <= 180 ? rawUrl : '/';
+    const tag =
+      typeof rawPayload.tag === 'string' && SAFE_CONV_ID_PATTERN.test(rawPayload.tag.trim())
+        ? rawPayload.tag.trim().slice(0, 64)
+        : 'mastiloop-activity';
+    return {
+      ok: true,
+      targetUid,
+      payload: {
+        type: 'activity',
+        title,
+        body,
+        url,
+        tag,
+        ...(icon ? { icon } : {}),
+      },
+      ttl: 86_400,
+      urgency: 'normal',
+    };
+  }
+
   if (type === 'self-test') {
     const title = cleanText(rawPayload.title, 40) || 'MastiLoop';
     const text = cleanText(rawPayload.body ?? rawPayload.text, 140) || 'Background push notifications are working!';
@@ -261,9 +287,85 @@ export function parseFirestoreSubscriptionDoc(rawDoc) {
 }
 
 /**
+ * Parses the single-document push device registry stored at `/users/{uid}/pushTargets/active`.
+ * Reading one fixed document via GET avoids Firestore collection `list` permission issues
+ * and reduces each push notification lookup to a single Firestore read.
+ * @param {unknown} rawDoc
+ */
+export function parseFirestorePushTargetsDoc(rawDoc) {
+  if (!rawDoc || typeof rawDoc !== 'object') return null;
+  const doc = /** @type {{ fields?: Record<string, { stringValue?: string }> }} */ (rawDoc);
+  const rawJson = doc.fields?.devicesJson?.stringValue;
+  if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+
+  /** @type {Array<{ id: string; endpoint: string; keys: { p256dh: string; auth: string } }>} */
+  const subscriptions = [];
+  const seenEndpoints = new Set();
+
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = /** @type {Record<string, unknown>} */ (item);
+    const id = typeof entry.id === 'string' && SAFE_ID_PATTERN.test(entry.id.trim())
+      ? entry.id.trim()
+      : '';
+    const endpoint = typeof entry.endpoint === 'string' ? entry.endpoint.trim() : '';
+    const p256dh = typeof entry.p256dh === 'string' ? entry.p256dh.trim() : '';
+    const auth = typeof entry.auth === 'string' ? entry.auth.trim() : '';
+    if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
+    if (seenEndpoints.has(endpoint)) continue;
+    seenEndpoints.add(endpoint);
+    subscriptions.push({
+      id,
+      endpoint,
+      keys: { p256dh, auth },
+    });
+    if (subscriptions.length >= 10) break;
+  }
+
+  return subscriptions;
+}
+
+/**
+ * Formats a Firestore REST 401/403 JSON error safely without exposing full resource paths.
+ * @param {Response} res
+ * @param {string} label
+ */
+async function formatFirestorePermissionError(res, label) {
+  let fsStatus = '';
+  let fsMsg = '';
+  try {
+    const errBody = await res.json();
+    const rawStatus = errBody?.error?.status;
+    if (typeof rawStatus === 'string' && /^[A-Z_]{3,40}$/.test(rawStatus.trim())) {
+      fsStatus = rawStatus.trim();
+    }
+    const rawMsg = errBody?.error?.message;
+    if (typeof rawMsg === 'string' && rawMsg.trim()) {
+      fsMsg = rawMsg.replace(/projects\/[^\s]+/gi, '[db]').replace(/\s+/g, ' ').trim().slice(0, 90);
+    }
+  } catch {
+    // Keep empty status when body is not JSON
+  }
+  if (res.status === 401) {
+    return `Push auth rejected (HTTP 401${fsStatus ? `: ${fsStatus}` : ''}). Please sign out and sign back in.`;
+  }
+  return `${label} (HTTP 403${fsStatus ? `: ${fsStatus}` : ''}${fsMsg ? ` — ${fsMsg}` : ''}).`;
+}
+
+/**
  * Reads recipient push subscriptions via Firestore REST using the caller's verified ID token,
  * so Firestore security rules enforce friend/thread permissions with zero IAM secrets.
- * Fetches up to 100 docs across pages so stale subscriptions never hide an active phone.
+ * Prefers the single-document registry (`/users/{uid}/pushTargets/active`) via GET, falling
+ * back to the legacy `pushSubscriptions` list query only if the registry doc does not exist yet.
  * @param {{
  *   targetUid: string;
  *   idToken: string;
@@ -282,10 +384,49 @@ export async function fetchTargetPushSubscriptions({
   if (!projectId || !databaseId) {
     return { ok: false, status: 503, subscriptions: [], error: 'Firestore config missing.' };
   }
-  const baseUrl =
+
+  const userDocPrefix =
     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
     `/databases/${encodeURIComponent(databaseId)}` +
-    `/documents/users/${encodeURIComponent(targetUid)}/pushSubscriptions?pageSize=50`;
+    `/documents/users/${encodeURIComponent(targetUid)}`;
+
+  // 1) Fast single-document GET on the authoritative push device registry.
+  try {
+    const registryRes = await fetchImpl(`${userDocPrefix}/pushTargets/active`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (registryRes.ok) {
+      let registryDoc;
+      try {
+        registryDoc = await registryRes.json();
+      } catch {
+        return { ok: false, status: 502, subscriptions: [], error: 'Invalid Firestore response.' };
+      }
+      const subscriptions = parseFirestorePushTargetsDoc(registryDoc) || [];
+      return { ok: true, status: 200, subscriptions, source: 'registry' };
+    }
+
+    if (registryRes.status === 401 || registryRes.status === 403) {
+      return {
+        ok: false,
+        status: registryRes.status,
+        subscriptions: [],
+        error: await formatFirestorePermissionError(registryRes, 'Push target denied'),
+      };
+    }
+    // 404 falls through to the legacy pushSubscriptions list query for unmigrated devices.
+  } catch {
+    // Fall through cleanly only if the registry fetch times out or throws? Return 502 instead.
+    return { ok: false, status: 502, subscriptions: [], error: 'Could not reach Firestore.' };
+  }
+
+  // 2) Legacy fallback for recipients who haven't opened the updated app yet.
+  const baseUrl = `${userDocPrefix}/pushSubscriptions?pageSize=50`;
 
   /** @type {Array<{ id: string; endpoint: string; keys: { p256dh: string; auth: string } }>} */
   const subscriptions = [];
@@ -311,34 +452,11 @@ export async function fetchTargetPushSubscriptions({
     }
 
     if (res.status === 403 || res.status === 401) {
-      let fsStatus = '';
-      let fsMsg = '';
-      try {
-        const errBody = await res.json();
-        const rawStatus = errBody?.error?.status;
-        if (typeof rawStatus === 'string' && /^[A-Z_]{3,40}$/.test(rawStatus.trim())) {
-          fsStatus = rawStatus.trim();
-        }
-        const rawMsg = errBody?.error?.message;
-        if (typeof rawMsg === 'string' && rawMsg.trim()) {
-          fsMsg = rawMsg.replace(/projects\/[^\s]+/gi, '[db]').replace(/\s+/g, ' ').trim().slice(0, 90);
-        }
-      } catch {
-        // Keep empty status when body is not JSON
-      }
-      if (res.status === 401) {
-        return {
-          ok: false,
-          status: 401,
-          subscriptions: [],
-          error: `Push auth rejected (HTTP 401${fsStatus ? `: ${fsStatus}` : ''}). Please sign out and sign back in.`,
-        };
-      }
       return {
         ok: false,
-        status: 403,
+        status: res.status,
         subscriptions: [],
-        error: `Push list denied (HTTP 403${fsStatus ? `: ${fsStatus}` : ''}${fsMsg ? ` — ${fsMsg}` : ''}).`,
+        error: await formatFirestorePermissionError(res, 'Push list denied'),
       };
     }
     if (res.status === 404) {
@@ -368,7 +486,7 @@ export async function fetchTargetPushSubscriptions({
     if (!pageToken) break;
   }
 
-  return { ok: true, status: 200, subscriptions };
+  return { ok: true, status: 200, subscriptions, source: 'legacy-list' };
 }
 
 /**

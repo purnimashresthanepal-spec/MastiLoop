@@ -4891,6 +4891,11 @@ export default function App() {
               selfUid={verifiedAuthUser?.uid}
               isLiveMode={Boolean(verifiedAuthUser)}
               loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
+              loadingMessages={Boolean(
+                verifiedAuthUser &&
+                  activeLiveThreadId &&
+                  !Object.prototype.hasOwnProperty.call(liveMessagesByThread, activeLiveThreadId),
+              )}
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}

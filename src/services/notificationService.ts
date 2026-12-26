@@ -17,10 +17,12 @@ import type { UserNotification, UserNotificationType } from '../types';
 import {
   buildDeterministicNotificationId,
   clampNotificationSnippet,
+  formatNotificationCopy,
   NOTIFICATION_LIMITS,
   sanitizeNotificationId,
   sortNotificationsNewestFirst,
 } from '../utils/notificationLogic';
+import { sendServerWebPush } from './pushService';
 
 const SAFE_HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const SAFE_USERNAME = /^[a-z0-9_]{3,24}$/;
@@ -161,6 +163,26 @@ export function subscribeToUserNotifications(
  * Best-effort notification write: never throws into the primary user action
  * (e.g. if recipient blocked the actor, doc already exists for deterministic IDs, or quota hit).
  */
+function dispatchActivityPush(input: CreateNotificationInput, notificationId: string): void {
+  // Friend requests have no friendship/directThread yet, so Firestore rules block push lookup.
+  if (input.type === 'friend_request') return;
+  const actorName = normalizeActorName(input.actorName);
+  const copy = formatNotificationCopy({
+    type: input.type,
+    actorName,
+    snippet: clampNotificationSnippet(input.snippet ?? ''),
+  });
+  const body = copy.detail ? `${copy.actionText} ${copy.detail}` : copy.actionText;
+  void sendServerWebPush(input.recipientUid, {
+    type: 'activity',
+    title: actorName,
+    body: body.slice(0, 140),
+    url: '/?tab=home',
+    icon: normalizeOptionalUrl(input.actorPhotoURL),
+    tag: `notif_${notificationId.slice(0, 48)}`,
+  });
+}
+
 export async function createUserNotification(input: CreateNotificationInput): Promise<void> {
   if (!input.recipientUid || !input.actorUid || input.recipientUid === input.actorUid) return;
   const notificationId = buildDeterministicNotificationId(input.type, input.targetId, input.actorUid);
@@ -168,6 +190,7 @@ export async function createUserNotification(input: CreateNotificationInput): Pr
   try {
     const payload = buildNotificationPayload(input, notificationId);
     await setDoc(doc(db, path), payload);
+    dispatchActivityPush(input, notificationId);
   } catch (err) {
     // Non-fatal: deterministic duplicate or recipient block should not fail the primary action.
     console.warn('Notification skipped:', input.type, (err as { code?: string })?.code ?? err);
@@ -201,6 +224,11 @@ export async function fanoutNotificationsBatch(items: CreateNotificationInput[])
       batch.set(ref, buildNotificationPayload(item, notificationId));
     }
     await batch.commit();
+    // Cap fanout push calls to keep requests lightweight on mobile.
+    bounded.slice(0, 10).forEach((item) => {
+      const notificationId = buildDeterministicNotificationId(item.type, item.targetId, item.actorUid);
+      dispatchActivityPush(item, notificationId);
+    });
   } catch (err) {
     // Fall back to individual best-effort creates so one blocked recipient doesn't drop everyone else's alert.
     console.warn('Notification batch fallback:', (err as { code?: string })?.code ?? err);

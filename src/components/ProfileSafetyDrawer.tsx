@@ -1876,7 +1876,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                           <span className={pushDiag?.firestoreSaved ? 'text-[#175B40]' : 'text-[#B45309]'}>
                             Device saved: {pushDiag?.firestoreSaved ? 'Yes' : 'No'}
                           </span>
-                          {pushDiag?.listOk !== null && pushDiag?.listOk !== undefined && (
+                          {!pushDiag?.registrySaved && pushDiag?.listOk !== null && pushDiag?.listOk !== undefined && (
                             <span className={pushDiag.listOk ? 'text-[#175B40]' : 'text-[#D93D43]'}>
                               List: {pushDiag.listOk ? 'OK' : 'Denied'}
                             </span>

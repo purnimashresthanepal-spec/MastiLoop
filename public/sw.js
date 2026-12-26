@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mastiloop-shell-v8';
+const CACHE_NAME = 'mastiloop-shell-v9';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
@@ -248,6 +248,46 @@ self.addEventListener('push', (event) => {
     payload.text
   ) {
     event.waitUntil(showMessageOsNotification(payload));
+    return;
+  }
+  if (type === 'activity') {
+    const title =
+      typeof payload.title === 'string' && payload.title.trim()
+        ? payload.title.trim().slice(0, 48)
+        : 'MastiLoop';
+    const body =
+      typeof payload.body === 'string' && payload.body.trim()
+        ? payload.body.trim().slice(0, 140)
+        : 'You have a new update on MastiLoop';
+    const targetUrl =
+      typeof payload.url === 'string' && payload.url.startsWith('/')
+        ? payload.url
+        : '/';
+    const tag =
+      typeof payload.tag === 'string' && payload.tag.trim()
+        ? payload.tag.trim().slice(0, 64)
+        : 'mastiloop-activity';
+    const icon = sanitizeNotificationIconUrl(payload.icon);
+    const data = { kind: 'activity', url: targetUrl };
+    const options = {
+      body,
+      icon,
+      badge: NOTIFICATION_BADGE_URL,
+      tag,
+      renotify: true,
+      silent: false,
+      vibrate: MESSAGE_VIBRATE_PATTERN,
+      data,
+    };
+    event.waitUntil(
+      displaySwNotificationSafely(title, options, {
+        body,
+        icon,
+        badge: NOTIFICATION_BADGE_URL,
+        tag,
+        data,
+      }),
+    );
     return;
   }
   // Always display a visible notification on push so browsers never revoke subscription
