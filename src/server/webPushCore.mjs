@@ -140,6 +140,29 @@ export function sanitizePushRequest(rawBody) {
     };
   }
 
+  if (type === 'call-cancelled') {
+    const mode = rawPayload.mode === 'video' ? 'video' : 'voice';
+    const callId =
+      typeof rawPayload.callId === 'string' && SAFE_ID_PATTERN.test(rawPayload.callId.trim())
+        ? rawPayload.callId.trim()
+        : '';
+    const callerName = cleanText(rawPayload.callerName, 40) || 'Someone';
+    const callerPhotoURL = cleanHttpsUrl(rawPayload.callerPhotoURL);
+    return {
+      ok: true,
+      targetUid,
+      payload: {
+        type: 'call-cancelled',
+        callId,
+        mode,
+        callerName,
+        ...(callerPhotoURL ? { callerPhotoURL } : {}),
+      },
+      ttl: 120,
+      urgency: 'high',
+    };
+  }
+
   if (type === 'chat-message') {
     const conversationId =
       typeof rawPayload.conversationId === 'string' &&

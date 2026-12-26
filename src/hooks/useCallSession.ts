@@ -1507,6 +1507,13 @@ export function useCallSession(
                 });
               } else if (current.isCaller) {
                 loggedCallIdsRef.current.add(current.callId);
+                void sendServerWebPush(current.peerUid, {
+                  type: 'call-cancelled',
+                  callId: current.callId,
+                  mode: current.mode,
+                  callerName: profileRef.current.displayName || 'Someone',
+                  callerPhotoURL: profileRef.current.photoURL,
+                });
                 void logDirectCallEventInFirestore({
                   callId: current.callId,
                   selfUid: uid,

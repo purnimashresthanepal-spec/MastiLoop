@@ -61,6 +61,7 @@ import {
   playTapSound,
 } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
+import { AnimatedSuspectAvatar } from './AnimatedSuspectAvatar';
 import { GameArenaShell } from './GameArenaShell';
 
 interface GroupImposterRoomProps {
@@ -716,7 +717,16 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="w-full truncate text-sm font-bold">{p.name}</p>
+                    <div className="flex max-w-full items-center justify-center gap-1.5">
+                      <AnimatedSuspectAvatar
+                        seed={`${room.id}:${p.uid}`}
+                        name={p.name}
+                        color={p.color}
+                        size="xs"
+                        mood="neutral"
+                      />
+                      <p className="truncate text-sm font-bold">{p.name}</p>
+                    </div>
                     <p className="text-[11px] text-white/60 tabular-nums">{p.score} pts</p>
                   </div>
                 ))}
@@ -909,7 +919,16 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
                   >
                     <Avatar initials={p.initials} color={p.color} photoUrl={p.photoURL} size="sm" alt={p.name} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-white/80">{p.name}</p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <AnimatedSuspectAvatar
+                          seed={`${room.id}:${p.uid}`}
+                          name={p.name}
+                          color={p.color}
+                          size="xs"
+                          mood={c ? 'cleared' : 'suspicious'}
+                        />
+                        <p className="truncate text-xs font-bold text-white/80">{p.name}</p>
+                      </div>
                       <p className={`text-sm ${c ? 'font-semibold text-white' : 'text-white/45 italic'}`}>
                         {c ? `“${c.text}”` : 'Thinking of a clue…'}
                       </p>
@@ -950,7 +969,16 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
                     >
                       <Avatar initials={p.initials} color={p.color} photoUrl={p.photoURL} size="sm" alt={p.name} />
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-[#5CE6D9]">{p.name}</p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <AnimatedSuspectAvatar
+                            seed={`${room.id}:${p.uid}`}
+                            name={p.name}
+                            color={p.color}
+                            size="xs"
+                            mood="suspicious"
+                          />
+                          <p className="truncate text-xs font-bold text-[#5CE6D9]">{p.name}</p>
+                        </div>
                         <p className="text-sm font-medium text-white">
                           {c ? `“${c.text}”` : 'No clue submitted'}
                         </p>
@@ -1053,8 +1081,14 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
                       }`}
                     >
                       <div className="flex w-full items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Avatar initials={p.initials} color={p.color} photoUrl={p.photoURL} size="sm" alt={p.name} />
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AnimatedSuspectAvatar
+                            seed={`${room.id}:${p.uid}`}
+                            name={p.name}
+                            color={p.color}
+                            size="sm"
+                            mood={picked ? 'imposter' : 'suspicious'}
+                          />
                           <span className="truncate text-sm font-bold">{p.name}</span>
                         </div>
                         {liveVoteCount > 0 && (
@@ -1118,12 +1152,12 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
 
             {realImposter && (
               <div className="mx-auto inline-flex items-center gap-3 rounded-2xl border border-[#FF6B70]/50 bg-[#FF6B70]/20 px-4 py-3">
-                <Avatar
-                  initials={realImposter.initials}
+                <AnimatedSuspectAvatar
+                  seed={`${room.id}:${realImposter.uid}`}
+                  name={realImposter.name}
                   color={realImposter.color}
-                  photoUrl={realImposter.photoURL}
-                  size="md"
-                  alt={realImposter.name}
+                  size="lg"
+                  mood="imposter"
                 />
                 <div className="text-left">
                   <p className="text-[11px] font-bold uppercase text-[#FF9A9E]">Real Imposter</p>
@@ -1154,7 +1188,13 @@ export const GroupImposterRoom: React.FC<GroupImposterRoomProps> = ({
                     <span className="w-5 text-xs font-bold text-[#FFD982] tabular-nums">
                       #{idx + 1}
                     </span>
-                    <Avatar initials={p.initials} color={p.color} photoUrl={p.photoURL} size="sm" alt={p.name} />
+                    <AnimatedSuspectAvatar
+                      seed={`${room.id}:${p.uid}`}
+                      name={p.name}
+                      color={p.color}
+                      size="xs"
+                      mood={realImposter && p.uid === realImposter.uid ? 'imposter' : 'cleared'}
+                    />
                     <span className="truncate text-sm font-bold">{p.name}</span>
                   </div>
                   <span className="text-sm font-extrabold text-[#5CE6D9] tabular-nums">

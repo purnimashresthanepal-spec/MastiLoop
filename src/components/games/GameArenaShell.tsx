@@ -9,6 +9,13 @@ import {
   triggerHaptic,
 } from '../../utils/soundEffects';
 import { Avatar } from '../Avatar';
+import {
+  GAME_ART_IMAGES,
+  GAME_FUN_TAGLINES,
+  inferGameMascotKey,
+  type GameMascotKey,
+} from '../../data/gameArtImages';
+import { GameCartoonMascot } from './GameCartoonMascot';
 
 export interface ArenaPlayerHud {
   name: string;
@@ -23,6 +30,7 @@ interface GameArenaShellProps {
   title: string;
   subtitle?: string;
   accent?: 'purple' | 'aqua' | 'coral';
+  gameKey?: GameMascotKey;
   selfPlayer: ArenaPlayerHud;
   opponentPlayer?: ArenaPlayerHud | null;
   streakCount?: number;
@@ -37,6 +45,7 @@ export const GameArenaShell: React.FC<GameArenaShellProps> = ({
   title,
   subtitle,
   accent = 'purple',
+  gameKey,
   selfPlayer,
   opponentPlayer,
   streakCount = 0,
@@ -46,6 +55,9 @@ export const GameArenaShell: React.FC<GameArenaShellProps> = ({
   onExit,
   children,
 }) => {
+  const mascotKey = gameKey ?? inferGameMascotKey(title);
+  const mascotArt = GAME_ART_IMAGES[mascotKey];
+  const mascotLine = GAME_FUN_TAGLINES[mascotKey];
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEffectsEnabled());
   const [hapticsOn, setHapticsOn] = useState<boolean>(() => isHapticsEnabled());
 
@@ -244,7 +256,36 @@ export const GameArenaShell: React.FC<GameArenaShellProps> = ({
       </header>
 
       {/* Main immersive game stage */}
-      <main className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4 sm:px-6 sm:py-6">
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
+        {/* Compact animated mascot & entertainment banner for every game */}
+        <div className="relative mx-auto mb-3 w-full max-w-5xl shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[#1B1433]/80 shadow-lg sm:mb-4">
+          <img
+            src={mascotArt}
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#17112B]/95 via-[#1C1436]/75 to-[#17112B]/85"
+          />
+          <div className="relative flex items-center gap-3 px-3.5 py-2 sm:gap-4 sm:px-5 sm:py-2.5">
+            <div className="shrink-0 drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]">
+              <GameCartoonMascot gameKey={mascotKey} className="h-12 w-12 sm:h-14 sm:w-14" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-display text-sm font-bold text-white sm:text-base">
+                {title}
+              </p>
+              <p className="truncate text-xs text-white/80 sm:text-[13px]">
+                {mascotLine}
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div className="game-stage-in mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center">
           {children}
         </div>

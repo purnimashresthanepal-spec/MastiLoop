@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { GAME_CATALOG } from '../data/seedData';
+import { GAME_ART_IMAGES, inferGameMascotKey } from '../data/gameArtImages';
 import type { GameCatalogItem, GameId, Person, TwoTruthsItem, UserProfile } from '../types';
 import { getGameDisplayTitle, type GameSessionRecord } from '../utils/gameSessionLogic';
 import type { ImposterRoomRecord } from '../utils/groupImposterLogic';
@@ -29,6 +30,7 @@ import { MemoryMatchGame } from './games/MemoryMatchGame';
 import { WouldYouRatherGame } from './games/WouldYouRatherGame';
 import { ImposterGame } from './games/ImposterGame';
 import { GroupImposterRoom } from './games/GroupImposterRoom';
+import { GameCartoonMascot } from './games/GameCartoonMascot';
 import { EntertainmentHub } from './EntertainmentHub';
 
 interface PlayViewProps {
@@ -62,14 +64,31 @@ interface PlayViewProps {
 const CATEGORIES = ['All', 'Quiz', 'Word & Drawing', 'Party Games', 'Quick Games'] as const;
 
 function renderGameArtwork(game: GameCatalogItem) {
-  if (game.imageUrl) {
+  const mascotKey = inferGameMascotKey(game.id || game.title);
+  const bundledArt = GAME_ART_IMAGES[mascotKey] || game.imageUrl;
+
+  if (bundledArt) {
     return (
-      <img
-        src={game.imageUrl}
-        alt={game.title}
-        referrerPolicy="no-referrer"
-        className="aspect-[4/3] w-full object-cover bg-[#F3F0FF]"
-      />
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#1D1634]">
+        <img
+          src={bundledArt}
+          alt={game.title}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/65 via-black/20 to-transparent"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 bottom-1.5 drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)]"
+        >
+          <GameCartoonMascot gameKey={mascotKey} className="h-12 w-12" />
+        </div>
+      </div>
     );
   }
 

@@ -7,14 +7,18 @@ import {
   EyeOff,
   Flame,
   KeyRound,
+  Lock,
   MapPin,
   RotateCcw,
   Search,
   ShieldAlert,
   Trophy,
+  X,
   XCircle,
+  ZoomIn,
 } from 'lucide-react';
 import { IMPOSTER_CASES, type ImposterCase } from '../../data/imposterCasesData';
+import { IMPOSTER_CLUE_IMAGES } from '../../data/imposterClueImages';
 import type { Person, UserProfile } from '../../types';
 import {
   decodeGameEvent,
@@ -37,11 +41,79 @@ import {
   playQuizWrongSound,
   playTapSound,
 } from '../../utils/soundEffects';
-import { Avatar } from '../Avatar';
+import { AnimatedSuspectAvatar, type SuspectMood } from './AnimatedSuspectAvatar';
 import { GameArenaShell } from './GameArenaShell';
 import { HeadToHeadVictoryCard } from './HeadToHeadVictoryCard';
 import { LiveVersusBar } from './LiveVersusBar';
 import { MultiplayerLobbyOverlay } from './MultiplayerLobbyOverlay';
+
+interface ClueImageFrameProps {
+  src: string;
+  alt: string;
+  clueNumber: number;
+  onZoom: () => void;
+}
+
+const ClueImageFrame: React.FC<ClueImageFrameProps> = ({
+  src,
+  alt,
+  clueNumber,
+  onZoom,
+}) => {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <button
+      type="button"
+      onClick={onZoom}
+      aria-label={`Zoom in on Clue ${clueNumber} evidence photo`}
+      className="group relative aspect-[4/3] w-full overflow-hidden bg-[#161029] cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5CE6D9]"
+    >
+      {!loaded && !failed && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 animate-pulse bg-gradient-to-br from-[#2B2046] via-[#1E1734] to-[#172834]"
+        />
+      )}
+      {failed ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-[#2B1F42] to-[#151D30] px-4 text-center text-white/75">
+          <KeyRound className="h-6 w-6 text-[#5CE6D9]" aria-hidden="true" />
+          <span className="text-xs font-semibold">Clue {clueNumber} evidence</span>
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt={alt}
+          decoding="async"
+          loading="eager"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className={`h-full w-full object-cover transition-all duration-300 group-hover:scale-[1.04] ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/70 via-black/25 to-transparent p-2.5">
+        <span className="rounded-lg bg-black/65 px-2 py-0.5 text-[11px] font-bold text-[#FFD982] backdrop-blur-sm">
+          Clue {clueNumber}
+        </span>
+        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/60 text-white/90 backdrop-blur-sm transition-colors group-hover:bg-[#22C7B8]/80">
+          <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+      </div>
+      <span className="pointer-events-none absolute right-2 bottom-2 rounded-md bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-white/85 backdrop-blur-sm">
+        Tap to zoom
+      </span>
+    </button>
+  );
+};
 
 interface ImposterGameProps {
   profile?: UserProfile;
@@ -86,6 +158,11 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
   const [correctCount, setCorrectCount] = useState(0);
   const [finished, setFinished] = useState(false);
   const [liveGuesses, setLiveGuesses] = useState<GameGuessRecord[]>([]);
+  const [zoomedClue, setZoomedClue] = useState<{
+    index: number;
+    image: string;
+    text: string;
+  } | null>(null);
   const lastLiveKeyRef = useRef<string | null>(null);
 
   const isLiveSession = Boolean(activeSession && selfUid);
@@ -125,8 +202,30 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
       setCorrectCount(0);
       setFinished(false);
       setLiveGuesses([]);
+      setZoomedClue(null);
     }
   }, [isLiveSession, activeSession?.id, activeSession?.status]);
+
+  useEffect(() => {
+    if (!zoomedClue) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedClue(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedClue]);
+
+  // Silently preload the current case's compressed clue images so unlocks feel instant
+  useEffect(() => {
+    if (!currentCase) return;
+    const imgs = IMPOSTER_CLUE_IMAGES[currentCase.id];
+    if (!imgs) return;
+    imgs.forEach((url) => {
+      const preloader = new Image();
+      preloader.decoding = 'async';
+      preloader.src = url;
+    });
+  }, [currentCase?.id]);
 
   useEffect(() => {
     if (!isLiveSession || !activeSession || activeSession.status !== 'active') return;
@@ -240,7 +339,9 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
       setCluesRevealed(1);
       setInspectedSuspectId(null);
       setClearedIds([]);
+      setZoomedClue(null);
     } else {
+      setZoomedClue(null);
       setFinished(true);
       playGameWinSound();
       const badgeTitle =
@@ -265,6 +366,7 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
     setBestStreak(0);
     setCorrectCount(0);
     setFinished(false);
+    setZoomedClue(null);
   };
 
   const subtitle = isLiveSession
@@ -506,20 +608,75 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {currentCase.clues.map((clue, idx) => {
                 const unlocked = hasAccused || idx < cluesRevealed;
+                const clueImages = IMPOSTER_CLUE_IMAGES[currentCase.id];
+                const clueImage = clueImages ? clueImages[idx] : undefined;
+                const canUnlockNow = !unlocked && !hasAccused && idx === cluesRevealed;
+
+                if (!unlocked) {
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={!canUnlockNow}
+                      onClick={canUnlockNow ? handleRevealNextClue : undefined}
+                      className={`group flex flex-col overflow-hidden rounded-2xl border border-dashed text-left transition-all ${
+                        canUnlockNow
+                          ? 'border-[#5CE6D9]/45 bg-[#22C7B8]/[0.07] hover:bg-[#22C7B8]/[0.13] cursor-pointer'
+                          : 'border-white/15 bg-white/[0.03] cursor-default'
+                      }`}
+                    >
+                      <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-white/[0.05] to-black/30 px-4 text-center">
+                        <span
+                          className={`inline-flex h-11 w-11 items-center justify-center rounded-2xl border ${
+                            canUnlockNow
+                              ? 'border-[#5CE6D9]/45 bg-[#22C7B8]/20 text-[#5CE6D9]'
+                              : 'border-white/15 bg-white/[0.05] text-white/45'
+                          }`}
+                        >
+                          <Lock className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                        <p className="text-xs font-bold uppercase tracking-wider text-white/75">
+                          Evidence #{idx + 1} locked
+                        </p>
+                        <p className="max-w-[200px] text-[11px] leading-snug text-white/50">
+                          {canUnlockNow
+                            ? 'Tap to unlock & inspect this evidence photo'
+                            : 'Unlock earlier clues first to view this photo'}
+                        </p>
+                      </div>
+                      <div className="px-3.5 py-2.5 text-xs text-white/45">
+                        <span className="font-bold text-[#FFD982]/70">Clue {idx + 1}: </span>
+                        Fewer clues earn a higher bonus!
+                      </div>
+                    </button>
+                  );
+                }
+
                 return (
                   <div
                     key={idx}
-                    className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed transition-all sm:text-[13px] ${
-                      unlocked
-                        ? 'game-flip-in border-[#5CE6D9]/30 bg-white/[0.08] text-white/90'
-                        : 'border-dashed border-white/15 bg-white/[0.03] text-white/45'
-                    }`}
+                    className="game-flip-in flex flex-col overflow-hidden rounded-2xl border border-[#5CE6D9]/30 bg-white/[0.08] transition-all"
                   >
-                    <span className="font-bold text-[#FFD982]">Clue {idx + 1}: </span>
-                    {unlocked ? clue : 'Locked evidence — fewer clues earn a higher bonus!'}
+                    {clueImage && (
+                      <ClueImageFrame
+                        src={clueImage}
+                        alt={`Clue ${idx + 1} evidence photo for ${currentCase.title}`}
+                        clueNumber={idx + 1}
+                        onZoom={() => {
+                          playTapSound();
+                          setZoomedClue({ index: idx, image: clueImage, text: clue });
+                        }}
+                      />
+                    )}
+                    <div className="px-3.5 py-2.5 text-xs leading-relaxed text-white/90 sm:text-[13px]">
+                      {!clueImage && (
+                        <span className="font-bold text-[#FFD982]">Clue {idx + 1}: </span>
+                      )}
+                      {clue}
+                    </div>
                   </div>
                 );
               })}
@@ -578,11 +735,24 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
                     className="flex w-full items-center gap-3 text-left cursor-pointer"
                   >
                     <div className="relative shrink-0">
-                      <Avatar
-                        initials={suspect.initials}
+                      <AnimatedSuspectAvatar
+                        seed={`${currentCase.id}:${suspect.id}`}
+                        name={suspect.name}
                         color={suspect.avatarColor}
                         size="md"
-                        alt={suspect.name}
+                        mood={
+                          (hasAccused
+                            ? isImposter
+                              ? 'imposter'
+                              : wasAccused
+                                ? 'wrong'
+                                : 'cleared'
+                            : isCleared
+                              ? 'cleared'
+                              : isInspected
+                                ? 'suspicious'
+                                : 'neutral') as SuspectMood
+                        }
                       />
                       <span
                         aria-hidden="true"
@@ -663,27 +833,38 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
         {/* Verdict Banner */}
         {hasAccused && (
           <div className="game-pop-in flex flex-col gap-4 rounded-[24px] border border-white/15 bg-[#140F26]/85 p-5 text-white shadow-2xl sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1.5">
-              <p className="flex items-center gap-2 text-base font-bold">
-                {isCorrect ? (
-                  <>
-                    <CheckCircle2 className="h-5 w-5 text-[#5BE3AB]" aria-hidden="true" />
-                    <span className="text-[#5BE3AB]">
-                      Case solved! It was {realImposter?.name} (+{computeDetectivePoints(cluesRevealed, Math.max(0, streak - 1))} pts)
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <XCircle className="h-5 w-5 text-[#FF9A9E]" aria-hidden="true" />
-                    <span className="text-[#FF9A9E]">
-                      Wrong suspect! The real imposter was {realImposter?.name}.
-                    </span>
-                  </>
-                )}
-              </p>
-              <p className="text-sm leading-relaxed text-white/80">
-                {currentCase.solutionSummary}
-              </p>
+            <div className="flex items-start gap-3.5">
+              {realImposter && (
+                <AnimatedSuspectAvatar
+                  seed={`${currentCase.id}:${realImposter.id}`}
+                  name={realImposter.name}
+                  color={realImposter.avatarColor}
+                  size="lg"
+                  mood="imposter"
+                />
+              )}
+              <div className="space-y-1.5">
+                <p className="flex items-center gap-2 text-base font-bold">
+                  {isCorrect ? (
+                    <>
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-[#5BE3AB]" aria-hidden="true" />
+                      <span className="text-[#5BE3AB]">
+                        Case solved! It was {realImposter?.name} (+{computeDetectivePoints(cluesRevealed, Math.max(0, streak - 1))} pts)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="h-5 w-5 shrink-0 text-[#FF9A9E]" aria-hidden="true" />
+                      <span className="text-[#FF9A9E]">
+                        Wrong suspect! The real imposter was {realImposter?.name}.
+                      </span>
+                    </>
+                  )}
+                </p>
+                <p className="text-sm leading-relaxed text-white/80">
+                  {currentCase.solutionSummary}
+                </p>
+              </div>
             </div>
             <button
               type="button"
@@ -696,6 +877,47 @@ export const ImposterGame: React.FC<ImposterGameProps> = ({
           </div>
         )}
       </div>
+
+      {/* Evidence Lightbox */}
+      {zoomedClue && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Clue ${zoomedClue.index + 1} evidence photo`}
+          onClick={() => setZoomedClue(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="game-pop-in relative w-full max-w-2xl overflow-hidden rounded-[24px] border border-white/20 bg-[#171129] text-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#FFD982]">
+                <KeyRound className="h-4 w-4 text-[#5CE6D9]" aria-hidden="true" />
+                Clue {zoomedClue.index + 1} Evidence
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedClue(null)}
+                aria-label="Close evidence photo"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="bg-black/60">
+              <img
+                src={zoomedClue.image}
+                alt={`Clue ${zoomedClue.index + 1} evidence photo`}
+                className="max-h-[65vh] w-full object-contain"
+              />
+            </div>
+            <p className="px-4 py-3.5 text-sm leading-relaxed text-white/90">
+              {zoomedClue.text}
+            </p>
+          </div>
+        </div>
+      )}
     </GameArenaShell>
   );
 };

@@ -1,10 +1,13 @@
-const CACHE_NAME = 'mastiloop-shell-v9';
+const CACHE_NAME = 'mastiloop-shell-v10';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
-const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
+const CALL_VIBRATE_PATTERN = [700, 300, 700, 300, 700, 300, 700, 300, 800];
+const CALL_RE_RING_INTERVAL_MS = 4000;
+const CALL_RE_RING_COUNT = 4;
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
+let activeCallRingToken = 0;
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -76,13 +79,16 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function showIncomingCallOsNotification(payload = {}) {
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildIncomingCallNotificationPayload(payload = {}) {
   const callerName =
     typeof payload.callerName === 'string' && payload.callerName.trim()
       ? payload.callerName.trim()
       : 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
-  const title = `${callerName} is calling…`;
   const callId = payload.callId || null;
   const data = {
     kind: 'call',
@@ -94,18 +100,19 @@ async function showIncomingCallOsNotification(payload = {}) {
   };
   const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
   const fullOptions = {
-    body: `Incoming ${mode} call on MastiLoop`,
+    body: `Incoming ${mode} call`,
     icon,
     badge: NOTIFICATION_BADGE_URL,
     tag: INCOMING_CALL_TAG,
     renotify: true,
     requireInteraction: true,
     silent: false,
+    timestamp: Date.now(),
     vibrate: CALL_VIBRATE_PATTERN,
     data,
     actions: [
-      { action: 'answer', title: 'Answer' },
       { action: 'decline', title: 'Decline' },
+      { action: 'answer', title: 'Answer' },
     ],
   };
   const fallbackOptions = {
@@ -116,11 +123,77 @@ async function showIncomingCallOsNotification(payload = {}) {
     requireInteraction: true,
     data,
   };
+  return { title: callerName, fullOptions, fallbackOptions, callId };
+}
 
+async function showIncomingCallOsNotification(payload = {}, options = {}) {
+  const { title, fullOptions, fallbackOptions, callId } =
+    buildIncomingCallNotificationPayload(payload);
+  const ringToken = ++activeCallRingToken;
   await displaySwNotificationSafely(title, fullOptions, fallbackOptions);
+
+  // Repeat alert chime + vibration in the background while the call is still ringing
+  if (!options.repeatRing) return;
+  for (let i = 0; i < CALL_RE_RING_COUNT; i += 1) {
+    await sleepMs(CALL_RE_RING_INTERVAL_MS);
+    if (ringToken !== activeCallRingToken) return;
+    try {
+      const existing = await self.registration.getNotifications({ tag: INCOMING_CALL_TAG });
+      if (!existing || existing.length === 0) return;
+      if (callId && existing.every((n) => n.data && n.data.callId && n.data.callId !== callId)) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    if (ringToken !== activeCallRingToken) return;
+    await displaySwNotificationSafely(
+      title,
+      { ...fullOptions, timestamp: Date.now(), renotify: true },
+      fallbackOptions,
+    );
+  }
+}
+
+async function handleCallCancelledOsNotification(payload = {}) {
+  activeCallRingToken += 1;
+  await closeIncomingCallOsNotifications();
+  const callerName =
+    typeof payload.callerName === 'string' && payload.callerName.trim()
+      ? payload.callerName.trim()
+      : 'Someone';
+  const mode = payload.mode === 'video' ? 'video' : 'voice';
+  const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
+  const data = {
+    kind: 'missed-call',
+    callId: payload.callId || null,
+    url: '/?tab=inbox',
+  };
+  const missedTag = `mastiloop-missed-${payload.callId || 'call'}`;
+  await displaySwNotificationSafely(
+    callerName,
+    {
+      body: `Missed ${mode} call`,
+      icon,
+      badge: NOTIFICATION_BADGE_URL,
+      tag: missedTag,
+      renotify: true,
+      silent: false,
+      vibrate: MESSAGE_VIBRATE_PATTERN,
+      data,
+    },
+    {
+      body: `Missed ${mode} call`,
+      icon,
+      badge: NOTIFICATION_BADGE_URL,
+      tag: missedTag,
+      data,
+    },
+  );
 }
 
 async function closeIncomingCallOsNotifications() {
+  activeCallRingToken += 1;
   try {
     const existing = await self.registration.getNotifications({ tag: INCOMING_CALL_TAG });
     existing.forEach((n) => n.close());
@@ -235,8 +308,12 @@ self.addEventListener('push', (event) => {
     }
   }
   const type = typeof payload.type === 'string' ? payload.type.toLowerCase() : '';
+  if (type === 'call-cancelled') {
+    event.waitUntil(handleCallCancelledOsNotification(payload));
+    return;
+  }
   if (type === 'incoming-call' || payload.mode === 'voice' || payload.mode === 'video') {
-    event.waitUntil(showIncomingCallOsNotification(payload));
+    event.waitUntil(showIncomingCallOsNotification(payload, { repeatRing: true }));
     return;
   }
   if (
@@ -328,7 +405,14 @@ self.addEventListener('notificationclick', (event) => {
   const notification = event.notification;
   const data = (notification && notification.data) || {};
   const action = event.action || 'open';
-  const isMessage = data.kind === 'message' || (Boolean(data.conversationId) && !data.callId);
+  const isCall = data.kind === 'call';
+  const isMessage =
+    data.kind === 'message' ||
+    data.kind === 'missed-call' ||
+    (Boolean(data.conversationId) && !data.callId);
+  if (isCall) {
+    activeCallRingToken += 1;
+  }
   notification.close();
 
   event.waitUntil(

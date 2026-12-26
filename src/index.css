@@ -2012,3 +2012,130 @@ html.reduce-motion .unread-badge-pulse::after {
   }
 }
 
+/* Animated cartoon suspects & game mascots */
+@keyframes cartoon-bob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.8px);
+  }
+}
+
+@keyframes cartoon-wiggle {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2.5deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(2.5deg);
+  }
+}
+
+@keyframes cartoon-blink {
+  0%, 42%, 47%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  44.5%, 94.5% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes cartoon-glance {
+  0%, 28%, 100% {
+    transform: translateX(0px);
+  }
+  38%, 55% {
+    transform: translateX(-2px);
+  }
+  68%, 85% {
+    transform: translateX(2px);
+  }
+}
+
+@keyframes cartoon-tool-swing {
+  0%, 100% {
+    transform: rotate(-8deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes cartoon-spark {
+  0%, 100% {
+    transform: scale(0.92) translateY(0px);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.1) translateY(-3px);
+    opacity: 1;
+  }
+}
+
+@keyframes cartoon-drop {
+  0%, 100% {
+    transform: translateY(0px);
+    opacity: 0.88;
+  }
+  50% {
+    transform: translateY(2.5px);
+    opacity: 1;
+  }
+}
+
+.cartoon-bob {
+  animation: cartoon-bob 2.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.cartoon-wiggle {
+  animation: cartoon-wiggle 0.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.cartoon-blink {
+  animation: cartoon-blink 3.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cartoon-glance {
+  animation: cartoon-glance 2.8s ease-in-out infinite;
+}
+
+.cartoon-glance-soft {
+  animation: cartoon-glance 4.8s ease-in-out infinite;
+}
+
+.cartoon-tool-swing {
+  animation: cartoon-tool-swing 2.1s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 30% 90%;
+}
+
+.cartoon-spark {
+  animation: cartoon-spark 2.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cartoon-drop {
+  animation: cartoon-drop 1.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cartoon-bob,
+  .cartoon-wiggle,
+  .cartoon-blink,
+  .cartoon-glance,
+  .cartoon-glance-soft,
+  .cartoon-tool-swing,
+  .cartoon-spark,
+  .cartoon-drop {
+    animation: none;
+  }
+}

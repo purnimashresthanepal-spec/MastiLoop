@@ -139,14 +139,21 @@ export interface WebPushSyncResult {
 }
 
 export type ServerPushPayload =
-  | {
-      type: 'incoming-call';
-      callId: string;
-      channelId?: string;
-      mode: 'voice' | 'video';
-      callerName: string;
-      callerPhotoURL?: string;
-    }
+    | {
+        type: 'incoming-call';
+        callId: string;
+        channelId?: string;
+        mode: 'voice' | 'video';
+        callerName: string;
+        callerPhotoURL?: string;
+      }
+    | {
+        type: 'call-cancelled';
+        callId: string;
+        mode: 'voice' | 'video';
+        callerName: string;
+        callerPhotoURL?: string;
+      }
   | {
       type: 'chat-message';
       conversationId: string;
@@ -784,9 +791,11 @@ export async function sendServerWebPush(
   const label =
     payload.type === 'incoming-call'
       ? 'Call push'
-      : payload.type === 'activity'
-        ? 'Notification push'
-        : 'Message push';
+      : payload.type === 'call-cancelled'
+        ? 'Call cancel push'
+        : payload.type === 'activity'
+          ? 'Notification push'
+          : 'Message push';
   try {
     let cfg = await fetchPushServerConfig();
     if (!cfg.configured && payload.type === 'incoming-call') {

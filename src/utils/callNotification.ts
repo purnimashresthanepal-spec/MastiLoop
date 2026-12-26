@@ -206,7 +206,7 @@ const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
-const CALL_VIBRATE_PATTERN = [500, 200, 500, 200, 500, 200, 800];
+const CALL_VIBRATE_PATTERN = [700, 300, 700, 300, 700, 300, 700, 300, 800];
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 
 function sanitizeNotificationIconUrl(rawUrl?: string): string {
@@ -288,8 +288,8 @@ export async function showIncomingCallNotification(
 
   const callerName = payload.callerName.trim() || 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
-  const title = `${callerName} is calling…`;
-  const body = `Incoming ${mode} call on MastiLoop`;
+  const title = callerName;
+  const body = `Incoming ${mode} call`;
   const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
   const data = {
     kind: 'call',
@@ -300,7 +300,7 @@ export async function showIncomingCallNotification(
     url: '/',
   };
 
-  // Call registration.showNotification directly so Android/Desktop shows Answer/Decline
+  // Call registration.showNotification directly so Android/Desktop shows Decline/Answer
   // actions and we observe actual success/failure instead of fire-and-forget postMessage.
   const registration = await getReadySwRegistration();
   if (gen !== incomingCallNotifGen) return false;
@@ -319,8 +319,8 @@ export async function showIncomingCallNotification(
         vibrate: CALL_VIBRATE_PATTERN,
         data,
         actions: [
-          { action: 'answer', title: 'Answer' },
           { action: 'decline', title: 'Decline' },
+          { action: 'answer', title: 'Answer' },
         ],
       },
       {

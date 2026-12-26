@@ -4155,12 +4155,22 @@ export default function App() {
   useEffect(() => {
     return subscribeToSwCallActions((msg) => {
       if (msg.action === 'answer') {
-        handleAcceptIncomingCallRef.current();
+        if (callSession.incomingCall?.callId === msg.callId || (!msg.callId && callSession.incomingCall)) {
+          handleAcceptIncomingCallRef.current();
+        } else if (msg.callId) {
+          pendingSwCallActionRef.current = { action: 'answer', callId: msg.callId };
+        }
       } else if (msg.action === 'decline') {
-        declineIncomingCallRef.current();
+        if (callSession.incomingCall?.callId === msg.callId || (!msg.callId && callSession.incomingCall)) {
+          declineIncomingCallRef.current();
+        } else if (msg.callId && verifiedAuthUser?.uid) {
+          void declineDirectCall(msg.callId, verifiedAuthUser.uid).catch(() => {});
+        } else if (msg.callId) {
+          pendingSwCallActionRef.current = { action: 'decline', callId: msg.callId };
+        }
       }
     });
-  }, []);
+  }, [callSession.incomingCall?.callId, verifiedAuthUser?.uid]);
 
   // Open the exact chat when a user taps a message notification
   useEffect(() => {
