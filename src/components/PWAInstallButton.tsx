@@ -5,11 +5,13 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 interface PWAInstallButtonProps {
   compact?: boolean;
   fullWidth?: boolean;
+  className?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   compact = false,
   fullWidth = false,
+  className = '',
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -38,7 +40,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         aria-label="Install MastiLoop app"
         className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] bg-[#6C4CF1] text-white font-semibold shadow-sm hover:bg-[#5738DB] transition-colors whitespace-nowrap shrink-0 ${
           compact ? 'h-9 px-2.5 text-xs' : 'min-h-[40px] px-3.5 text-xs'
-        } ${fullWidth ? 'w-full' : ''}`}
+        } ${fullWidth ? 'w-full' : ''} ${className}`}
       >
         <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>{compact ? 'Install' : isIOS ? 'Add to Home Screen' : 'Install app'}</span>

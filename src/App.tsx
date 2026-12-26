@@ -420,7 +420,7 @@ export default function App() {
   } | null>(null);
   const [focusFriendRequests, setFocusFriendRequests] = useState(false);
   const seenNotificationIdsRef = useRef<Set<string> | null>(null);
-  const [loadingLivePosts, setLoadingLivePosts] = useState(false);
+  const [loadingLivePosts, setLoadingLivePosts] = useState(true);
   const [loadingMoreLivePosts, setLoadingMoreLivePosts] = useState(false);
   const [hasMoreLivePosts, setHasMoreLivePosts] = useState(false);
   const [livePostsCursor, setLivePostsCursor] = useState<QueryDocumentSnapshot | null>(null);
@@ -627,6 +627,7 @@ export default function App() {
         setLiveViewedStatusIds([]);
         setLivePostsCursor(null);
         setHasMoreLivePosts(false);
+        setLoadingLivePosts(false);
         setAuthReady(true);
         return;
       }
@@ -659,6 +660,7 @@ export default function App() {
         setLiveViewedStatusIds([]);
         setLivePostsCursor(null);
         setHasMoreLivePosts(false);
+        setLoadingLivePosts(false);
         setAuthScreenOpen(true);
         setAuthReady(true);
         return;
@@ -4332,6 +4334,21 @@ export default function App() {
     );
   }
 
+  if (!authReady && !isAutostartMode()) {
+    return (
+      <div
+        data-testid="auth-hydration-splash"
+        className="flex min-h-dvh w-full flex-col items-center justify-center gap-4 bg-[#F8F7FC] text-[#201C2B]"
+      >
+        <OrbitLogo />
+        <div
+          aria-label="Loading"
+          className="h-7 w-7 animate-spin rounded-full border-[3px] border-[#E7E3F3] border-t-[#6C4CF1]"
+        />
+      </div>
+    );
+  }
+
   if (authScreenOpen || (authUser && !authUser.emailVerified)) {
     return (
       <>
@@ -4445,7 +4462,7 @@ export default function App() {
         </nav>
 
         <div className="border-t border-[#EFEBF9] pt-4 space-y-2">
-          <PWAInstallButton fullWidth />
+          <PWAInstallButton fullWidth className="mb-2" />
           <button
             type="button"
             onClick={() => setProfileOpen(true)}
@@ -4515,16 +4532,16 @@ export default function App() {
             (activeTab === 'inbox' && activeConversationId) || activeTab === 'reels' ? 'hidden' : ''
           }`}
         >
-          <div className="flex h-14 items-center justify-between px-4">
+          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
           <OrbitLogo size="sm" />
-          <div className="flex items-center gap-1.5">
-            <PWAInstallButton compact />
+          <div className="flex items-center gap-1">
+            <PWAInstallButton compact className="mr-2" />
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
               aria-label={`Notifications (${countUnreadNotifications(liveNotifications)} unread)`}
               data-testid="mobile-notifications-button"
-              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
             >
               <Bell className="h-5 w-5" aria-hidden="true" />
               {countUnreadNotifications(liveNotifications) > 0 && (
@@ -4538,7 +4555,7 @@ export default function App() {
               onClick={() => handleNavigate('inbox')}
               aria-label={unreadTotal > 0 ? `Open inbox (${unreadTotal} unread)` : 'Open inbox'}
               data-testid="mobile-chat-button"
-              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
             >
               <MessageCircle className="h-5 w-5" aria-hidden="true" />
               {unreadTotal > 0 && (
@@ -4551,7 +4568,7 @@ export default function App() {
               type="button"
               onClick={() => setProfileOpen(true)}
               aria-label="Open profile and settings"
-              className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl"
             >
               <Avatar
                 initials={state.profile.avatarInitials}

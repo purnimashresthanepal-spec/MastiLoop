@@ -142,7 +142,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       <header className="w-full border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <OrbitLogo />
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3.5">
             <PWAInstallButton compact />
             {canReturnToApp && onBackToApp ? (
               <button

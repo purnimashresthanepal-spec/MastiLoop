@@ -1458,6 +1458,206 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidImposterRoom(data, roomId) {
+      return data.keys().hasAll([
+        'id',
+        'roomCode',
+        'hostUid',
+        'hostName',
+        'category',
+        'status',
+        'roundNumber',
+        'maxPlayers',
+        'invitedUids',
+        'joinedUids',
+        'memberUids',
+        'turnOrder',
+        'turnIndex',
+        'imposterHintEnabled',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'roomCode',
+        'hostUid',
+        'hostName',
+        'category',
+        'status',
+        'roundNumber',
+        'maxPlayers',
+        'invitedUids',
+        'joinedUids',
+        'memberUids',
+        'turnOrder',
+        'turnIndex',
+        'imposterHintEnabled',
+        'revealWord',
+        'revealCategory',
+        'revealImposterUid',
+        'revealWinner',
+        'revealEjectedUid',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string
+      && data.id == roomId
+      && isValidId(data.id)
+      && data.roomCode is string
+      && data.roomCode.size() == 6
+      && data.roomCode.matches('^[A-Z0-9]{6}$')
+      && data.id == 'imp_' + data.roomCode
+      && isValidId(data.hostUid)
+      && data.hostName is string
+      && data.hostName.size() >= 1
+      && data.hostName.size() <= 28
+      && data.category in ['All', 'Food', 'Places', 'Movies & Pop', 'Everyday', 'Fun']
+      && data.status in ['lobby', 'clues', 'discussion', 'voting', 'results', 'ended']
+      && data.roundNumber is int
+      && data.roundNumber >= 0
+      && data.roundNumber <= 50
+      && data.maxPlayers is int
+      && data.maxPlayers >= 3
+      && data.maxPlayers <= 8
+      && data.invitedUids is list
+      && data.invitedUids.size() <= 16
+      && data.joinedUids is list
+      && data.joinedUids.size() >= 1
+      && data.joinedUids.size() <= 8
+      && data.hostUid in data.joinedUids
+      && data.memberUids is list
+      && data.memberUids.size() >= 1
+      && data.memberUids.size() <= 24
+      && data.hostUid in data.memberUids
+      && data.turnOrder is list
+      && data.turnOrder.size() <= 8
+      && data.turnIndex is int
+      && data.turnIndex >= 0
+      && data.turnIndex <= 8
+      && data.imposterHintEnabled is bool
+      && (!('revealWord' in data) || (data.revealWord is string && data.revealWord.size() <= 48))
+      && (!('revealCategory' in data) || (data.revealCategory is string && data.revealCategory.size() <= 32))
+      && (!('revealImposterUid' in data) || isValidId(data.revealImposterUid))
+      && (!('revealWinner' in data) || (data.revealWinner in ['crew', 'imposter', 'tie']))
+      && (!('revealEjectedUid' in data) || (data.revealEjectedUid is string && data.revealEjectedUid.size() <= 128))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidImposterPlayer(data, playerUid) {
+      return data.keys().hasAll(['uid', 'name', 'initials', 'color', 'score', 'wins', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'initials', 'color', 'photoURL', 'score', 'wins', 'joinedAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == playerUid
+        && isValidId(data.uid)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 28
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 4
+        && isValidHexColor(data.color)
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.score is int
+        && data.score >= 0
+        && data.score <= 100000
+        && data.wins is int
+        && data.wins >= 0
+        && data.wins <= 500
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImposterSecret(data, secretId) {
+      return data.keys().hasAll(['id', 'roundNumber', 'uid', 'role', 'word', 'hint', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roundNumber', 'uid', 'role', 'word', 'hint', 'createdAt'])
+        && data.id is string
+        && data.id == secretId
+        && isValidId(data.id)
+        && data.roundNumber is int
+        && data.roundNumber >= 1
+        && data.roundNumber <= 50
+        && isValidId(data.uid)
+        && data.role in ['crew', 'imposter']
+        && data.word is string
+        && data.word.size() <= 48
+        && data.hint is string
+        && data.hint.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidImposterRoundMeta(data, metaId) {
+      return data.keys().hasAll(['id', 'roundNumber', 'word', 'category', 'imposterUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roundNumber', 'word', 'category', 'imposterUid', 'createdAt'])
+        && data.id is string
+        && data.id == metaId
+        && data.roundNumber is int
+        && data.roundNumber >= 1
+        && data.roundNumber <= 50
+        && data.word is string
+        && data.word.size() >= 1
+        && data.word.size() <= 48
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 32
+        && isValidId(data.imposterUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidImposterClue(data, clueId) {
+      return data.keys().hasAll(['id', 'roundNumber', 'uid', 'name', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roundNumber', 'uid', 'name', 'text', 'createdAt'])
+        && data.id is string
+        && data.id == clueId
+        && isValidId(data.id)
+        && data.roundNumber is int
+        && data.roundNumber >= 1
+        && data.roundNumber <= 50
+        && isValidId(data.uid)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 28
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 60
+        && data.createdAt is timestamp;
+    }
+
+    function isValidImposterVote(data, voteId) {
+      return data.keys().hasAll(['id', 'roundNumber', 'voterUid', 'targetUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roundNumber', 'voterUid', 'targetUid', 'createdAt'])
+        && data.id is string
+        && data.id == voteId
+        && isValidId(data.id)
+        && data.roundNumber is int
+        && data.roundNumber >= 1
+        && data.roundNumber <= 50
+        && isValidId(data.voterUid)
+        && isValidId(data.targetUid)
+        && data.voterUid != data.targetUid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidImposterRoomMessage(data, msgId) {
+      return data.keys().hasAll(['id', 'senderUid', 'senderName', 'senderInitials', 'senderColor', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderUid', 'senderName', 'senderInitials', 'senderColor', 'text', 'createdAt'])
+        && data.id is string
+        && data.id == msgId
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 28
+        && data.senderInitials is string
+        && data.senderInitials.size() >= 1
+        && data.senderInitials.size() <= 4
+        && isValidHexColor(data.senderColor)
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
     function isValidAdminRole(data, uid) {
       return data.keys().hasAll([
         'uid',
@@ -2989,6 +3189,226 @@ service cloud.firestore {
           && isValidId(guessId)
           && isVerifiedUser()
           && (request.auth.uid in get(/databases/$(database)/documents/gameSessions/$(sessionId)).data.participants);
+      }
+    }
+
+    match /imposterRooms/{roomId} {
+      allow get: if isValidId(roomId)
+        && isVerifiedUser()
+        && resource != null;
+      allow list: if isVerifiedUser() && (request.auth.uid in existing().memberUids);
+      allow create: if isValidId(roomId)
+        && isVerifiedUser()
+        && isValidImposterRoom(incoming(), roomId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'lobby'
+        && incoming().roundNumber == 0
+        && incoming().joinedUids.size() == 1
+        && incoming().joinedUids[0] == request.auth.uid
+        && incoming().turnOrder.size() == 0
+        && incoming().turnIndex == 0
+        && !('revealWord' in incoming())
+        && !('revealImposterUid' in incoming())
+        && !('revealWinner' in incoming())
+        && !('revealEjectedUid' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId)
+        && isVerifiedUser()
+        && isValidImposterRoom(incoming(), roomId)
+        && existing().status != 'ended'
+        && incoming().id == existing().id
+        && incoming().roomCode == existing().roomCode
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == existing().hostUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'category',
+              'imposterHintEnabled',
+              'invitedUids',
+              'memberUids',
+              'status',
+              'roundNumber',
+              'turnOrder',
+              'turnIndex',
+              'revealWord',
+              'revealCategory',
+              'revealImposterUid',
+              'revealWinner',
+              'revealEjectedUid',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'lobby'
+            && incoming().status == 'lobby'
+            && !(request.auth.uid in existing().joinedUids)
+            && incoming().joinedUids.size() == existing().joinedUids.size() + 1
+            && incoming().joinedUids.size() <= existing().maxPlayers
+            && incoming().joinedUids.hasAll(existing().joinedUids)
+            && request.auth.uid in incoming().joinedUids
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && incoming().memberUids.size() <= existing().memberUids.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['joinedUids', 'memberUids', 'updatedAt'])
+          )
+          || (
+            existing().status == 'lobby'
+            && incoming().status == 'lobby'
+            && request.auth.uid != existing().hostUid
+            && request.auth.uid in existing().joinedUids
+            && !(request.auth.uid in incoming().joinedUids)
+            && existing().joinedUids.hasAll(incoming().joinedUids)
+            && incoming().joinedUids.size() == existing().joinedUids.size() - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['joinedUids', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(roomId)
+        && isVerifiedUser()
+        && request.auth.uid == existing().hostUid;
+
+      match /players/{playerUid} {
+        allow get: if isValidId(roomId)
+          && isValidId(playerUid)
+          && isVerifiedUser()
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.memberUids
+            || request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          );
+        allow list: if isVerifiedUser()
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.memberUids
+            || request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          );
+        allow create: if isValidId(roomId)
+          && isValidId(playerUid)
+          && isVerifiedUser()
+          && request.auth.uid == playerUid
+          && isValidImposterPlayer(incoming(), playerUid)
+          && incoming().score == 0
+          && incoming().wins == 0
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            getAfter(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid == request.auth.uid
+            || request.auth.uid in getAfter(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          );
+        allow update: if isValidId(roomId)
+          && isValidId(playerUid)
+          && isVerifiedUser()
+          && isValidImposterPlayer(incoming(), playerUid)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              request.auth.uid == playerUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'initials', 'color', 'photoURL', 'updatedAt'])
+            )
+            || (
+              request.auth.uid == get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['score', 'wins', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(roomId)
+          && isValidId(playerUid)
+          && isVerifiedUser()
+          && (
+            request.auth.uid == playerUid
+            || request.auth.uid == get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid
+          );
+      }
+
+      match /secrets/{secretId} {
+        allow get: if isValidId(roomId)
+          && isValidId(secretId)
+          && isVerifiedUser()
+          && resource != null
+          && existing().uid == request.auth.uid
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow list: if false;
+        allow create: if isValidId(roomId)
+          && isValidId(secretId)
+          && isVerifiedUser()
+          && isValidImposterSecret(incoming(), secretId)
+          && incoming().createdAt == request.time
+          && request.auth.uid == get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid;
+        allow update, delete: if false;
+      }
+
+      match /roundMeta/{metaId} {
+        allow get: if isValidId(roomId)
+          && isValidId(metaId)
+          && isVerifiedUser()
+          && request.auth.uid == get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid;
+        allow list: if false;
+        allow create: if isValidId(roomId)
+          && isValidId(metaId)
+          && isVerifiedUser()
+          && isValidImposterRoundMeta(incoming(), metaId)
+          && incoming().createdAt == request.time
+          && request.auth.uid == get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.hostUid;
+        allow update, delete: if false;
+      }
+
+      match /clues/{clueId} {
+        allow get: if isValidId(roomId)
+          && isValidId(clueId)
+          && isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow list: if isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow create: if isValidId(roomId)
+          && isValidId(clueId)
+          && isVerifiedUser()
+          && isValidImposterClue(incoming(), clueId)
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          && get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.status == 'clues';
+        allow update, delete: if false;
+      }
+
+      match /votes/{voteId} {
+        allow get: if isValidId(roomId)
+          && isValidId(voteId)
+          && isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow list: if isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow create: if isValidId(roomId)
+          && isValidId(voteId)
+          && isVerifiedUser()
+          && isValidImposterVote(incoming(), voteId)
+          && incoming().voterUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          && get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.status == 'voting'
+          && (
+            incoming().targetUid == 'skip'
+            || incoming().targetUid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids
+          );
+        allow update, delete: if false;
+      }
+
+      match /messages/{msgId} {
+        allow get: if isValidId(roomId)
+          && isValidId(msgId)
+          && isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow list: if isVerifiedUser()
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow create: if isValidId(roomId)
+          && isValidId(msgId)
+          && isVerifiedUser()
+          && isValidImposterRoomMessage(incoming(), msgId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && request.auth.uid in get(/databases/$(database)/documents/imposterRooms/$(roomId)).data.joinedUids;
+        allow update, delete: if false;
       }
     }
 

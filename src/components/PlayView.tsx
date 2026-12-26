@@ -1,20 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Gamepad2,
   Grid2x2,
   HelpCircle,
-  Lock,
+  ShieldAlert,
   Smile,
   SmilePlus,
   Type,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { GAME_CATALOG } from '../data/seedData';
 import type { GameCatalogItem, GameId, Person, TwoTruthsItem, UserProfile } from '../types';
 import { getGameDisplayTitle, type GameSessionRecord } from '../utils/gameSessionLogic';
+import type { ImposterRoomRecord } from '../utils/groupImposterLogic';
+import {
+  joinImposterRoomByCode,
+  subscribeToMyImposterRooms,
+} from '../services/groupImposterService';
 import { Avatar } from './Avatar';
 import { WorldQuizGame } from './games/WorldQuizGame';
 import { DrawGuessGame } from './games/DrawGuessGame';
@@ -24,6 +28,7 @@ import { EmojiDecodeGame } from './games/EmojiDecodeGame';
 import { MemoryMatchGame } from './games/MemoryMatchGame';
 import { WouldYouRatherGame } from './games/WouldYouRatherGame';
 import { ImposterGame } from './games/ImposterGame';
+import { GroupImposterRoom } from './games/GroupImposterRoom';
 import { EntertainmentHub } from './EntertainmentHub';
 
 interface PlayViewProps {
@@ -150,10 +155,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [selectedModalFriendIds, setSelectedModalFriendIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [selectedLobbyFriendIds, setSelectedLobbyFriendIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [showLobbyGamePicker, setShowLobbyGamePicker] = useState(false);
+  const [groupImposterOpen, setGroupImposterOpen] = useState(false);
+  const [activeGroupRoomId, setActiveGroupRoomId] = useState<string | null>(null);
+  const [myImposterRooms, setMyImposterRooms] = useState<ImposterRoomRecord[]>([]);
+  const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selfUid) {
+      setMyImposterRooms([]);
+      return;
+    }
+    return subscribeToMyImposterRooms(selfUid, setMyImposterRooms);
+  }, [selfUid]);
 
   const connectedFriends = useMemo(() => {
     const friendSet = new Set(friendUids);
@@ -193,6 +206,54 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return next;
     });
   };
+
+  const handleOpenGroupRoom = async (room?: ImposterRoomRecord) => {
+    if (!selfUid) return;
+    if (!room) {
+      setActiveGroupRoomId(null);
+      setGroupImposterOpen(true);
+      return;
+    }
+    if (!room.joinedUids.includes(selfUid)) {
+      setJoiningRoomId(room.id);
+      try {
+        await joinImposterRoomByCode({
+          roomCode: room.roomCode,
+          player: {
+            uid: selfUid,
+            name: profile.displayName || 'Player',
+            initials: profile.avatarInitials || 'PL',
+            color: profile.avatarColor || '#6C4CF1',
+            photoURL: profile.photoURL,
+          },
+        });
+      } catch {
+        setJoiningRoomId(null);
+        return;
+      }
+      setJoiningRoomId(null);
+    }
+    setActiveGroupRoomId(room.id);
+    setGroupImposterOpen(true);
+  };
+
+  if (groupImposterOpen && selfUid) {
+    return (
+      <GroupImposterRoom
+        profile={profile}
+        selfUid={selfUid}
+        connectedFriends={connectedFriends}
+        initialRoomId={activeGroupRoomId}
+        onExit={() => {
+          setGroupImposterOpen(false);
+          setActiveGroupRoomId(null);
+        }}
+        onRoundComplete={(won) => {
+          onQuizComplete(won ? 'Group Imposter Winner' : 'Group Sleuth', won ? 1 : 0, 1);
+        }}
+      />
+    );
+  }
 
   const effectiveActiveGame = activeGameSession?.gameId || activeGame;
 
@@ -336,13 +397,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const selectedModalFriends = connectedFriends.filter((f) =>
     selectedModalFriendIds.has(f.uid || f.id),
   );
-  const selectedLobbyFriends = connectedFriends.filter((f) =>
-    selectedLobbyFriendIds.has(f.uid || f.id),
-  );
   const allModalSelected =
     connectedFriends.length > 0 && selectedModalFriends.length === connectedFriends.length;
-  const allLobbySelected =
-    connectedFriends.length > 0 && selectedLobbyFriends.length === connectedFriends.length;
 
   return (
     <div className="space-y-6">
@@ -455,179 +511,53 @@ export const PlayView: React.FC<PlayViewProps> = ({
         </section>
       )}
 
-      {/* Connected Friends Lobby with Multi-Select */}
-      <section
-        aria-label="Play with connected friends"
-        data-testid="connected-friends-lobby"
-        className="rounded-[22px] border border-[#E7E3F3] bg-white p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-[#201C2B] flex items-center gap-2">
-              <UserCheck className="h-5 w-5 text-[#2BAE7B]" aria-hidden="true" />
-              Play with connected friends
-            </h2>
-            <p className="text-sm text-[#716D7D]">
-              Tap checkboxes to invite multiple friends at once.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {connectedFriends.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (allLobbySelected) {
-                    setSelectedLobbyFriendIds(new Set());
-                  } else {
-                    setSelectedLobbyFriendIds(
-                      new Set(connectedFriends.map((f) => f.uid || f.id)),
-                    );
-                  }
-                }}
-                className="min-h-[34px] rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#F3F0FF]"
-              >
-                {allLobbySelected ? 'Clear selection' : 'Select all'}
-              </button>
-            )}
-            <span className="inline-flex items-center gap-1 rounded-xl bg-[#F3F0FF] px-3 py-1 text-xs font-semibold text-[#6C4CF1] tabular-nums">
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              {connectedFriends.length} {connectedFriends.length === 1 ? 'friend' : 'friends'} ready
-            </span>
-          </div>
-        </div>
-
-        {selectedLobbyFriends.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#6C4CF1]/30 bg-[#F3F0FF] px-4 py-3">
-            <p className="text-sm font-semibold text-[#201C2B]">
-              {selectedLobbyFriends.length}{' '}
-              {selectedLobbyFriends.length === 1 ? 'friend' : 'friends'} selected
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedLobbyFriendIds(new Set())}
-                className="min-h-[36px] rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#FAF9FE]"
-              >
-                Clear
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowLobbyGamePicker(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#6C4CF1] px-4 text-xs font-semibold text-white hover:bg-[#5738DB]"
-              >
-                <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Invite selected ({selectedLobbyFriends.length})
-              </button>
-            </div>
-          </div>
-        )}
-
-        {connectedFriends.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-[#DDD7EE] bg-[#FAF9FE] p-6 text-center space-y-3">
-            <p className="font-display text-base font-semibold text-[#201C2B]">
-              Add friends first to unlock multiplayer games together
-            </p>
-            <p className="mx-auto max-w-md text-sm text-[#716D7D]">
-              Once a friend request is accepted, you can challenge one or more friends to all 8
-              animated games.
-            </p>
-            <button
-              type="button"
-              onClick={onFindPlayers}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-[14px] bg-[#6C4CF1] px-5 text-sm font-semibold text-white hover:bg-[#5738DB]"
-            >
-              <Users className="h-4 w-4" aria-hidden="true" />
-              Find friends
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {connectedFriends.map((friend) => {
-              const friendKey = friend.uid || friend.id;
-              const isSelected = selectedLobbyFriendIds.has(friendKey);
+      {/* Live Group Imposter Rooms / Invites Banner */}
+      {myImposterRooms.length > 0 && (
+        <section
+          aria-label="Group Imposter rooms"
+          className="rounded-[20px] border border-[#FF6B70]/35 bg-gradient-to-r from-[#FFF0F0] to-[#F3F0FF] p-4 space-y-3"
+        >
+          <p className="text-sm font-semibold text-[#201C2B] flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[#D93D43]" aria-hidden="true" />
+            Group Imposter rooms (3–8 players)
+          </p>
+          <div className="space-y-2">
+            {myImposterRooms.map((room) => {
+              const joined = Boolean(selfUid && room.joinedUids.includes(selfUid));
               return (
                 <div
-                  key={friendKey}
-                  className={`flex flex-col gap-3 rounded-2xl border p-3.5 transition-colors ${
-                    isSelected
-                      ? 'border-[#6C4CF1] bg-[#F3F0FF]'
-                      : 'border-[#ECE8F6] bg-[#FAF9FE]'
-                  }`}
+                  key={room.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white bg-white/90 px-4 py-3 shadow-xs"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => toggleFriendInSet(setSelectedLobbyFriendIds, friendKey)}
-                      aria-pressed={isSelected}
-                      aria-label={`Select ${friend.name}`}
-                      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition-colors ${
-                        isSelected
-                          ? 'border-[#6C4CF1] bg-[#6C4CF1] text-white'
-                          : 'border-[#CFC8E6] bg-white text-transparent hover:border-[#6C4CF1]'
-                      }`}
-                    >
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <div className="relative shrink-0">
-                      <Avatar
-                        initials={friend.initials}
-                        color={friend.avatarColor}
-                        photoUrl={friend.photoURL}
-                        size="md"
-                        alt={friend.name}
-                      />
-                      {friend.isOnline && (
-                        <span
-                          aria-label="Online"
-                          className="absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#FAF9FE] bg-[#2BAE7B]"
-                        />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-display text-sm font-semibold text-[#201C2B]">
-                        {friend.name}
-                      </p>
-                      <p className="truncate text-xs text-[#716D7D]">
-                        {friend.regionLabel} · {friend.isOnline ? 'Online now' : 'Connected friend'}
-                      </p>
-                    </div>
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-sm text-[#201C2B]">
+                      {room.hostName}&apos;s Imposter Room · Code{' '}
+                      <span className="font-mono text-[#6C4CF1]">{room.roomCode}</span>
+                    </p>
+                    <p className="text-xs text-[#716D7D]">
+                      {room.joinedUids.length}/{room.maxPlayers} players ·{' '}
+                      {room.status === 'lobby' ? 'Waiting in lobby' : `Round ${room.roundNumber} live`}
+                    </p>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    <button
-                      type="button"
-                      onClick={() => onInviteFriendToGame(friend, 'world-quiz')}
-                      className="min-h-[36px] rounded-xl bg-[#6C4CF1] px-2 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
-                    >
-                      Quiz
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onInviteFriendToGame(friend, 'draw-guess')}
-                      className="min-h-[36px] rounded-xl bg-[#22C7B8] px-2 text-xs font-semibold text-[#112A27] hover:bg-[#1BB5A7] whitespace-nowrap"
-                    >
-                      Draw
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onInviteFriendToGame(friend, 'emoji-decode')}
-                      className="min-h-[36px] rounded-xl bg-[#FF6B70] px-2 text-xs font-semibold text-white hover:bg-[#F1585D] whitespace-nowrap"
-                    >
-                      Emoji
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onInviteFriendToGame(friend, 'imposter-game')}
-                      className="min-h-[36px] rounded-xl bg-[#201C2B] px-2 text-xs font-semibold text-white hover:bg-[#342E45] whitespace-nowrap"
-                    >
-                      Imposter
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={joiningRoomId === room.id}
+                    onClick={() => void handleOpenGroupRoom(room)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#FF6B70] px-4 text-xs font-bold text-white hover:bg-[#F1585D] disabled:opacity-50"
+                  >
+                    <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                    {joiningRoomId === room.id
+                      ? 'Joining…'
+                      : joined
+                        ? 'Open room'
+                        : 'Join room'}
+                  </button>
                 </div>
               );
             })}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Game categories">
         {CATEGORIES.map((cat) => (
@@ -667,26 +597,59 @@ export const PlayView: React.FC<PlayViewProps> = ({
               <p className="mt-3 text-sm font-medium text-[#2BAE7B]">
                 Full-screen animated arena · {game.voiceNote}
               </p>
-              <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[#F1EEF8] pt-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedModalFriendIds(new Set());
-                    setPickerGameId(game.id);
-                  }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
-                >
-                  <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  Invite friends
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectGame(game.id)}
-                  className="min-h-[44px] rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
-                >
-                  Solo warm-up
-                </button>
-              </div>
+              {game.id === 'imposter-game' && selfUid ? (
+                <div className="mt-4 space-y-2 border-t border-[#F1EEF8] pt-4">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenGroupRoom()}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[14px] bg-[#FF6B70] px-3 py-2 text-sm font-bold text-white hover:bg-[#F1585D] whitespace-nowrap"
+                  >
+                    <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Group Room (3–8 Friends)
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedModalFriendIds(new Set());
+                        setPickerGameId(game.id);
+                      }}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-[12px] bg-[#6C4CF1] px-3 py-2 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                    >
+                      <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      1v1 Duel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectGame(game.id)}
+                      className="min-h-[40px] rounded-[12px] border border-[#DDD7EE] bg-white px-3 py-2 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                    >
+                      Solo cases
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[#F1EEF8] pt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedModalFriendIds(new Set());
+                      setPickerGameId(game.id);
+                    }}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[14px] bg-[#6C4CF1] px-3 py-2 text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap"
+                  >
+                    <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Invite friends
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectGame(game.id)}
+                    className="min-h-[44px] rounded-[14px] border border-[#DDD7EE] bg-white px-3 py-2 text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF] whitespace-nowrap"
+                  >
+                    Solo warm-up
+                  </button>
+                </div>
+              )}
             </div>
           </article>
         ))}
@@ -867,66 +830,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
         </div>
       )}
 
-      {/* Game Picker Modal when Multiple Friends Selected from Lobby */}
-      {showLobbyGamePicker && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#201C2B]/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="lobby-game-picker-title"
-        >
-          <div className="game-pop-in w-full max-w-md rounded-[24px] border border-[#E7E3F3] bg-white p-6 shadow-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-[#6C4CF1]">
-                  {selectedLobbyFriends.length}{' '}
-                  {selectedLobbyFriends.length === 1 ? 'friend' : 'friends'} selected
-                </p>
-                <h2
-                  id="lobby-game-picker-title"
-                  className="font-display text-xl font-semibold text-[#201C2B]"
-                >
-                  Choose a game to invite
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLobbyGamePicker(false)}
-                aria-label="Close game picker"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#716D7D] hover:bg-[#F3F0FF]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-              {GAME_CATALOG.map((game) => (
-                <button
-                  key={game.id}
-                  type="button"
-                  onClick={() => {
-                    const chosenFriends = [...selectedLobbyFriends];
-                    setShowLobbyGamePicker(false);
-                    setSelectedLobbyFriendIds(new Set());
-                    dispatchMultiInvite(chosenFriends, game.id);
-                  }}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#ECE8F6] bg-[#FAF9FE] px-4 py-3 text-left transition-colors hover:border-[#6C4CF1]/50 hover:bg-[#F3F0FF]"
-                >
-                  <div>
-                    <p className="font-semibold text-sm text-[#201C2B]">{game.title}</p>
-                    <p className="text-xs text-[#716D7D]">
-                      {game.category} · {game.duration}
-                    </p>
-                  </div>
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#6C4CF1] px-3 py-1.5 text-xs font-semibold text-white">
-                    Invite
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
