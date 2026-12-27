@@ -86,6 +86,15 @@ test('badge stickers, emoji packs, and custom crop rect helpers work accurately'
   assert.equal(squareFromWide.w, 0.5);
   assert.equal(squareFromWide.x, 0.25);
   assert.equal(squareFromWide.h, 1);
+
+  const fourThreeFromSquare = computeAspectCropRect(1000, 1000, '4:3');
+  assert.equal(fourThreeFromSquare.w, 1);
+  assert.equal(fourThreeFromSquare.h, 0.75);
+
+  const storyFromSquare = computeAspectCropRect(1600, 1600, '9:16');
+  assert.equal(storyFromSquare.h, 1);
+  assert.equal(storyFromSquare.w, 0.5625);
+
   assert.deepEqual(computeAspectCropRect(1000, 800, 'free'), FULL_CROP_RECT);
 });
 

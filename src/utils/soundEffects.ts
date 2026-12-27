@@ -42,9 +42,14 @@ export interface ToneNote {
 const SOUND_PREF_KEY = 'mastiloop_sound_enabled_v1';
 const REACTION_SOUND_PREF_KEY = 'mastiloop_reaction_sounds_v1';
 const HAPTICS_PREF_KEY = 'mastiloop_haptics_enabled_v1';
-const RINGTONE_PREF_KEY = 'mastiloop_ringtone_v1';
+const RINGTONE_PREF_KEY = 'mastiloop_ringtone_v2';
+export const DEFAULT_WAITING_RINGTONE_URL = '/ringtones/default-waiting.mp3';
 
-export type RingtoneId = 'messenger-bright' | 'classic-ring' | 'soft-chime';
+export type RingtoneId =
+  | 'default-waiting'
+  | 'messenger-bright'
+  | 'classic-ring'
+  | 'soft-chime';
 
 export interface RingtoneOption {
   id: RingtoneId;
@@ -53,6 +58,11 @@ export interface RingtoneOption {
 }
 
 export const RINGTONE_OPTIONS: readonly RingtoneOption[] = [
+  {
+    id: 'default-waiting',
+    label: 'MastiLoop Ring (Default)',
+    description: 'Signature waiting call ringtone used by default for everyone',
+  },
   {
     id: 'messenger-bright',
     label: 'Bubble Pop',
@@ -77,19 +87,25 @@ let cachedHapticsEnabled: boolean | null = null;
 let cachedRingtoneId: RingtoneId | null = null;
 let unlockListenerInstalled = false;
 const cachedRingtoneWavUrls: Record<string, string> = {};
+let activePreviewAudio: HTMLAudioElement | null = null;
 
 function isRingtoneId(value: string | null): value is RingtoneId {
-  return value === 'messenger-bright' || value === 'classic-ring' || value === 'soft-chime';
+  return (
+    value === 'default-waiting' ||
+    value === 'messenger-bright' ||
+    value === 'classic-ring' ||
+    value === 'soft-chime'
+  );
 }
 
 export function getSelectedRingtoneId(): RingtoneId {
   if (cachedRingtoneId) return cachedRingtoneId;
-  if (typeof window === 'undefined') return 'messenger-bright';
+  if (typeof window === 'undefined') return 'default-waiting';
   try {
     const raw = window.localStorage.getItem(RINGTONE_PREF_KEY);
-    cachedRingtoneId = isRingtoneId(raw) ? raw : 'messenger-bright';
+    cachedRingtoneId = isRingtoneId(raw) ? raw : 'default-waiting';
   } catch {
-    cachedRingtoneId = 'messenger-bright';
+    cachedRingtoneId = 'default-waiting';
   }
   return cachedRingtoneId;
 }
@@ -666,6 +682,9 @@ function getRingtoneWavUrl(
   kind: 'ring-outgoing' | 'ring-incoming',
   ringtoneId: RingtoneId = getSelectedRingtoneId(),
 ): string {
+  if (kind === 'ring-incoming' && ringtoneId === 'default-waiting') {
+    return DEFAULT_WAITING_RINGTONE_URL;
+  }
   const cacheKey = kind === 'ring-incoming' ? `${kind}:${ringtoneId}` : kind;
   const cached = cachedRingtoneWavUrls[cacheKey];
   if (cached) return cached;
@@ -676,11 +695,25 @@ function getRingtoneWavUrl(
 
 export function previewRingtone(ringtoneId: RingtoneId): void {
   if (typeof window === 'undefined') return;
+  if (activePreviewAudio) {
+    try {
+      activePreviewAudio.pause();
+      activePreviewAudio.currentTime = 0;
+    } catch {
+      // Ignore cleanup error
+    }
+    activePreviewAudio = null;
+  }
   try {
     if (typeof Audio !== 'undefined') {
       const audio = new Audio(getRingtoneWavUrl('ring-incoming', ringtoneId));
       audio.volume = 0.9;
+      activePreviewAudio = audio;
+      audio.onended = () => {
+        if (activePreviewAudio === audio) activePreviewAudio = null;
+      };
       void audio.play().catch(() => {
+        if (activePreviewAudio === audio) activePreviewAudio = null;
         // Fallback to Web Audio burst if blocked
         playRingtoneBurst(ringtoneId);
       });

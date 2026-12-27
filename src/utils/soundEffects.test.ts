@@ -144,7 +144,7 @@ test('sound, reaction sound, and haptic preferences toggle cleanly and no-op saf
 });
 
 test('selectable ringtones persist and synthesize audible WAV audio', () => {
-  assert.equal(RINGTONE_OPTIONS.length, 3);
+  assert.equal(RINGTONE_OPTIONS.length, 4);
   for (const opt of RINGTONE_OPTIONS) {
     setSelectedRingtoneId(opt.id);
     assert.equal(getSelectedRingtoneId(), opt.id);
@@ -153,5 +153,5 @@ test('selectable ringtones persist and synthesize audible WAV audio', () => {
     const wav = buildRingtoneWavDataUrl('ring-incoming', 8000, opt.id);
     assert.ok(wav.startsWith('data:audio/wav;base64,'));
   }
-  setSelectedRingtoneId('messenger-bright');
+  setSelectedRingtoneId('default-waiting');
 });

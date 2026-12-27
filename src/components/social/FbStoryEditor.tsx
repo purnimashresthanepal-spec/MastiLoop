@@ -7,6 +7,7 @@ import {
   Crop,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -38,8 +39,10 @@ import {
   type ProcessedImageResult,
 } from '../../services/storageMediaService';
 import {
+  ASPECT_RATIO_OPTIONS,
   DEFAULT_PHOTO_EDIT_STATE,
   FEATURED_BADGE_STICKERS,
+  FULL_CROP_RECT,
   PHOTO_FILTERS,
   PHOTO_TEXT_FONTS,
   QUICK_LOOK_PRESETS,
@@ -52,17 +55,21 @@ import {
   TEXT_SIZE_MAX,
   TEXT_SIZE_MIN,
   buildCssFilterString,
+  clampCropRect,
   clampPinchSize,
   clampTextPosition,
+  computeAspectCropRect,
   formatStickerBadgeLabel,
   getBadgeVisualTokens,
   getMusicTrackById,
   getPointerDistance,
   getTextFontById,
   getTextGradientById,
+  isCropModified,
   isDarkHexColor,
   isTapGesture,
   renderEditedPhotoToResult,
+  type CropRect,
   type PhotoEditState,
   type PhotoMusicId,
   type StickerBadgePreset,
@@ -147,7 +154,7 @@ const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: 
   { id: 'effects', label: 'Effects', icon: Sparkles },
   { id: 'ai', label: 'AI Edit', icon: Wand2 },
   { id: 'adjust', label: 'Adjust', icon: SlidersHorizontal },
-  { id: 'rotate', label: 'Rotate', icon: Crop },
+  { id: 'rotate', label: 'Crop', icon: Crop },
 ];
 
 const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
@@ -161,7 +168,7 @@ const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
     { id: 'effects', label: 'Effects', icon: Sparkles },
     { id: 'ai', label: 'AI Edit', icon: Wand2 },
     { id: 'adjust', label: 'Adjust', icon: SlidersHorizontal },
-    { id: 'rotate', label: 'Rotate', icon: Crop },
+    { id: 'rotate', label: 'Crop', icon: Crop },
   ];
 
 const POST_VIDEO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: string }> }[] =
@@ -282,8 +289,25 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
 
   // Drag & multi-touch pinch refs
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  type CropHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
+  const cropDragRef = useRef<{
+    handle: CropHandle;
+    startX: number;
+    startY: number;
+    startRect: CropRect;
+  } | null>(null);
+  const [orientedSrc, setOrientedSrc] = useState<string>(sourceImage?.previewDataUrl || '');
+  const [orientedSize, setOrientedSize] = useState<{ width: number; height: number }>({
+    width: Math.max(1, sourceImage?.width || 1080),
+    height: Math.max(1, sourceImage?.height || 1080),
+  });
+  const [stageBounds, setStageBounds] = useState<{ width: number; height: number }>({
+    width: 340,
+    height: 480,
+  });
   const textGestureRef = useRef<{
     pointerId: number;
     startX: number;
@@ -331,6 +355,68 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       stopExternalSongPreview();
     };
   }, []);
+
+  // Measure live stage dimensions so photo fits fully without auto-cropping on mobile & desktop
+  useEffect(() => {
+    if (isVideoMode) return;
+    const el = stageRef.current;
+    if (!el) return;
+    const isCrop = activeTool === 'rotate';
+    const measure = () => {
+      const padX = isCrop ? 28 : 0;
+      const padY = isCrop ? 28 : 0;
+      setStageBounds({
+        width: Math.max(180, el.clientWidth - padX),
+        height: Math.max(180, el.clientHeight - padY),
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isVideoMode, activeTool, sourceImage?.previewDataUrl]);
+
+  // Build upright rotated/flipped preview data URL for accurate 1:1 crop alignment
+  useEffect(() => {
+    if (!sourceImage?.previewDataUrl || isVideoMode) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      const natW = img.naturalWidth || sourceImage.width || 1080;
+      const natH = img.naturalHeight || sourceImage.height || 1080;
+      const normalizedRot = ((edit.rotationDeg % 360) + 360) % 360;
+      if (normalizedRot === 0 && !edit.flipX) {
+        setOrientedSrc(sourceImage.previewDataUrl);
+        setOrientedSize({ width: natW, height: natH });
+        return;
+      }
+      const rot90 = normalizedRot === 90 || normalizedRot === 270;
+      const outW = rot90 ? natH : natW;
+      const outH = rot90 ? natW : natH;
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.translate(outW / 2, outH / 2);
+      if (edit.flipX) ctx.scale(-1, 1);
+      ctx.rotate((normalizedRot * Math.PI) / 180);
+      ctx.drawImage(img, -natW / 2, -natH / 2, natW, natH);
+      ctx.restore();
+      setOrientedSrc(canvas.toDataURL('image/jpeg', 0.9));
+      setOrientedSize({ width: outW, height: outH });
+    };
+    img.src = sourceImage.previewDataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceImage?.previewDataUrl, sourceImage?.width, sourceImage?.height, edit.rotationDeg, edit.flipX, isVideoMode]);
 
   useEffect(() => {
     return () => {
@@ -901,14 +987,78 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     }
   };
 
+  const handleCropPointerDown = (e: React.PointerEvent<HTMLElement>, handle: CropHandle) => {
+    if (activeTool !== 'rotate' || isVideoMode) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events
+    }
+    cropDragRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { ...edit.cropRect },
+    };
+  };
+
+  const handleCropPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    const box = previewBoxRef.current;
+    if (!drag || !box) return;
+    e.stopPropagation();
+    const rect = box.getBoundingClientRect();
+    const dx = (e.clientX - drag.startX) / Math.max(1, rect.width);
+    const dy = (e.clientY - drag.startY) / Math.max(1, rect.height);
+    const sr = drag.startRect;
+    const minS = 0.16;
+
+    let next: CropRect = { ...sr };
+    if (drag.handle === 'move') {
+      next = {
+        x: Math.max(0, Math.min(1 - sr.w, sr.x + dx)),
+        y: Math.max(0, Math.min(1 - sr.h, sr.y + dy)),
+        w: sr.w,
+        h: sr.h,
+      };
+    } else {
+      let left = sr.x;
+      let top = sr.y;
+      let right = sr.x + sr.w;
+      let bottom = sr.y + sr.h;
+
+      if (drag.handle.includes('w')) left = Math.max(0, Math.min(right - minS, sr.x + dx));
+      if (drag.handle.includes('e')) right = Math.min(1, Math.max(left + minS, sr.x + sr.w + dx));
+      if (drag.handle.includes('n')) top = Math.max(0, Math.min(bottom - minS, sr.y + dy));
+      if (drag.handle.includes('s')) bottom = Math.min(1, Math.max(top + minS, sr.y + sr.h + dy));
+
+      next = { x: left, y: top, w: right - left, h: bottom - top };
+    }
+
+    setEdit((prev) => ({
+      ...prev,
+      aspectRatio: drag.handle === 'move' ? prev.aspectRatio : 'free',
+      cropRect: clampCropRect(next, minS),
+    }));
+  };
+
+  const handleCropPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (!cropDragRef.current) return;
+    e.stopPropagation();
+    cropDragRef.current = null;
+  };
+
   const handlePointerToNormalized = (clientX: number, clientY: number) => {
-    const rect = stageRef.current?.getBoundingClientRect();
+    const targetEl = !isVideoMode && previewBoxRef.current ? previewBoxRef.current : stageRef.current;
+    const rect = targetEl?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     return clampTextPosition((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height);
   };
 
   const handlePointerToRawNormalized = (clientX: number, clientY: number) => {
-    const rect = stageRef.current?.getBoundingClientRect();
+    const targetEl = !isVideoMode && previewBoxRef.current ? previewBoxRef.current : stageRef.current;
+    const rect = targetEl?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     return {
       x: (clientX - rect.left) / rect.width,
@@ -1226,6 +1376,23 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
     ? playingExternalId === selectedExternalSong.id
     : Boolean(attachedTrack && playingMusicId === attachedTrack.id);
 
+  const isCropMode = activeTool === 'rotate' && !isVideoMode;
+  const activeCrop = clampCropRect(edit.cropRect);
+  const hasCustomCrop = isCropModified(activeCrop);
+  const photoAspect = isCropMode
+    ? orientedSize.width / Math.max(1, orientedSize.height)
+    : (activeCrop.w * orientedSize.width) / Math.max(1, activeCrop.h * orientedSize.height);
+  let fittedPhotoW = stageBounds.width;
+  let fittedPhotoH = fittedPhotoW / Math.max(0.15, photoAspect);
+  if (fittedPhotoH > stageBounds.height) {
+    fittedPhotoH = stageBounds.height;
+    fittedPhotoW = fittedPhotoH * photoAspect;
+  }
+  const photoBoxStyle = {
+    width: `${Math.max(1, Math.round(fittedPhotoW))}px`,
+    height: `${Math.max(1, Math.round(fittedPhotoH))}px`,
+  };
+
   const node = (
     <div
       role="dialog"
@@ -1253,7 +1420,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             toggleEditorVideoPlayback();
           }
         }}
-        className="relative flex-1 touch-none overflow-hidden rounded-b-[26px] bg-black"
+        className={`relative flex min-h-0 flex-1 items-center justify-center touch-none overflow-hidden bg-black ${
+          isCropMode ? 'p-3.5' : 'rounded-b-[26px]'
+        }`}
       >
         {videoSource ? (
           <>
@@ -1369,182 +1538,280 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
             )}
           </>
         ) : (
-          <img
-            src={sourceImage!.previewDataUrl}
-            alt={isPostMode ? 'Post preview' : 'Story preview'}
-            draggable={false}
-            style={{
-              filter: cssFilter,
-              transform: `translate(${mediaPanX * 100}%, ${mediaPanY * 100}%) scale(${mediaZoom}) rotate(${edit.rotationDeg}deg) scaleX(${edit.flipX ? -1 : 1})`,
-              transformOrigin: 'center center',
-            }}
-            className="h-full w-full object-cover object-center select-none transition-[filter] duration-150"
-          />
-        )}
-
-        {/* Warmth & Vignette subtle live overlays (photo only) */}
-        {!isVideoMode && edit.warmth !== 0 && (
           <div
-            aria-hidden="true"
+            ref={previewBoxRef}
             style={{
-              backgroundColor:
-                edit.warmth > 0
-                  ? `rgba(255, 168, 76, ${Math.min(0.28, edit.warmth / 160)})`
-                  : `rgba(88, 166, 255, ${Math.min(0.24, Math.abs(edit.warmth) / 160)})`,
-              mixBlendMode: 'soft-light',
+              ...photoBoxStyle,
+              ...(isCropMode
+                ? {}
+                : {
+                    transform: `translate(${mediaPanX * 100}%, ${mediaPanY * 100}%) scale(${mediaZoom})`,
+                    transformOrigin: 'center center',
+                  }),
             }}
-            className="pointer-events-none absolute inset-0"
-          />
-        )}
-        {!isVideoMode && edit.vignette > 0 && (
-          <div
-            aria-hidden="true"
-            style={{
-              background: `radial-gradient(circle, rgba(0,0,0,0) 45%, rgba(0,0,0,${Math.min(
-                0.7,
-                edit.vignette / 95,
-              )}) 100%)`,
-            }}
-            className="pointer-events-none absolute inset-0"
-          />
-        )}
-
-        {/* Placed stickers (photo only) */}
-        {!isVideoMode && edit.stickers.map((s) => {
-          const isSelected = selectedStickerId === s.id;
-          return (
-            <div
-              key={s.id}
-              onPointerDown={() => {
-                setSelectedStickerId(s.id);
-                draggingStickerRef.current = { id: s.id };
-              }}
-              onPointerMove={(e) => {
-                if (draggingStickerRef.current?.id !== s.id || stagePointersRef.current.size >= 2) return;
-                const pos = handlePointerToNormalized(e.clientX, e.clientY);
-                if (!pos) return;
-                setEdit((prev) => ({
-                  ...prev,
-                  stickers: prev.stickers.map((item) =>
-                    item.id === s.id ? { ...item, x: pos.x, y: pos.y } : item,
-                  ),
-                }));
-              }}
-              onPointerUp={() => {
-                draggingStickerRef.current = null;
-              }}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                left: `${s.x * 100}%`,
-                top: `${s.y * 100}%`,
-                transform: `translate(-50%, -50%) rotate(${s.rotation || 0}deg)`,
-              }}
-              className={`absolute z-10 cursor-grab touch-none select-none active:cursor-grabbing ${
-                isSelected ? 'ring-2 ring-[#22C7B8] rounded-xl' : ''
-              }`}
-            >
-              {s.kind === 'badge' ? (() => {
-                const tokens = getBadgeVisualTokens(s.badgeStyle);
-                return (
-                  <span
-                    style={{
-                      background: tokens.cssBackground,
-                      color: tokens.textColor,
-                      border: `1px solid ${tokens.borderColor}`,
-                      fontSize: `${s.size}px`,
-                    }}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 font-bold shadow-lg"
-                  >
-                    {s.emoji && <span aria-hidden="true">{s.emoji}</span>}
-                    <span>{s.label || s.emoji}</span>
-                  </span>
-                );
-              })() : (
-                <span style={{ fontSize: `${s.size}px`, lineHeight: 1 }} className="drop-shadow-lg">
-                  {s.emoji}
-                </span>
-              )}
-              {isSelected && (
-                <button
-                  type="button"
-                  aria-label="Remove sticker"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setEdit((prev) => ({
-                      ...prev,
-                      stickers: prev.stickers.filter((item) => item.id !== s.id),
-                    }));
-                    setSelectedStickerId(null);
-                  }}
-                  className="absolute -right-2.5 -top-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#D93D43] text-white shadow"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          );
-        })}
-
-        {/* Tap-to-edit, draggable, pinch-zoomable overlay text (photo only) */}
-        {!isVideoMode && edit.overlayText.trim() && (
-          <div
-            role="button"
-            tabIndex={0}
-            aria-label="Edit or move text"
-            data-testid="photo-overlay-text"
-            onPointerDown={(e) => {
-              const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
-              if (stagePointersRef.current.size === 0) {
-                textGestureRef.current = {
-                  pointerId: e.pointerId,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  offsetX: raw ? edit.textX - raw.x : 0,
-                  offsetY: raw ? edit.textY - raw.y : 0,
-                  moved: false,
-                  pinched: false,
-                };
-              } else if (textGestureRef.current) {
-                textGestureRef.current.pinched = true;
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setActiveTool('text');
-                playTapSound();
-              }
-            }}
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              left: `${edit.textX * 100}%`,
-              top: `${edit.textY * 100}%`,
-              transform: 'translate(-50%, -50%)',
-              fontFamily: activeTextFont.cssFamily,
-              fontSize: `${edit.textSize}px`,
-              fontWeight: activeTextFont.weight,
-              ...(activeTextGradient
-                ? {
-                    backgroundImage: `linear-gradient(135deg, ${activeTextGradient.stops[0]}, ${activeTextGradient.stops[1]})`,
-                    WebkitBackgroundClip: 'text',
-                    backgroundClip: 'text',
-                    color: 'transparent',
-                  }
-                : { color: edit.textColor }),
-              textShadow: isDarkHexColor(edit.textColor)
-                ? '0 2px 10px rgba(255,255,255,0.45)'
-                : '0 2px 12px rgba(0,0,0,0.65)',
-            }}
-            className={`absolute z-10 max-w-[92%] cursor-grab touch-none select-none whitespace-nowrap rounded-xl px-2 py-0.5 text-center leading-tight active:cursor-grabbing ${
-              isTextActive || activeTool === 'text' ? 'ring-1 ring-dashed ring-white/75' : ''
+            className={`relative shrink-0 overflow-hidden bg-black ${
+              isCropMode ? 'rounded-xl ring-1 ring-white/15' : ''
             }`}
           >
-            {edit.overlayText}
+            <img
+              src={orientedSrc || sourceImage!.previewDataUrl}
+              alt={isPostMode ? 'Post preview' : 'Story preview'}
+              draggable={false}
+              style={
+                isCropMode || !hasCustomCrop
+                  ? {
+                      filter: cssFilter,
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'contain',
+                    }
+                  : {
+                      filter: cssFilter,
+                      position: 'absolute',
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      width: `${(1 / activeCrop.w) * 100}%`,
+                      height: `${(1 / activeCrop.h) * 100}%`,
+                      left: `${-(activeCrop.x / activeCrop.w) * 100}%`,
+                      top: `${-(activeCrop.y / activeCrop.h) * 100}%`,
+                    }
+              }
+              className="select-none transition-[filter] duration-150"
+            />
+
+            {/* Warmth & Vignette subtle live overlays (photo only) */}
+            {edit.warmth !== 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  backgroundColor:
+                    edit.warmth > 0
+                      ? `rgba(255, 168, 76, ${Math.min(0.28, edit.warmth / 160)})`
+                      : `rgba(88, 166, 255, ${Math.min(0.24, Math.abs(edit.warmth) / 160)})`,
+                  mixBlendMode: 'soft-light',
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
+            {edit.vignette > 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  background: `radial-gradient(circle, rgba(0,0,0,0) 45%, rgba(0,0,0,${Math.min(
+                    0.7,
+                    edit.vignette / 95,
+                  )}) 100%)`,
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
+
+            {/* Placed stickers (photo only, hidden while adjusting crop) */}
+            {!isCropMode && edit.stickers.map((s) => {
+              const isSelected = selectedStickerId === s.id;
+              return (
+                <div
+                  key={s.id}
+                  onPointerDown={() => {
+                    setSelectedStickerId(s.id);
+                    draggingStickerRef.current = { id: s.id };
+                  }}
+                  onPointerMove={(e) => {
+                    if (draggingStickerRef.current?.id !== s.id || stagePointersRef.current.size >= 2) return;
+                    const pos = handlePointerToNormalized(e.clientX, e.clientY);
+                    if (!pos) return;
+                    setEdit((prev) => ({
+                      ...prev,
+                      stickers: prev.stickers.map((item) =>
+                        item.id === s.id ? { ...item, x: pos.x, y: pos.y } : item,
+                      ),
+                    }));
+                  }}
+                  onPointerUp={() => {
+                    draggingStickerRef.current = null;
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    left: `${s.x * 100}%`,
+                    top: `${s.y * 100}%`,
+                    transform: `translate(-50%, -50%) rotate(${s.rotation || 0}deg)`,
+                  }}
+                  className={`absolute z-10 cursor-grab touch-none select-none active:cursor-grabbing ${
+                    isSelected ? 'ring-2 ring-[#22C7B8] rounded-xl' : ''
+                  }`}
+                >
+                  {s.kind === 'badge' ? (() => {
+                    const tokens = getBadgeVisualTokens(s.badgeStyle);
+                    return (
+                      <span
+                        style={{
+                          background: tokens.cssBackground,
+                          color: tokens.textColor,
+                          border: `1px solid ${tokens.borderColor}`,
+                          fontSize: `${s.size}px`,
+                        }}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 font-bold shadow-lg"
+                      >
+                        {s.emoji && <span aria-hidden="true">{s.emoji}</span>}
+                        <span>{s.label || s.emoji}</span>
+                      </span>
+                    );
+                  })() : (
+                    <span style={{ fontSize: `${s.size}px`, lineHeight: 1 }} className="drop-shadow-lg">
+                      {s.emoji}
+                    </span>
+                  )}
+                  {isSelected && (
+                    <button
+                      type="button"
+                      aria-label="Remove sticker"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEdit((prev) => ({
+                          ...prev,
+                          stickers: prev.stickers.filter((item) => item.id !== s.id),
+                        }));
+                        setSelectedStickerId(null);
+                      }}
+                      className="absolute -right-2.5 -top-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#D93D43] text-white shadow"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Tap-to-edit, draggable, pinch-zoomable overlay text (photo only, hidden while cropping) */}
+            {!isCropMode && edit.overlayText.trim() && (
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Edit or move text"
+                data-testid="photo-overlay-text"
+                onPointerDown={(e) => {
+                  const raw = handlePointerToRawNormalized(e.clientX, e.clientY);
+                  if (stagePointersRef.current.size === 0) {
+                    textGestureRef.current = {
+                      pointerId: e.pointerId,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      offsetX: raw ? edit.textX - raw.x : 0,
+                      offsetY: raw ? edit.textY - raw.y : 0,
+                      moved: false,
+                      pinched: false,
+                    };
+                  } else if (textGestureRef.current) {
+                    textGestureRef.current.pinched = true;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveTool('text');
+                    playTapSound();
+                  }
+                }}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  left: `${edit.textX * 100}%`,
+                  top: `${edit.textY * 100}%`,
+                  transform: 'translate(-50%, -50%)',
+                  fontFamily: activeTextFont.cssFamily,
+                  fontSize: `${edit.textSize}px`,
+                  fontWeight: activeTextFont.weight,
+                  ...(activeTextGradient
+                    ? {
+                        backgroundImage: `linear-gradient(135deg, ${activeTextGradient.stops[0]}, ${activeTextGradient.stops[1]})`,
+                        WebkitBackgroundClip: 'text',
+                        backgroundClip: 'text',
+                        color: 'transparent',
+                      }
+                    : { color: edit.textColor }),
+                  textShadow: isDarkHexColor(edit.textColor)
+                    ? '0 2px 10px rgba(255,255,255,0.45)'
+                    : '0 2px 12px rgba(0,0,0,0.65)',
+                }}
+                className={`absolute z-10 max-w-[92%] cursor-grab touch-none select-none whitespace-nowrap rounded-xl px-2 py-0.5 text-center leading-tight active:cursor-grabbing ${
+                  isTextActive || activeTool === 'text' ? 'ring-1 ring-dashed ring-white/75' : ''
+                }`}
+              >
+                {edit.overlayText}
+              </div>
+            )}
+
+            {/* Interactive Adjustable Crop Overlay */}
+            {isCropMode && (
+              <div
+                data-testid="story-editor-crop-box"
+                onPointerDown={(e) => handleCropPointerDown(e, 'move')}
+                onPointerMove={handleCropPointerMove}
+                onPointerUp={handleCropPointerUp}
+                onPointerCancel={handleCropPointerUp}
+                style={{
+                  left: `${activeCrop.x * 100}%`,
+                  top: `${activeCrop.y * 100}%`,
+                  width: `${activeCrop.w * 100}%`,
+                  height: `${activeCrop.h * 100}%`,
+                  boxShadow: '0 0 0 9999px rgba(10, 8, 18, 0.72)',
+                }}
+                className="absolute z-20 cursor-move border-2 border-white touch-none"
+              >
+                {/* Rule of thirds grid */}
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                  {Array.from({ length: 9 }).map((_, idx) => (
+                    <div key={idx} className="border border-white/25" />
+                  ))}
+                </div>
+
+                {/* 4 Corner L-Handles */}
+                {(
+                  [
+                    { id: 'nw', pos: '-left-2 -top-2', border: 'border-l-4 border-t-4 rounded-tl-md', cursor: 'cursor-nwse-resize' },
+                    { id: 'ne', pos: '-right-2 -top-2', border: 'border-r-4 border-t-4 rounded-tr-md', cursor: 'cursor-nesw-resize' },
+                    { id: 'sw', pos: '-left-2 -bottom-2', border: 'border-l-4 border-b-4 rounded-bl-md', cursor: 'cursor-nesw-resize' },
+                    { id: 'se', pos: '-right-2 -bottom-2', border: 'border-r-4 border-b-4 rounded-br-md', cursor: 'cursor-nwse-resize' },
+                  ] as const
+                ).map((c) => (
+                  <div
+                    key={c.id}
+                    onPointerDown={(e) => handleCropPointerDown(e, c.id)}
+                    onPointerMove={handleCropPointerMove}
+                    onPointerUp={handleCropPointerUp}
+                    onPointerCancel={handleCropPointerUp}
+                    className={`absolute ${c.pos} flex h-9 w-9 items-center justify-center touch-none ${c.cursor}`}
+                  >
+                    <div className={`h-5 w-5 border-[#22C7B8] ${c.border}`} />
+                  </div>
+                ))}
+
+                {/* 4 Edge Drag Bars */}
+                {(
+                  [
+                    { id: 'n', pos: 'left-1/2 -top-3 -translate-x-1/2 h-6 w-12', bar: 'h-1.5 w-8', cursor: 'cursor-ns-resize' },
+                    { id: 's', pos: 'left-1/2 -bottom-3 -translate-x-1/2 h-6 w-12', bar: 'h-1.5 w-8', cursor: 'cursor-ns-resize' },
+                    { id: 'w', pos: 'top-1/2 -left-3 -translate-y-1/2 w-6 h-12', bar: 'w-1.5 h-8', cursor: 'cursor-ew-resize' },
+                    { id: 'e', pos: 'top-1/2 -right-3 -translate-y-1/2 w-6 h-12', bar: 'w-1.5 h-8', cursor: 'cursor-ew-resize' },
+                  ] as const
+                ).map((edge) => (
+                  <div
+                    key={edge.id}
+                    onPointerDown={(e) => handleCropPointerDown(e, edge.id)}
+                    onPointerMove={handleCropPointerMove}
+                    onPointerUp={handleCropPointerUp}
+                    onPointerCancel={handleCropPointerUp}
+                    className={`absolute ${edge.pos} flex items-center justify-center touch-none ${edge.cursor}`}
+                  >
+                    <div className={`${edge.bar} keep-light-surface rounded-full bg-white shadow`} />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
         {/* Draggable, pinch-resizable Song Lyrics overlay (works for BOTH photos & videos!) */}
-        {lyricsOverlay && lyricsOverlay.text.trim() && (
+        {!isCropMode && lyricsOverlay && lyricsOverlay.text.trim() && (
           <div
             role="button"
             tabIndex={0}
@@ -1640,7 +1907,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
         {/* Floating Top Bar: < back | Music Pill | ... menu */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
+          className="absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
         >
           <button
             type="button"
@@ -1882,8 +2149,8 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           </div>
         )}
 
-        {/* Pop-up Tool Drawer Sheet (only visible when a tool button is tapped!) */}
-        {activeTool && (
+        {/* Pop-up Tool Drawer Sheet (only visible when a tool button is tapped; hidden here when Crop renders as sibling below stage!) */}
+        {activeTool && !isCropMode && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
             onPointerMove={(e) => e.stopPropagation()}
@@ -2907,7 +3174,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 </div>
               )}
 
-              {activeTool === 'rotate' && (
+              {activeTool === 'rotate' && isVideoMode && (
                 <div className="flex items-center gap-2 py-2">
                   <button
                     type="button"
@@ -2923,7 +3190,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                     onClick={() => setEdit((prev) => ({ ...prev, flipX: !prev.flipX }))}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/25"
                   >
-                    Flip Horizontal
+                    <FlipHorizontal2 className="h-4 w-4" /> Flip
                   </button>
                 </div>
               )}
@@ -2931,6 +3198,115 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dedicated Non-Overlapping Crop & Rotate Panel so full photo & bottom handles stay reachable */}
+      {isCropMode && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 rounded-t-[24px] border-t border-white/15 bg-[#151122] px-4 pt-3 pb-3 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-sm font-bold text-white">Crop &amp; Size</span>
+              <span className="ml-2 text-[11px] font-semibold tabular-nums text-[#A3F5ED]">
+                {Math.round(activeCrop.w * 100)}% × {Math.round(activeCrop.h * 100)}%
+              </span>
+              <span className="ml-1.5 text-[10px] tabular-nums text-white/55">
+                ({Math.round(activeCrop.w * orientedSize.width)}×{Math.round(activeCrop.h * orientedSize.height)})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTool(null)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white hover:bg-white/25"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Done
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {ASPECT_RATIO_OPTIONS.map((opt) => {
+              const active = edit.aspectRatio === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setEdit((prev) => ({
+                      ...prev,
+                      aspectRatio: opt.id,
+                      cropRect:
+                        opt.id === 'free'
+                          ? prev.cropRect
+                          : computeAspectCropRect(orientedSize.width, orientedSize.height, opt.id),
+                    }));
+                    playTapSound();
+                  }}
+                  className={`min-h-[36px] min-w-[54px] rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-[#22C7B8] bg-[#6C4CF1] text-white'
+                      : 'border-white/15 bg-white/10 text-white/80 hover:bg-white/20'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEdit((prev) => ({
+                  ...prev,
+                  rotationDeg: (prev.rotationDeg + 90) % 360,
+                  cropRect: FULL_CROP_RECT,
+                  aspectRatio: 'original',
+                }));
+                playTapSound();
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              Rotate 90°
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEdit((prev) => ({
+                  ...prev,
+                  flipX: !prev.flipX,
+                  cropRect: FULL_CROP_RECT,
+                }));
+                playTapSound();
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20"
+            >
+              <FlipHorizontal2 className="h-3.5 w-3.5" />
+              Flip
+            </button>
+            <button
+              type="button"
+              disabled={!hasCustomCrop}
+              onClick={() => {
+                setEdit((prev) => ({
+                  ...prev,
+                  cropRect: FULL_CROP_RECT,
+                  aspectRatio: 'original',
+                }));
+                playTapSound();
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset crop
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Pure Black Bottom Bar matching exact Facebook Story UI */}
       <footer className="flex shrink-0 items-center justify-between gap-3 bg-black px-4 pt-3 pb-[max(0.9rem,env(safe-area-inset-bottom))]">

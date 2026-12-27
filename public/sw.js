@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mastiloop-shell-v10';
+const CACHE_NAME = 'mastiloop-shell-v11';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
@@ -14,6 +14,7 @@ const PRECACHE_URLS = [
   '/brand-logo-mark.png',
   '/notification-icon-192x192.png',
   '/notification-badge-96x96.png',
+  '/ringtones/default-waiting.mp3',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/apple-touch-icon.png',

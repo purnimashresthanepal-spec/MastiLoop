@@ -122,7 +122,7 @@ export const ViralMusicPicker: React.FC<ViralMusicPickerProps> = ({
       </form>
 
       {/* Category chips */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {VIRAL_MUSIC_CATEGORIES.map((tab) => {
           const active = !activeQuery && category === tab.id;
           return (

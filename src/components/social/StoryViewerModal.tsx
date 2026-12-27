@@ -636,7 +636,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               referrerPolicy="no-referrer"
               draggable={false}
               onLoad={() => setLoadedStatusId(current.id)}
-              className={`h-full w-full object-cover object-center transition-opacity duration-200 ${
+              className={`h-full w-full object-contain object-center bg-black transition-opacity duration-200 ${
                 imgLoaded ? 'opacity-100' : 'opacity-0'
               }`}
             />

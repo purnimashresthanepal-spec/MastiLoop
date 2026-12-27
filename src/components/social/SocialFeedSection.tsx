@@ -942,7 +942,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                   <div
                     onDoubleClick={() => triggerDoubleTapLike(post)}
                     onClick={() => handlePhotoTap(post)}
-                    className="relative select-none bg-[#F3F0FF] cursor-pointer"
+                    className="relative flex items-center justify-center select-none bg-[#120E1D] cursor-pointer overflow-hidden"
                   >
                     {!imageLoaded && (
                       <div className="aspect-[4/3] w-full animate-pulse bg-[#E7E3F3]" />
@@ -952,7 +952,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       alt={cleanCaption || `Photo shared by ${post.authorName}`}
                       referrerPolicy="no-referrer"
                       onLoad={() => setLoadedImageIds((prev) => ({ ...prev, [post.id]: true }))}
-                      className={`max-h-[620px] w-full object-cover transition-opacity duration-200 ${
+                      className={`h-auto max-h-[640px] w-full object-contain transition-opacity duration-200 ${
                         imageLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
                       }`}
                     />

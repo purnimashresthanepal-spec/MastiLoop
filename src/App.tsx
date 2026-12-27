@@ -236,6 +236,10 @@ import {
   subscribeToSwMessageOpen,
 } from './utils/callNotification';
 import { subscribeDeviceToWebPush } from './services/pushService';
+import {
+  hasMediaAccessForMode,
+  markMediaAccessGranted,
+} from './utils/mediaPermissions';
 import { NotificationOptInBanner } from './components/NotificationOptInBanner';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
 import { CallPermissionModal } from './components/calls/CallPermissionModal';
@@ -517,6 +521,21 @@ export default function App() {
   const verifiedAuthUser = authUser?.emailVerified ? authUser : null;
 
   const callSession = useCallSession(state.profile, verifiedAuthUser?.uid ?? null, showToast);
+  const startCallRef = useRef(callSession.startCall);
+  startCallRef.current = callSession.startCall;
+
+  const startOrPromptCall = useCallback(
+    (request: NonNullable<typeof pendingPermission>) => {
+      void hasMediaAccessForMode(request.mode).then((granted) => {
+        if (granted) {
+          void startCallRef.current(request);
+        } else {
+          setPendingPermission(request);
+        }
+      });
+    },
+    [],
+  );
 
   const syncVerifiedFirebaseAccount = useCallback(
     async (account: AuthAccountInfo) => {
@@ -1236,7 +1255,7 @@ export default function App() {
       if (room) {
         setActiveTab('rooms');
         setActiveRoomId(room.id);
-        setPendingPermission({
+        startOrPromptCall({
           channelId: callParam,
           title: room.title,
           mode: 'voice',
@@ -1257,7 +1276,7 @@ export default function App() {
         setActiveTab('inbox');
         setActiveConversationId(conv.id);
         if (eligibility.allowed) {
-          setPendingPermission({
+          startOrPromptCall({
             channelId: callParam,
             title: conv.personName,
             mode: 'voice',
@@ -1272,6 +1291,7 @@ export default function App() {
     }
   }, [
     showToast,
+    startOrPromptCall,
     state.blockedPersonIds,
     state.conversations,
     state.onboardingComplete,
@@ -3959,7 +3979,7 @@ export default function App() {
 
     const existingConv = effectiveConversations.find((c) => c.personId === targetUid);
 
-    setPendingPermission({
+    startOrPromptCall({
       channelId:
         verifiedAuthUser && person.uid
           ? `call:pending_${person.uid}`
@@ -4010,7 +4030,7 @@ export default function App() {
       }
     }
 
-    setPendingPermission({
+    startOrPromptCall({
       channelId: `dm:${conversation.id}`,
       title: conversation.personName,
       mode,
@@ -4026,7 +4046,7 @@ export default function App() {
   };
 
   const handleRequestGroupCall = (room: Room, mode: CallMode) => {
-    setPendingPermission({
+    startOrPromptCall({
       channelId: `room:${room.id}`,
       title: room.title,
       mode,
@@ -4040,6 +4060,7 @@ export default function App() {
     if (!pendingPermission) return;
     const request = pendingPermission;
     setPendingPermission(null);
+    markMediaAccessGranted(request.mode);
     void callSession.startCall(request);
   };
 
@@ -4064,7 +4085,7 @@ export default function App() {
     }
     callSession.clearIncomingCall();
     const isGroup = incoming.channelId.startsWith('room:');
-    setPendingPermission({
+    startOrPromptCall({
       channelId: incoming.channelId,
       callId: incoming.callId,
       title: incoming.callerName,
@@ -4645,7 +4666,7 @@ export default function App() {
           {!(activeTab === 'inbox' && activeConversationId) && activeTab !== 'reels' && (
             <NotificationOptInBanner
               uid={verifiedAuthUser?.uid}
-              onEnabled={() => showToast('Notifications & background alerts turned on!')}
+              onEnabled={() => showToast('Notifications, microphone & camera ready!')}
             />
           )}
           {activeTab === 'reels' && (

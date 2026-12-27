@@ -17,7 +17,7 @@ export type PhotoFilterId =
   | 'sunset'
   | 'dreamy';
 
-export type AspectRatioId = 'free' | 'original' | '1:1' | '4:5' | '16:9';
+export type AspectRatioId = 'free' | 'original' | '1:1' | '4:5' | '4:3' | '16:9' | '9:16';
 
 export interface CropRect {
   /** Normalized 0..1 coordinates in rotated/flipped image space */
@@ -536,7 +536,17 @@ export function computeAspectCropRect(
     return FULL_CROP_RECT;
   }
   const targetRatio =
-    ratioId === '1:1' ? 1 : ratioId === '4:5' ? 4 / 5 : ratioId === '16:9' ? 16 / 9 : naturalW / naturalH;
+    ratioId === '1:1'
+      ? 1
+      : ratioId === '4:5'
+        ? 4 / 5
+        : ratioId === '4:3'
+          ? 4 / 3
+          : ratioId === '16:9'
+            ? 16 / 9
+            : ratioId === '9:16'
+              ? 9 / 16
+              : naturalW / naturalH;
   const currentRatio = naturalW / naturalH;
   if (currentRatio > targetRatio) {
     const w = targetRatio / currentRatio;
@@ -630,7 +640,9 @@ export const ASPECT_RATIO_OPTIONS: { id: AspectRatioId; label: string }[] = [
   { id: 'original', label: 'Original' },
   { id: '1:1', label: '1:1' },
   { id: '4:5', label: '4:5' },
+  { id: '4:3', label: '4:3' },
   { id: '16:9', label: '16:9' },
+  { id: '9:16', label: '9:16' },
 ];
 
 export const PHOTO_TEXT_FONTS: PhotoTextFontPreset[] = [

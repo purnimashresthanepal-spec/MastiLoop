@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, X } from 'lucide-react';
+import { BellRing, Mic, Video, X } from 'lucide-react';
 import {
   getCallNotificationPermission,
   requestCallNotificationPermission,
   setCallAlertsEnabled,
   setMessageAlertsEnabled,
 } from '../utils/callNotification';
+import {
+  hasMediaAccessForMode,
+  requestMicAndCameraAccessOnce,
+} from '../utils/mediaPermissions';
 import { subscribeDeviceToWebPush } from '../services/pushService';
 
-const PROMPT_SEEN_STORAGE_KEY = 'mastiloop_notif_prompt_seen_v1';
+const PROMPT_SEEN_STORAGE_KEY = 'mastiloop_all_perms_prompt_seen_v1';
 
 function hasSeenPrompt(): boolean {
   if (typeof window === 'undefined') return true;
@@ -45,8 +49,22 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
       setVisible(false);
       return;
     }
-    const perm = getCallNotificationPermission();
-    setVisible(perm === 'default' && !hasSeenPrompt());
+    if (hasSeenPrompt()) {
+      setVisible(false);
+      return;
+    }
+    let cancelled = false;
+    const checkNeeded = async () => {
+      const notifPerm = getCallNotificationPermission();
+      const mediaReady = await hasMediaAccessForMode('video');
+      if (cancelled) return;
+      const needsNotif = notifPerm === 'default';
+      setVisible(needsNotif || !mediaReady);
+    };
+    void checkNeeded();
+    return () => {
+      cancelled = true;
+    };
   }, [uid]);
 
   if (!visible || !uid) return null;
@@ -59,16 +77,23 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
   const handleAllow = async () => {
     setBusy(true);
     try {
-      const perm = await requestCallNotificationPermission();
-      markPromptSeen();
-      if (perm === 'granted') {
+      const notifPerm = getCallNotificationPermission();
+      let notifGranted = notifPerm === 'granted';
+      if (notifPerm === 'default') {
+        const requested = await requestCallNotificationPermission();
+        notifGranted = requested === 'granted';
+      }
+      if (notifGranted) {
         setCallAlertsEnabled(true);
         setMessageAlertsEnabled(true);
         await subscribeDeviceToWebPush(uid, { explicit: true }).catch(() => {});
-        setVisible(false);
+      }
+
+      const media = await requestMicAndCameraAccessOnce();
+      markPromptSeen();
+      setVisible(false);
+      if (notifGranted || media.audio || media.video) {
         onEnabled?.();
-      } else {
-        setVisible(false);
       }
     } finally {
       setBusy(false);
@@ -92,24 +117,32 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
           type="button"
           onClick={handleDismiss}
           disabled={busy}
-          aria-label="Close notification prompt"
+          aria-label="Close permission prompt"
           className="absolute right-3.5 top-3.5 inline-flex h-8 w-8 items-center justify-center rounded-full text-[#716D7D] hover:bg-[#F3F0FF] hover:text-[#201C2B] disabled:opacity-50"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F3F0FF] text-[#6C4CF1]">
-          <BellRing className="h-7 w-7" aria-hidden="true" />
+        <div className="mx-auto mb-4 flex items-center justify-center gap-2.5">
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F3F0FF] text-[#6C4CF1]">
+            <BellRing className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E8FAF8] text-[#118C81]">
+            <Mic className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FFF4F4] text-[#D93D43]">
+            <Video className="h-6 w-6" aria-hidden="true" />
+          </span>
         </div>
 
         <h2
           id="notif-prompt-title"
           className="text-lg font-bold tracking-tight text-[#201C2B]"
         >
-          Allow notifications
+          Allow notifications &amp; calls
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-[#716D7D]">
-          Turn on call, message, and background alerts together so you never miss updates even when the app is closed.
+          Allow alerts, background notifications, microphone, and camera once so voice and video calls start right away without asking every time.
         </p>
 
         <div className="mt-5 flex flex-col gap-2">
@@ -119,7 +152,7 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
             onClick={() => void handleAllow()}
             className="min-h-[44px] w-full rounded-xl bg-[#6C4CF1] px-4 text-sm font-semibold text-white hover:bg-[#5738DB] disabled:opacity-60 transition-colors"
           >
-            {busy ? 'Enabling alerts…' : 'Allow'}
+            {busy ? 'Setting up…' : 'Allow'}
           </button>
           <button
             type="button"
