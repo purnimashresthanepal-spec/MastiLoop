@@ -88,6 +88,10 @@ let cachedRingtoneId: RingtoneId | null = null;
 let unlockListenerInstalled = false;
 const cachedRingtoneWavUrls: Record<string, string> = {};
 let activePreviewAudio: HTMLAudioElement | null = null;
+let prewarmedIncomingAudio: HTMLAudioElement | null = null;
+let incomingAudioUnlocked = false;
+let incomingAudioUnlockInFlight = false;
+let activeIncomingLoopCount = 0;
 
 function isRingtoneId(value: string | null): value is RingtoneId {
   return (
@@ -537,6 +541,73 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioContext;
 }
 
+function getOrCreatePrewarmedIncomingAudio(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!prewarmedIncomingAudio) {
+    try {
+      const audio = new Audio(DEFAULT_WAITING_RINGTONE_URL);
+      audio.preload = 'auto';
+      audio.loop = true;
+      audio.volume = 1;
+      prewarmedIncomingAudio = audio;
+    } catch {
+      return null;
+    }
+  }
+  return prewarmedIncomingAudio;
+}
+
+function unlockIncomingRingtoneElement(): void {
+  if (incomingAudioUnlocked || incomingAudioUnlockInFlight || activeIncomingLoopCount > 0) {
+    return;
+  }
+  const audio = getOrCreatePrewarmedIncomingAudio();
+  if (!audio) return;
+  incomingAudioUnlockInFlight = true;
+  try {
+    audio.muted = true;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      void playPromise
+        .then(() => {
+          incomingAudioUnlocked = true;
+          incomingAudioUnlockInFlight = false;
+          if (activeIncomingLoopCount === 0) {
+            try {
+              audio.pause();
+              audio.currentTime = 0;
+              audio.muted = false;
+              audio.volume = 1;
+            } catch {
+              // Ignore reset errors
+            }
+          } else {
+            audio.muted = false;
+            audio.volume = 1;
+          }
+        })
+        .catch(() => {
+          incomingAudioUnlockInFlight = false;
+          if (activeIncomingLoopCount === 0) {
+            audio.muted = false;
+          }
+        });
+    } else {
+      incomingAudioUnlocked = true;
+      incomingAudioUnlockInFlight = false;
+      if (activeIncomingLoopCount === 0) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+      audio.muted = false;
+      audio.volume = 1;
+    }
+  } catch {
+    incomingAudioUnlockInFlight = false;
+    audio.muted = false;
+  }
+}
+
 export function installAudioUnlockListeners(): void {
   if (typeof window === 'undefined' || unlockListenerInstalled) return;
   unlockListenerInstalled = true;
@@ -545,6 +616,7 @@ export function installAudioUnlockListeners(): void {
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
     }
+    unlockIncomingRingtoneElement();
   };
   window.addEventListener('pointerdown', unlock, { passive: true });
   window.addEventListener('keydown', unlock, { passive: true });
@@ -560,6 +632,7 @@ export function unlockCallAudioContext(): void {
   if (ctx && ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});
   }
+  unlockIncomingRingtoneElement();
 }
 
 function renderWaveSample(type: OscillatorType, phase: number): number {
@@ -828,6 +901,7 @@ export function startRingtoneLoop(
 
   let stopped = false;
   let audioEl: HTMLAudioElement | null = null;
+  let usingPrewarmed = false;
 
   const triggerVibration = () => {
     if (
@@ -843,14 +917,18 @@ export function startRingtoneLoop(
     }
   };
 
-  if (typeof Audio !== 'undefined' && isSoundEffectsEnabled()) {
+  const tryPlayAudio = () => {
+    if (stopped || !audioEl || !isSoundEffectsEnabled()) return;
+    if (!audioEl.paused && !audioEl.muted) return;
     try {
-      audioEl = new Audio(getRingtoneWavUrl(kind, getSelectedRingtoneId()));
-      audioEl.loop = true;
+      audioEl.muted = false;
       audioEl.volume = 1;
       void audioEl
         .play()
         .then(() => {
+          if (usingPrewarmed) {
+            incomingAudioUnlocked = true;
+          }
           if (!stopped) {
             opts.onAutoplayBlocked?.(false);
           }
@@ -858,37 +936,67 @@ export function startRingtoneLoop(
         .catch(() => {
           if (!stopped) {
             opts.onAutoplayBlocked?.(true);
-            // Fall back to Web Audio burst if HTMLAudio playback was blocked
             playSoundEffect(kind);
           }
         });
     } catch {
-      audioEl = null;
+      if (!stopped) {
+        opts.onAutoplayBlocked?.(true);
+        playSoundEffect(kind);
+      }
+    }
+  };
+
+  if (typeof Audio !== 'undefined' && isSoundEffectsEnabled()) {
+    const selectedRingtone = getSelectedRingtoneId();
+    if (kind === 'ring-incoming' && selectedRingtone === 'default-waiting') {
+      audioEl = getOrCreatePrewarmedIncomingAudio();
+      if (audioEl) {
+        usingPrewarmed = true;
+        activeIncomingLoopCount += 1;
+        try {
+          audioEl.loop = true;
+          audioEl.muted = false;
+          audioEl.volume = 1;
+          audioEl.currentTime = 0;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
+      }
+    } else {
+      try {
+        audioEl = new Audio(getRingtoneWavUrl(kind, selectedRingtone));
+        audioEl.loop = true;
+        audioEl.volume = 1;
+      } catch {
+        audioEl = null;
+      }
     }
   }
 
-  if (!audioEl) {
+  if (audioEl) {
+    tryPlayAudio();
+  } else {
     playSoundEffect(kind);
   }
   triggerVibration();
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (audioEl && audioEl.paused && isSoundEffectsEnabled()) {
+      tryPlayAudio();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   const timer = window.setInterval(() => {
     if (stopped) return;
     triggerVibration();
     if (audioEl) {
       if (audioEl.paused && isSoundEffectsEnabled()) {
-        void audioEl
-          .play()
-          .then(() => {
-            if (!stopped) {
-              opts.onAutoplayBlocked?.(false);
-            }
-          })
-          .catch(() => {
-            if (!stopped) {
-              playSoundEffect(kind);
-            }
-          });
+        tryPlayAudio();
       }
     } else {
       playSoundEffect(kind);
@@ -898,12 +1006,29 @@ export function startRingtoneLoop(
   return () => {
     stopped = true;
     window.clearInterval(timer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     if (audioEl) {
-      try {
-        audioEl.pause();
-        audioEl.src = '';
-      } catch {
-        // Ignore audio cleanup errors
+      if (usingPrewarmed) {
+        activeIncomingLoopCount = Math.max(0, activeIncomingLoopCount - 1);
+        if (activeIncomingLoopCount === 0) {
+          try {
+            audioEl.pause();
+            audioEl.currentTime = 0;
+            audioEl.muted = false;
+            audioEl.volume = 1;
+          } catch {
+            // Ignore audio cleanup errors
+          }
+        }
+      } else {
+        try {
+          audioEl.pause();
+          audioEl.src = '';
+        } catch {
+          // Ignore audio cleanup errors
+        }
       }
       audioEl = null;
     }

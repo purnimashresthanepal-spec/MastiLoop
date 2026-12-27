@@ -11,6 +11,7 @@ import {
   requestMicAndCameraAccessOnce,
 } from '../utils/mediaPermissions';
 import { subscribeDeviceToWebPush } from '../services/pushService';
+import { unlockCallAudioContext } from '../utils/soundEffects';
 
 const PROMPT_SEEN_STORAGE_KEY = 'mastiloop_all_perms_prompt_seen_v1';
 
@@ -75,6 +76,7 @@ export const NotificationOptInBanner: React.FC<NotificationOptInBannerProps> = (
   };
 
   const handleAllow = async () => {
+    unlockCallAudioContext();
     setBusy(true);
     try {
       const notifPerm = getCallNotificationPermission();

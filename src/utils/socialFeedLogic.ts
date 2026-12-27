@@ -410,6 +410,25 @@ export function buildMentionStoryChatMessage(
   return combined.slice(0, 480);
 }
 
+export function resolveActiveMentionedStory(
+  statuses: readonly ImageStatus[],
+  authorUid: string,
+  mediaUrl?: string | null,
+  nowMs: number = Date.now(),
+): ImageStatus | undefined {
+  const cleanAuthor = authorUid.trim();
+  if (!cleanAuthor) return undefined;
+  const activeByAuthor = statuses
+    .filter((s) => s.authorUid === cleanAuthor && !isStatusExpired(s.expiresAtMs, nowMs))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  if (activeByAuthor.length === 0) return undefined;
+  const cleanMediaUrl = (mediaUrl ?? '').trim();
+  if (cleanMediaUrl) {
+    return activeByAuthor.find((s) => s.imageUrl === cleanMediaUrl);
+  }
+  return activeByAuthor[0];
+}
+
 export function isSafeRepostStoragePath(storagePath?: string | null): boolean {
   return (storagePath ?? '').trim().startsWith('repost/');
 }

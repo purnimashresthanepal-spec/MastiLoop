@@ -1,11 +1,11 @@
-const CACHE_NAME = 'mastiloop-shell-v11';
+const CACHE_NAME = 'mastiloop-shell-v12';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
 const CALL_VIBRATE_PATTERN = [700, 300, 700, 300, 700, 300, 700, 300, 800];
-const CALL_RE_RING_INTERVAL_MS = 4000;
-const CALL_RE_RING_COUNT = 4;
+const CALL_RE_RING_INTERVAL_MS = 4500;
+const CALL_RE_RING_COUNT = 6;
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 let activeCallRingToken = 0;
 const PRECACHE_URLS = [
@@ -127,11 +127,41 @@ function buildIncomingCallNotificationPayload(payload = {}) {
   return { title: callerName, fullOptions, fallbackOptions, callId };
 }
 
+async function broadcastToWindowClients(message) {
+  try {
+    const windowClients = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    windowClients.forEach((client) => {
+      try {
+        client.postMessage(message);
+      } catch {
+        // Ignore stale client errors
+      }
+    });
+  } catch {
+    // Ignore client broadcast errors
+  }
+}
+
 async function showIncomingCallOsNotification(payload = {}, options = {}) {
   const { title, fullOptions, fallbackOptions, callId } =
     buildIncomingCallNotificationPayload(payload);
   const ringToken = ++activeCallRingToken;
-  await displaySwNotificationSafely(title, fullOptions, fallbackOptions);
+  const notifyTask = options.notifyClients
+    ? broadcastToWindowClients({
+        type: 'INCOMING_CALL_PUSH',
+        payload: {
+          callId,
+          channelId: payload.channelId || null,
+          mode: payload.mode === 'video' ? 'video' : 'voice',
+          callerName: title,
+          callerPhotoURL: payload.callerPhotoURL || null,
+        },
+      })
+    : Promise.resolve();
+  await Promise.all([notifyTask, displaySwNotificationSafely(title, fullOptions, fallbackOptions)]);
 
   // Repeat alert chime + vibration in the background while the call is still ringing
   if (!options.repeatRing) return;
@@ -158,7 +188,13 @@ async function showIncomingCallOsNotification(payload = {}, options = {}) {
 
 async function handleCallCancelledOsNotification(payload = {}) {
   activeCallRingToken += 1;
-  await closeIncomingCallOsNotifications();
+  await Promise.all([
+    broadcastToWindowClients({
+      type: 'INCOMING_CALL_CANCELLED',
+      callId: payload.callId || null,
+    }),
+    closeIncomingCallOsNotifications(),
+  ]);
   const callerName =
     typeof payload.callerName === 'string' && payload.callerName.trim()
       ? payload.callerName.trim()
@@ -314,7 +350,9 @@ self.addEventListener('push', (event) => {
     return;
   }
   if (type === 'incoming-call' || payload.mode === 'voice' || payload.mode === 'video') {
-    event.waitUntil(showIncomingCallOsNotification(payload, { repeatRing: true }));
+    event.waitUntil(
+      showIncomingCallOsNotification(payload, { repeatRing: true, notifyClients: true }),
+    );
     return;
   }
   if (
@@ -510,6 +548,29 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() => caches.match(request).then((cached) => cached || Response.error())),
+    );
+    return;
+  }
+
+  // Same-origin audio ringtones: cache-first so incoming call ringtones load instantly even offline/backgrounded.
+  if (/\.(?:mp3|wav|ogg)$/i.test(url.pathname)) {
+    event.respondWith(
+      caches.match(request).then(
+        (cached) =>
+          cached ||
+          fetch(request)
+            .then((response) => {
+              if (response && response.status === 200) {
+                const clone = response.clone();
+                caches
+                  .open(CACHE_NAME)
+                  .then((cache) => cache.put(request, clone))
+                  .catch(() => undefined);
+              }
+              return response;
+            })
+            .catch(() => Response.error()),
+      ),
     );
     return;
   }

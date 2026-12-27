@@ -504,6 +504,48 @@ export function subscribeToSwCallActions(
   };
 }
 
+export interface IncomingCallPushMessage {
+  type: 'incoming' | 'cancelled';
+  callId: string | null;
+  mode?: 'voice' | 'video';
+}
+
+export function subscribeToSwIncomingCallPush(
+  onEvent: (msg: IncomingCallPushMessage) => void,
+): () => void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => {};
+  }
+  const handler = (event: MessageEvent) => {
+    const data = event.data as
+      | {
+          type?: string;
+          callId?: string | null;
+          payload?: { callId?: string | null; mode?: string };
+        }
+      | undefined;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'INCOMING_CALL_PUSH') {
+      onEvent({
+        type: 'incoming',
+        callId: data.payload?.callId ?? null,
+        mode: data.payload?.mode === 'video' ? 'video' : 'voice',
+      });
+      return;
+    }
+    if (data.type === 'INCOMING_CALL_CANCELLED') {
+      onEvent({
+        type: 'cancelled',
+        callId: data.callId ?? null,
+      });
+    }
+  };
+  navigator.serviceWorker.addEventListener('message', handler);
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', handler);
+  };
+}
+
 export function subscribeToSwMessageOpen(
   onOpen: (conversationId: string | null) => void,
 ): () => void {

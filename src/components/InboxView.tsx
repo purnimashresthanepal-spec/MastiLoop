@@ -76,6 +76,7 @@ import {
   isTextOnlyPost,
   isVideoPostMedia,
   parseSharedPostLinkFromText,
+  resolveActiveMentionedStory,
 } from '../utils/socialFeedLogic';
 import { stripCaptionMetadataTags } from '../utils/notificationLogic';
 import {
@@ -1430,9 +1431,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         ? socialPosts.find((p) => p.id === sharedLink.postId)
                         : undefined;
                       const matchedStory = sharedLink.isStory
-                        ? socialStatuses
-                            .filter((s) => s.authorUid === sharedLink.postId)
-                            .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                        ? resolveActiveMentionedStory(socialStatuses, sharedLink.postId, msg.mediaUrl)
                         : undefined;
                       const isTextOnlyMatchedPost = Boolean(
                         matchedPost && isTextOnlyPost(matchedPost),
@@ -1442,27 +1441,27 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             (b) => b.id === getTextPostBackgroundId(matchedPost),
                           ) ?? TEXT_POST_BACKGROUNDS[0]
                         : null;
-                      const previewMediaUrl =
-                        msg.mediaUrl ||
-                        (matchedStory ? matchedStory.imageUrl : undefined) ||
-                        (matchedPost && !isTextOnlyMatchedPost
-                          ? matchedPost.thumbnailUrl || matchedPost.imageUrl
-                          : undefined);
+                      const previewMediaUrl = sharedLink.isStory
+                        ? matchedStory?.imageUrl
+                        : msg.mediaUrl ||
+                          (matchedPost && !isTextOnlyMatchedPost
+                            ? matchedPost.thumbnailUrl || matchedPost.imageUrl
+                            : undefined);
                       const previewIsVideo = Boolean(
                         !isTextOnlyMatchedPost &&
-                        ((msg.mediaType === 'video' && msg.mediaUrl) ||
-                          (previewMediaUrl &&
-                            isVideoPostMedia(
-                              previewMediaUrl,
-                              matchedStory?.storagePath || matchedPost?.storagePath,
-                            ))),
+                        previewMediaUrl &&
+                        ((!sharedLink.isStory && msg.mediaType === 'video' && msg.mediaUrl) ||
+                          isVideoPostMedia(
+                            previewMediaUrl,
+                            matchedStory?.storagePath || matchedPost?.storagePath,
+                          )),
                       );
                       const posterUrl = previewIsVideo && previewMediaUrl
                         ? getCloudinaryVideoPosterUrl(previewMediaUrl)
                         : null;
-                      const hasAvailablePreview = Boolean(
-                        previewMediaUrl || isTextOnlyMatchedPost || matchedStory || matchedPost,
-                      );
+                      const hasAvailablePreview = sharedLink.isStory
+                        ? Boolean(matchedStory)
+                        : Boolean(previewMediaUrl || isTextOnlyMatchedPost || matchedPost);
                       const noun = sharedLink.isStory
                         ? 'story'
                         : sharedLink.isReel
@@ -1475,10 +1474,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         ? `You mentioned @${peerHandle} in your ${noun}`
                         : `Mentioned you in their ${noun}`;
                       const unavailableLabel = sharedLink.isStory
-                        ? 'Story unavailable'
+                        ? 'This story is no longer available'
                         : sharedLink.isReel
-                          ? 'Reel unavailable'
-                          : 'Post unavailable';
+                          ? 'This reel is no longer available'
+                          : 'This post is no longer available';
                       const busyToken = `${msg.id}:${sharedLink.postId}:mention`;
                       const canAddToStory = Boolean(
                         !isSelf && sharedLink.isStory && matchedStory && onRepostStatusToStory,
@@ -1517,13 +1516,29 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             </p>
 
                             {!hasAvailablePreview ? (
-                              <p
-                                className={`text-[13px] font-medium text-[#8C8798] ${
-                                  isSelf ? 'text-right' : 'pl-9 text-left'
+                              <div
+                                className={`flex items-end gap-2 ${
+                                  isSelf ? 'flex-row-reverse' : 'flex-row'
                                 }`}
                               >
-                                {unavailableLabel}
-                              </p>
+                                {!isSelf && (
+                                  <Avatar
+                                    initials={activeConversation.personInitials}
+                                    color={activeConversation.avatarColor}
+                                    photoUrl={activeConversation.personPhotoURL}
+                                    size="sm"
+                                    shape="circle"
+                                    alt={activeConversation.personName}
+                                    className="mb-0.5 !h-7 !w-7 shrink-0"
+                                  />
+                                )}
+                                <div
+                                  data-testid={`mention-unavailable-${msg.id}`}
+                                  className="rounded-[18px] border border-[#E7E3F3] bg-[#F3F1F8] px-4 py-2.5 text-[13px] font-medium leading-snug text-[#6B6578]"
+                                >
+                                  {unavailableLabel}
+                                </div>
+                              </div>
                             ) : (
                               <div
                                 className={`flex items-end gap-2 ${
@@ -1779,10 +1794,26 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     ? socialPosts.find((p) => p.id === sharedLink.postId)
                                     : undefined;
                                   const matchedStory = sharedLink.isStory
-                                    ? socialStatuses
-                                        .filter((s) => s.authorUid === sharedLink.postId)
-                                        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                                    ? resolveActiveMentionedStory(
+                                        socialStatuses,
+                                        sharedLink.postId,
+                                        msg.mediaUrl,
+                                      )
                                     : undefined;
+                                  if (sharedLink.isStory && !matchedStory) {
+                                    return (
+                                      <div className="space-y-1">
+                                        <p
+                                          className={`text-[13px] font-medium italic leading-snug ${
+                                            isSelf ? 'text-white/85' : 'text-[#6B6578]'
+                                          }`}
+                                        >
+                                          This story is no longer available
+                                        </p>
+                                        <div className="flex justify-end">{renderMeta(false)}</div>
+                                      </div>
+                                    );
+                                  }
                                   const canRepostFromChat =
                                     !isSelf &&
                                     Boolean(
@@ -1954,10 +1985,26 @@ export const InboxView: React.FC<InboxViewProps> = ({
                                     ? socialPosts.find((p) => p.id === sharedLink.postId)
                                     : undefined;
                                   const matchedStory = sharedLink.isStory
-                                    ? socialStatuses
-                                        .filter((s) => s.authorUid === sharedLink.postId)
-                                        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+                                    ? resolveActiveMentionedStory(
+                                        socialStatuses,
+                                        sharedLink.postId,
+                                        msg.mediaUrl,
+                                      )
                                     : undefined;
+                                  if (sharedLink.isStory && !matchedStory) {
+                                    return (
+                                      <div className="space-y-1">
+                                        <p
+                                          className={`text-[13px] font-medium italic leading-snug ${
+                                            isSelf ? 'text-white/85' : 'text-[#6B6578]'
+                                          }`}
+                                        >
+                                          This story is no longer available
+                                        </p>
+                                        <div className="flex justify-end">{renderMeta(false)}</div>
+                                      </div>
+                                    );
+                                  }
                                   const busyToken = `${msg.id}:${sharedLink.postId}:txt`;
                                   return (
                                     <div className="space-y-1.5">

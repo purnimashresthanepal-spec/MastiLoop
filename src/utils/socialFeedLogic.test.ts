@@ -30,6 +30,7 @@ import {
   MAX_POST_VIDEO_BYTES,
   parseSavedPostIds,
   parseSharedPostLinkFromText,
+  resolveActiveMentionedStory,
   resolveStorySwipeAction,
   selectActiveViewportPostId,
   SOCIAL_LIMITS,
@@ -468,6 +469,30 @@ test('mention chat builders, story link parser, and safe repost helpers behave c
   assert.equal(isUserMentionedInText('Hey @sagar_g_2 nice photo!', 'sagar_g'), false);
   assert.equal(isUserMentionedInText('email sagar_g@example.com', 'sagar_g'), false);
   assert.equal(isUserMentionedInText('Hey @Sagar_G!', '@sagar_g'), true);
+
+  const now = 1_700_000_000_000;
+  const makeStatus = (id: string, authorUid: string, imageUrl: string, expiresAtMs: number, createdAtMs: number): ImageStatus => ({
+    id,
+    authorUid,
+    authorName: 'Maya',
+    authorInitials: 'M',
+    avatarColor: '#6C4CF1',
+    imageUrl,
+    caption: '',
+    visibility: 'friends',
+    viewsCount: 0,
+    createdAtMs,
+    expiresAtMs,
+  });
+  const statuses: ImageStatus[] = [
+    makeStatus('s1', 'author_123', 'https://cdn.example/story-old.jpg', now - 1000, now - 90_000_000),
+    makeStatus('s2', 'author_123', 'https://cdn.example/story-live.jpg', now + 3_600_000, now - 1000),
+  ];
+  assert.equal(resolveActiveMentionedStory(statuses, 'author_123', 'https://cdn.example/story-live.jpg', now)?.id, 's2');
+  assert.equal(resolveActiveMentionedStory(statuses, 'author_123', 'https://cdn.example/story-old.jpg', now), undefined);
+  assert.equal(resolveActiveMentionedStory(statuses, 'author_123', 'https://cdn.example/story-deleted.jpg', now), undefined);
+  assert.equal(resolveActiveMentionedStory(statuses, 'author_123', undefined, now)?.id, 's2');
+  assert.equal(resolveActiveMentionedStory(statuses, 'other_user', undefined, now), undefined);
 });
 
 test('text-only status post helpers and multi-friend story navigation behave cleanly', () => {

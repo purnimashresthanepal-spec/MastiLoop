@@ -224,6 +224,7 @@ import {
   playPopSound,
   playReactionFeedback,
   playTapSound,
+  startRingtoneLoop,
   triggerHaptic,
 } from './utils/soundEffects';
 import {
@@ -233,6 +234,7 @@ import {
   showIncomingCallNotification,
   showMessageNotification,
   subscribeToSwCallActions,
+  subscribeToSwIncomingCallPush,
   subscribeToSwMessageOpen,
 } from './utils/callNotification';
 import { subscribeDeviceToWebPush } from './services/pushService';
@@ -4192,6 +4194,61 @@ export default function App() {
       }
     });
   }, [callSession.incomingCall?.callId, verifiedAuthUser?.uid]);
+
+  // Immediately ring default MP3 in backgrounded tabs when Service Worker receives an incoming-call push
+  // (bridges any Firestore listener throttling while the tab is minimized).
+  const pushFallbackRingStopRef = useRef<(() => void) | null>(null);
+  const pushFallbackRingTimerRef = useRef<number | null>(null);
+  const pushFallbackCallIdRef = useRef<string | null>(null);
+  const hasAnyCallStateRef = useRef(false);
+  hasAnyCallStateRef.current = Boolean(callSession.incomingCall || callSession.activeCall);
+
+  const stopPushFallbackRing = useCallback(() => {
+    if (pushFallbackRingTimerRef.current !== null) {
+      window.clearTimeout(pushFallbackRingTimerRef.current);
+      pushFallbackRingTimerRef.current = null;
+    }
+    if (pushFallbackRingStopRef.current) {
+      pushFallbackRingStopRef.current();
+      pushFallbackRingStopRef.current = null;
+    }
+    pushFallbackCallIdRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (callSession.incomingCall || callSession.activeCall) {
+      stopPushFallbackRing();
+    }
+  }, [callSession.incomingCall, callSession.activeCall, stopPushFallbackRing]);
+
+  useEffect(() => {
+    const unsubPush = subscribeToSwIncomingCallPush((msg) => {
+      if (msg.type === 'cancelled') {
+        if (!msg.callId || !pushFallbackCallIdRef.current || pushFallbackCallIdRef.current === msg.callId) {
+          stopPushFallbackRing();
+        }
+        return;
+      }
+      if (hasAnyCallStateRef.current) return;
+      if (pushFallbackRingStopRef.current && pushFallbackCallIdRef.current === msg.callId) {
+        return;
+      }
+      stopPushFallbackRing();
+      pushFallbackCallIdRef.current = msg.callId;
+      pushFallbackRingStopRef.current = startRingtoneLoop('ring-incoming');
+      pushFallbackRingTimerRef.current = window.setTimeout(() => {
+        stopPushFallbackRing();
+      }, 35000);
+    });
+    const unsubActions = subscribeToSwCallActions(() => {
+      stopPushFallbackRing();
+    });
+    return () => {
+      unsubPush();
+      unsubActions();
+      stopPushFallbackRing();
+    };
+  }, [stopPushFallbackRing]);
 
   // Open the exact chat when a user taps a message notification
   useEffect(() => {
