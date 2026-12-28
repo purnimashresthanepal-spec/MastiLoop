@@ -4,9 +4,12 @@ import {
   clampCoverPositionY,
   computeCropSourceRect,
   computeResizedDimensions,
+  computeVideoCompressionTarget,
   detectClientImageContainerFromBytes,
   formatStorageUploadError,
   MEDIA_LIMITS,
+  pickSupportedVideoRecorderMime,
+  shouldUseCompressedVideo,
   validateImageFileCandidate,
 } from './mediaUploadLogic';
 
@@ -155,3 +158,63 @@ test('detectClientImageContainerFromBytes identifies JPEG, PNG, WebP, and HEIC/H
     null,
   );
 });
+
+test('computeVideoCompressionTarget preserves crisp even HD dimensions and skips tiny or long clips', () => {
+  // 4K 20-second heavy phone clip (48 MB) -> downscaled cleanly to 1280x720 HD & smart bitrate
+  const fourK = computeVideoCompressionTarget({
+    width: 3840,
+    height: 2160,
+    durationSec: 20,
+    sourceBytes: 48 * 1024 * 1024,
+  });
+  assert.equal(fourK.shouldCompress, true);
+  assert.equal(fourK.width, 1280);
+  assert.equal(fourK.height, 720);
+  assert.ok(fourK.videoBitsPerSecond >= 1_000_000 && fourK.videoBitsPerSecond <= 4_500_000);
+
+  // Portrait 1080x1920 Reel recording (28 MB, 15s) -> keeps crisp 9:16 720x1280 portrait HD
+  const reel = computeVideoCompressionTarget({
+    width: 1080,
+    height: 1920,
+    durationSec: 15,
+    sourceBytes: 28 * 1024 * 1024,
+  });
+  assert.equal(reel.shouldCompress, true);
+  assert.equal(reel.height, 1280);
+  assert.equal(reel.width, 720);
+
+  // Already compact 2 MB 720p clip -> skip re-encoding
+  const tiny = computeVideoCompressionTarget({
+    width: 720,
+    height: 1280,
+    durationSec: 12,
+    sourceBytes: 2 * 1024 * 1024,
+  });
+  assert.equal(tiny.shouldCompress, false);
+
+  // Too long (>120s) -> skip browser realtime re-encode
+  const longClip = computeVideoCompressionTarget({
+    width: 1920,
+    height: 1080,
+    durationSec: 180,
+    sourceBytes: 40 * 1024 * 1024,
+  });
+  assert.equal(longClip.shouldCompress, false);
+
+  // MIME preference chooses H.264 MP4 first, then VP9 WebM
+  assert.equal(
+    pickSupportedVideoRecorderMime((m) => m === 'video/webm;codecs=vp9,opus' || m === 'video/mp4'),
+    'video/mp4',
+  );
+  assert.equal(
+    pickSupportedVideoRecorderMime((m) => m === 'video/webm;codecs=vp9,opus'),
+    'video/webm;codecs=vp9,opus',
+  );
+  assert.equal(pickSupportedVideoRecorderMime(() => false), null);
+
+  // Savings check rejects outputs that aren't meaningfully smaller
+  assert.equal(shouldUseCompressedVideo(20_000_000, 8_000_000), true);
+  assert.equal(shouldUseCompressedVideo(20_000_000, 19_000_000), false);
+  assert.equal(shouldUseCompressedVideo(20_000_000, 0), false);
+});
+

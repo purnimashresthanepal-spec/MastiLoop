@@ -3,9 +3,12 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   computeCropSourceRect,
   computeResizedDimensions,
+  computeVideoCompressionTarget,
   detectClientImageContainerFromBytes,
   formatStorageUploadError as formatStorageUploadErrorBase,
   MEDIA_LIMITS,
+  pickSupportedVideoRecorderMime,
+  shouldUseCompressedVideo,
   validateImageFileCandidate,
 } from '../utils/mediaUploadLogic';
 
@@ -231,31 +234,57 @@ export async function blobToPreviewDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+async function encodeCanvasWithFormat(
+  canvas: HTMLCanvasElement,
+  mime: 'image/webp' | 'image/jpeg',
+  quality: number,
+): Promise<{ blob: Blob; dataUrl: string } | null> {
+  const expectedPrefix = `data:${mime};base64,`;
+  try {
+    const dataUrl = canvas.toDataURL(mime, quality);
+    if (dataUrl && dataUrl.startsWith(expectedPrefix)) {
+      const blob = dataUrlToBlob(dataUrl);
+      if (blob.size > 0) {
+        return { blob, dataUrl };
+      }
+    }
+  } catch {
+    // Fall through to canvas.toBlob below
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((result) => resolve(result), mime, quality),
+  );
+  if (blob && blob.size > 0 && blob.type === mime) {
+    const dataUrl = await blobToPreviewDataUrl(blob);
+    return { blob, dataUrl };
+  }
+  return null;
+}
+
+/**
+ * Encodes at high perceptual quality comparing WebP vs JPEG and picks whichever
+ * produces the smaller file size without visible quality loss.
+ */
 async function encodeCanvasUnderByteLimit(
   canvas: HTMLCanvasElement,
   initialQuality = 0.86,
   maxBytes = CLOUDINARY_SAFE_BLOB_BYTES,
 ): Promise<{ blob: Blob; dataUrl: string }> {
-  const qualities = [initialQuality, 0.78, 0.68, 0.56, 0.48];
+  const qualities = [initialQuality, 0.8, 0.72, 0.62, 0.52];
   for (const quality of qualities) {
-    try {
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      if (dataUrl && dataUrl.startsWith('data:image/jpeg;base64,')) {
-        const blob = dataUrlToBlob(dataUrl);
-        if (blob.size > 0 && blob.size <= maxBytes) {
-          return { blob, dataUrl };
-        }
-      }
-    } catch {
-      // Fall through to canvas.toBlob below
-    }
+    const [webpCandidate, jpegCandidate] = await Promise.all([
+      encodeCanvasWithFormat(canvas, 'image/webp', quality),
+      encodeCanvasWithFormat(canvas, 'image/jpeg', quality),
+    ]);
 
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((result) => resolve(result), 'image/jpeg', quality),
+    const validCandidates = [webpCandidate, jpegCandidate].filter(
+      (item): item is { blob: Blob; dataUrl: string } =>
+        Boolean(item && item.blob.size > 0 && item.blob.size <= maxBytes),
     );
-    if (blob && blob.size > 0 && blob.size <= maxBytes) {
-      const dataUrl = await blobToPreviewDataUrl(blob);
-      return { blob, dataUrl };
+    if (validCandidates.length > 0) {
+      validCandidates.sort((a, b) => a.blob.size - b.blob.size);
+      return validCandidates[0];
     }
   }
   throw new Error('Processed image is still too large to upload. Please pick a smaller image.');
@@ -685,6 +714,273 @@ export async function materializeVideoFileForMobile(file: File): Promise<{
   }
 }
 
+/**
+ * Compresses large video files in-browser using hardware-accelerated Canvas + MediaRecorder
+ * while keeping crisp resolution, aspect ratio, and original audio intact.
+ * Safely returns the original file untouched if compression is unsupported, doesn't save
+ * meaningful size, or risks losing audio.
+ */
+export async function compressVideoFileIfBeneficial(
+  file: File | Blob,
+): Promise<{ blob: File | Blob; compressed: boolean; mimeType: string }> {
+  const fallback = {
+    blob: file,
+    compressed: false,
+    mimeType: file.type || 'video/mp4',
+  };
+
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof MediaRecorder === 'undefined' ||
+    typeof MediaRecorder.isTypeSupported !== 'function'
+  ) {
+    return fallback;
+  }
+
+  const chosenMime = pickSupportedVideoRecorderMime((m) => MediaRecorder.isTypeSupported(m));
+  if (!chosenMime) return fallback;
+
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  let audioCtx: AudioContext | null = null;
+  let canvasStream: MediaStream | null = null;
+  let combinedStream: MediaStream | null = null;
+  let cancelled = false;
+  let timeoutId: number | null = null;
+  let rafId: number | null = null;
+
+  const cleanup = () => {
+    cancelled = true;
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // Ignore media teardown errors
+    }
+    canvasStream?.getTracks().forEach((t) => t.stop());
+    combinedStream?.getTracks().forEach((t) => t.stop());
+    if (audioCtx && audioCtx.state !== 'closed') {
+      void audioCtx.close().catch(() => {});
+    }
+    URL.revokeObjectURL(objectUrl);
+  };
+
+  try {
+    video.preload = 'auto';
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
+    video.src = objectUrl;
+
+    await new Promise<void>((resolve, reject) => {
+      const onLoaded = () => resolve();
+      const onError = () => reject(new Error('Could not decode video metadata.'));
+      video.addEventListener('loadedmetadata', onLoaded, { once: true });
+      video.addEventListener('error', onError, { once: true });
+    });
+
+    const target = computeVideoCompressionTarget({
+      width: video.videoWidth,
+      height: video.videoHeight,
+      durationSec: video.duration,
+      sourceBytes: file.size,
+    });
+    if (!target.shouldCompress) {
+      cleanup();
+      return fallback;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof canvas.captureStream !== 'function') {
+      cleanup();
+      return fallback;
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    canvasStream = canvas.captureStream(target.fps);
+    const videoTracks = canvasStream.getVideoTracks();
+    if (videoTracks.length === 0) {
+      cleanup();
+      return fallback;
+    }
+
+    const allTracks: MediaStreamTrack[] = [...videoTracks];
+    const extendedVideo = video as HTMLVideoElement & {
+      mozHasAudio?: boolean;
+      webkitAudioDecodedByteCount?: number;
+      audioTracks?: { length: number };
+    };
+    const likelyHasAudio =
+      Boolean(extendedVideo.mozHasAudio) ||
+      (typeof extendedVideo.webkitAudioDecodedByteCount === 'number' &&
+        extendedVideo.webkitAudioDecodedByteCount > 0) ||
+      Boolean(extendedVideo.audioTracks && extendedVideo.audioTracks.length > 0);
+
+    // Route audio silently through Web Audio so the phone does not play out loud during compression
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtxCtor) {
+      try {
+        audioCtx = new AudioCtxCtor();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume().catch(() => {});
+        }
+        const sourceNode = audioCtx.createMediaElementSource(video);
+        const destNode = audioCtx.createMediaStreamDestination();
+        sourceNode.connect(destNode);
+        const audioTracks = destNode.stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          allTracks.push(...audioTracks);
+        }
+      } catch {
+        if (likelyHasAudio) {
+          cleanup();
+          return fallback;
+        }
+      }
+    } else if (likelyHasAudio) {
+      cleanup();
+      return fallback;
+    }
+
+    // Never strip sound from a clip that appears to have audio
+    const capturedAudioCount = allTracks.filter((t) => t.kind === 'audio').length;
+    if (likelyHasAudio && capturedAudioCount === 0) {
+      cleanup();
+      return fallback;
+    }
+
+    combinedStream = new MediaStream(allTracks);
+    const recorder = new MediaRecorder(combinedStream, {
+      mimeType: chosenMime,
+      videoBitsPerSecond: target.videoBitsPerSecond,
+      audioBitsPerSecond: target.audioBitsPerSecond,
+    });
+
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        chunks.push(event.data);
+      }
+    };
+
+    const drawFrame = () => {
+      if (cancelled) return;
+      ctx.drawImage(video, 0, 0, target.width, target.height);
+    };
+
+    const resultBlob = await new Promise<Blob | null>((resolve) => {
+      let finished = false;
+      const finish = (blob: Blob | null) => {
+        if (finished) return;
+        finished = true;
+        resolve(blob);
+      };
+
+      const maxWaitMs = Math.max(15_000, Math.round(video.duration * 1800) + 10_000);
+      timeoutId = window.setTimeout(() => {
+        try {
+          if (recorder.state !== 'inactive') recorder.stop();
+        } catch {
+          // ignore
+        }
+        finish(null);
+      }, maxWaitMs);
+
+      recorder.onerror = () => finish(null);
+      recorder.onstop = () => {
+        const baseMime = chosenMime.split(';')[0] || 'video/mp4';
+        if (chunks.length === 0) {
+          finish(null);
+          return;
+        }
+        finish(new Blob(chunks, { type: baseMime }));
+      };
+
+      const pumpFrames = () => {
+        if (cancelled || video.ended) return;
+        drawFrame();
+        const rvfc = (
+          video as HTMLVideoElement & {
+            requestVideoFrameCallback?: (cb: () => void) => number;
+          }
+        ).requestVideoFrameCallback;
+        if (typeof rvfc === 'function') {
+          rvfc.call(video, pumpFrames);
+        } else {
+          rafId = window.requestAnimationFrame(pumpFrames);
+        }
+      };
+
+      video.addEventListener(
+        'ended',
+        () => {
+          drawFrame();
+          window.setTimeout(() => {
+            try {
+              if (recorder.state !== 'inactive') recorder.stop();
+            } catch {
+              finish(null);
+            }
+          }, 120);
+        },
+        { once: true },
+      );
+
+      video.addEventListener('error', () => finish(null), { once: true });
+
+      try {
+        video.currentTime = 0;
+        recorder.start(250);
+        drawFrame();
+        pumpFrames();
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            try {
+              if (recorder.state !== 'inactive') recorder.stop();
+            } catch {
+              // ignore
+            }
+            finish(null);
+          });
+        }
+      } catch {
+        finish(null);
+      }
+    });
+
+    cleanup();
+
+    if (!resultBlob || !shouldUseCompressedVideo(file.size, resultBlob.size)) {
+      return fallback;
+    }
+
+    return {
+      blob: resultBlob,
+      compressed: true,
+      mimeType: resultBlob.type || chosenMime.split(';')[0] || 'video/mp4',
+    };
+  } catch {
+    cleanup();
+    return fallback;
+  }
+}
+
 export async function uploadChatVideoToStorage(params: {
   file: File | Blob;
   docId?: string;
@@ -696,9 +992,18 @@ export async function uploadChatVideoToStorage(params: {
   if (!params.file || params.file.size === 0) {
     throw new Error('Selected video appears empty. Please try another clip.');
   }
-  const maxBytes = 50 * 1024 * 1024;
-  if (params.file.size > maxBytes) {
+  const maxRawInputBytes = 80 * 1024 * 1024;
+  if (params.file.size > maxRawInputBytes) {
     const sizeMb = (params.file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`Video is ${sizeMb} MB (max 80 MB). Please choose or trim a slightly shorter clip.`);
+  }
+
+  // Smart high-quality compression before uploading (reduces size without dropping clarity)
+  const optimized = await compressVideoFileIfBeneficial(params.file);
+  const uploadFile = optimized.blob;
+  const maxBytes = 50 * 1024 * 1024;
+  if (uploadFile.size > maxBytes) {
+    const sizeMb = (uploadFile.size / (1024 * 1024)).toFixed(1);
     throw new Error(`Video is ${sizeMb} MB (max 50 MB). Please choose or trim a slightly shorter clip.`);
   }
 
@@ -709,8 +1014,13 @@ export async function uploadChatVideoToStorage(params: {
 
   const rawName =
     params.file instanceof File && params.file.name ? params.file.name.trim() : '';
+  const compressedExt = optimized.mimeType.includes('webm') ? '.webm' : '.mp4';
   const hasVideoExt = /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(rawName);
-  const uploadFilename = hasVideoExt ? rawName : `${safeId}.mp4`;
+  const uploadFilename = optimized.compressed
+    ? `${safeId}${compressedExt}`
+    : hasVideoExt
+      ? rawName
+      : `${safeId}.mp4`;
 
   const requestSignTicket = async (forceRefresh: boolean) => {
     if (forceRefresh) {
@@ -777,7 +1087,7 @@ export async function uploadChatVideoToStorage(params: {
     signPayload.uploadUrl.startsWith('https://api.cloudinary.com/')
   ) {
     const formData = new FormData();
-    formData.append('file', params.file, uploadFilename);
+    formData.append('file', uploadFile, uploadFilename);
     formData.append('api_key', signPayload.apiKey);
     formData.append('timestamp', String(signPayload.timestamp ?? ''));
     formData.append('public_id', signPayload.publicId);
@@ -792,7 +1102,7 @@ export async function uploadChatVideoToStorage(params: {
       });
     } catch {
       // If direct upload fails on mobile browser for small clips, try server proxy fallback below
-      if (params.file.size > 3 * 1024 * 1024) {
+      if (uploadFile.size > 3 * 1024 * 1024) {
         throw new Error('Video upload failed or lost connection. Please try again.');
       }
       cloudRes = null;
@@ -816,7 +1126,7 @@ export async function uploadChatVideoToStorage(params: {
         };
       }
 
-      if (params.file.size > 3 * 1024 * 1024) {
+      if (uploadFile.size > 3 * 1024 * 1024) {
         const providerMsg =
           typeof cloudJson?.error?.message === 'string'
             ? cloudJson.error.message.trim().slice(0, 180)
@@ -831,10 +1141,10 @@ export async function uploadChatVideoToStorage(params: {
   }
 
   // Fallback for older servers without sign-video-upload (clips <= 3 MB only)
-  if (params.file.size > 3 * 1024 * 1024) {
+  if (uploadFile.size > 3 * 1024 * 1024) {
     throw new Error('Direct video upload is not available on this server yet. Redeploy to enable videos up to 50 MB.');
   }
-  const rawDataUrl = await blobToPreviewDataUrl(params.file);
+  const rawDataUrl = await blobToPreviewDataUrl(uploadFile);
   const response = await fetch('/api/upload', {
     method: 'POST',
     headers: {

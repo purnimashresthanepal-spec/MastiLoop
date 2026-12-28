@@ -230,3 +230,123 @@ export function formatStorageUploadError(error: unknown, projectId = 'your-fireb
   if (rawMessage) return rawMessage;
   return 'Could not upload your photo right now. Please try again.';
 }
+
+export const VIDEO_COMPRESSION_LIMITS = {
+  MAX_OUTPUT_BYTES: 50 * 1024 * 1024, // Matches MAX_DIRECT_VIDEO_BYTES
+  SKIP_BELOW_BYTES: 3.5 * 1024 * 1024, // Already compact clips don't need re-encoding
+  MAX_DURATION_SEC: 120, // Avoid long realtime waits on mobile browsers
+  MAX_LONG_SIDE: 1280, // Crisp HD ceiling (1280x720 / 720x1280) preserving orientation
+  TARGET_FPS: 30,
+  AUDIO_BPS: 128_000,
+  MIN_SAVINGS_RATIO: 0.12, // Keep compressed output only if at least 12% smaller
+} as const;
+
+export interface VideoCompressionTarget {
+  shouldCompress: boolean;
+  width: number;
+  height: number;
+  videoBitsPerSecond: number;
+  audioBitsPerSecond: number;
+  fps: number;
+}
+
+function roundEven(value: number): number {
+  const rounded = Math.max(2, Math.round(value));
+  return rounded % 2 === 0 ? rounded : rounded - 1;
+}
+
+export function computeVideoCompressionTarget(params: {
+  width: number;
+  height: number;
+  durationSec: number;
+  sourceBytes: number;
+  maxDimension?: number;
+}): VideoCompressionTarget {
+  const maxDim = Math.max(360, params.maxDimension ?? VIDEO_COMPRESSION_LIMITS.MAX_LONG_SIDE);
+  const rawW = Math.max(2, Math.round(params.width || 0));
+  const rawH = Math.max(2, Math.round(params.height || 0));
+  const duration = Number.isFinite(params.durationSec) && params.durationSec > 0 ? params.durationSec : 0;
+  const sourceBytes = Number.isFinite(params.sourceBytes) && params.sourceBytes > 0 ? params.sourceBytes : 0;
+
+  if (duration <= 0 || duration > VIDEO_COMPRESSION_LIMITS.MAX_DURATION_SEC || sourceBytes <= 0) {
+    return {
+      shouldCompress: false,
+      width: roundEven(rawW),
+      height: roundEven(rawH),
+      videoBitsPerSecond: 0,
+      audioBitsPerSecond: VIDEO_COMPRESSION_LIMITS.AUDIO_BPS,
+      fps: VIDEO_COMPRESSION_LIMITS.TARGET_FPS,
+    };
+  }
+
+  const maxSide = Math.max(rawW, rawH);
+  const scale = maxSide > maxDim ? maxDim / maxSide : 1;
+  const targetW = roundEven(rawW * scale);
+  const targetH = roundEven(rawH * scale);
+
+  const sourceBps = (sourceBytes * 8) / duration;
+  const isSmallAndCrisp =
+    sourceBytes <= VIDEO_COMPRESSION_LIMITS.SKIP_BELOW_BYTES &&
+    maxSide <= maxDim &&
+    sourceBps <= 3_800_000;
+
+  if (isSmallAndCrisp) {
+    return {
+      shouldCompress: false,
+      width: targetW,
+      height: targetH,
+      videoBitsPerSecond: 0,
+      audioBitsPerSecond: VIDEO_COMPRESSION_LIMITS.AUDIO_BPS,
+      fps: VIDEO_COMPRESSION_LIMITS.TARGET_FPS,
+    };
+  }
+
+  // Perceptually crisp bitrate scaled by output pixels (~3.8 Mbps @ 1080p, ~2.0 Mbps @ 720p)
+  const pixels = targetW * targetH;
+  const ref1080pPixels = 1920 * 1080;
+  const idealBps = Math.round(Math.max(1_100_000, Math.min(4_500_000, (pixels / ref1080pPixels) * 4_200_000)));
+  // Never exceed 78% of source bitrate so we don't bloat an already efficient recording
+  const cappedBps = Math.min(idealBps, Math.max(900_000, Math.round(sourceBps * 0.78)));
+
+  return {
+    shouldCompress: true,
+    width: targetW,
+    height: targetH,
+    videoBitsPerSecond: cappedBps,
+    audioBitsPerSecond: VIDEO_COMPRESSION_LIMITS.AUDIO_BPS,
+    fps: VIDEO_COMPRESSION_LIMITS.TARGET_FPS,
+  };
+}
+
+const PREFERRED_VIDEO_MIMES = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a.40.2',
+  'video/mp4',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+] as const;
+
+export function pickSupportedVideoRecorderMime(
+  isTypeSupported: (mime: string) => boolean,
+): string | null {
+  for (const mime of PREFERRED_VIDEO_MIMES) {
+    try {
+      if (isTypeSupported(mime)) return mime;
+    } catch {
+      // Ignore browser quirks
+    }
+  }
+  return null;
+}
+
+export function shouldUseCompressedVideo(
+  originalBytes: number,
+  compressedBytes: number,
+  minSavingsRatio = VIDEO_COMPRESSION_LIMITS.MIN_SAVINGS_RATIO,
+): boolean {
+  if (!Number.isFinite(originalBytes) || originalBytes <= 0) return false;
+  if (!Number.isFinite(compressedBytes) || compressedBytes <= 0) return false;
+  return compressedBytes <= originalBytes * (1 - minSavingsRatio);
+}
+
