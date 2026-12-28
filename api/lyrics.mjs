@@ -169,8 +169,8 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const rawTitle = cleanTrackQuery(req.query?.title || '');
-  const rawArtist = cleanTrackQuery(req.query?.artist || '');
+  const rawTitle = cleanTrackQuery(String(req.query?.title || '').slice(0, 160));
+  const rawArtist = cleanTrackQuery(String(req.query?.artist || '').slice(0, 160));
   if (!rawTitle) {
     return res.status(400).json({ error: 'Song title is required.' });
   }

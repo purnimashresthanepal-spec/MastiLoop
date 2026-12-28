@@ -320,8 +320,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const bgCls = dark ? 'bg-[#0B0C11] text-white' : 'bg-[#F4F6FB] text-slate-900';
-  const railCls = dark ? 'border-white/10 bg-[#11121A]' : 'border-slate-200 bg-white';
-  const topCls = dark ? 'border-white/10 bg-[#11121A]/95' : 'border-slate-200 bg-white/95';
+  const railCls = dark
+    ? 'border-white/10 bg-[#11121A] text-white'
+    : 'keep-light-surface border-slate-200 bg-white text-slate-900';
+  const topCls = dark
+    ? 'border-white/10 bg-[#11121A]/95 text-white'
+    : 'keep-light-surface border-slate-200 bg-white/95 text-slate-900';
   const mutedCls = dark ? 'text-slate-400' : 'text-slate-600';
 
   if (!authReady || checkingRole) {

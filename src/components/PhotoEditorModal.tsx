@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PostVisibility } from '../types';
+import { auth } from '../firebase';
 import type { ProcessedImageResult } from '../services/storageMediaService';
 import {
   AI_PROMPT_SUGGESTIONS,
@@ -506,9 +507,17 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
     setAiError(null);
     setAiSummary(null);
     try {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      if (!idToken) {
+        setAiError('Please sign in with a verified account to use AI editing.');
+        return;
+      }
       const response = await fetch('/api/photo-ai', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           imageDataUrl: sourceImage.previewDataUrl,
           prompt: aiPrompt.trim() || undefined,

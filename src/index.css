@@ -103,7 +103,7 @@
   .bg-\[\#F8F7FC\]\/80 {
     background-color: #0f0d18 !important;
   }
-  .bg-white:not(.keep-light-surface):not(.text-\[\#151122\]):not(.text-\[\#16121F\]):not(.text-\[\#181524\]):not(.text-\[\#111827\]):not(.text-black):not(.text-slate-950):not(.text-slate-900):not(.text-zinc-900):not(.text-neutral-900):not(.text-gray-900),
+  .bg-white:not(:where(.keep-light-surface, .text-\[\#151122\], .text-\[\#16121F\], .text-\[\#181524\], .text-\[\#111827\], .text-black, .text-slate-950, .text-slate-900, .text-zinc-900, .text-neutral-900, .text-gray-900)),
   .lg\:bg-white:not(.keep-light-surface) {
     background-color: #181524 !important;
   }

@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { verifyFirebaseIdToken } from './mediaUploadCore.mjs';
 
 const VALID_FILTERS = [
   'original',
@@ -24,6 +25,27 @@ const VALID_MUSIC_IDS = [
   'peaceful-flute',
 ];
 
+const PHOTO_AI_WINDOW_MS = 10 * 60 * 1000;
+const PHOTO_AI_MAX_PER_WINDOW = 15;
+const photoAiRateMap = new Map();
+
+function checkPhotoAiRateLimit(uid, nowMs = Date.now()) {
+  const prev = photoAiRateMap.get(uid);
+  const recent = Array.isArray(prev) ? prev.filter((ts) => nowMs - ts < PHOTO_AI_WINDOW_MS) : [];
+  if (recent.length >= PHOTO_AI_MAX_PER_WINDOW) {
+    photoAiRateMap.set(uid, recent);
+    return false;
+  }
+  recent.push(nowMs);
+  photoAiRateMap.set(uid, recent);
+  if (photoAiRateMap.size > 500) {
+    for (const [k, list] of photoAiRateMap.entries()) {
+      if (!list.some((ts) => nowMs - ts < PHOTO_AI_WINDOW_MS)) photoAiRateMap.delete(k);
+    }
+  }
+  return true;
+}
+
 function clampNum(value, min, max, fallback) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -43,11 +65,44 @@ function parseDataUrl(dataUrl) {
 
 /**
  * Shared server-side handler for multimodal photo enhancement recipes via Gemini.
- * @param {{ method?: string, body?: Record<string, unknown>, env?: Record<string, string | undefined> }} params
+ * Requires a verified Firebase Auth ID token so anonymous callers cannot spend API quota.
+ * @param {{
+ *   method?: string,
+ *   headers?: Record<string, string | string[] | undefined>,
+ *   body?: Record<string, unknown>,
+ *   env?: Record<string, string | undefined>,
+ *   firebaseApiKey?: string,
+ *   fetchImpl?: typeof fetch,
+ * }} params
  */
-export async function handlePhotoAiRequest({ method, body = {}, env = process.env }) {
+export async function handlePhotoAiRequest({
+  method,
+  headers = {},
+  body = {},
+  env = process.env,
+  firebaseApiKey,
+  fetchImpl = fetch,
+}) {
   if (method !== 'POST') {
     return { status: 405, json: { error: 'Method not allowed.' } };
+  }
+
+  const rawAuth = headers.authorization ?? headers.Authorization ?? '';
+  const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : String(rawAuth || '');
+  const authCheck = await verifyFirebaseIdToken(authHeader, firebaseApiKey, fetchImpl);
+  if (!authCheck.ok) {
+    const authError = String(authCheck.error || 'Please sign in to use AI photo editing.').replace(
+      /uploading photos or videos/gi,
+      'using AI photo editing',
+    );
+    return { status: authCheck.status, json: { error: authError } };
+  }
+
+  if (!checkPhotoAiRateLimit(authCheck.uid)) {
+    return {
+      status: 429,
+      json: { error: 'Too many AI edits right now. Please wait a few minutes and try again.' },
+    };
   }
 
   const apiKey = String(env.GEMINI_API_KEY || '').trim();

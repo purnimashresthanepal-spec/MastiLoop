@@ -1,6 +1,28 @@
+import fs from 'node:fs';
 import { handlePhotoAiRequest } from '../src/server/photoAiCore.mjs';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+let cachedFirebaseApiKey;
+
+function resolveFirebaseApiKey() {
+  if (cachedFirebaseApiKey !== undefined) return cachedFirebaseApiKey;
+  const fromEnv = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+  if (fromEnv) {
+    cachedFirebaseApiKey = fromEnv;
+    return cachedFirebaseApiKey;
+  }
+  try {
+    const raw = fs.readFileSync(
+      new URL('../firebase-applet-config.json', import.meta.url),
+      'utf8',
+    );
+    const parsed = JSON.parse(raw);
+    cachedFirebaseApiKey = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  } catch {
+    cachedFirebaseApiKey = '';
+  }
+  return cachedFirebaseApiKey;
+}
 
 async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') {
@@ -46,8 +68,10 @@ export default async function handler(req, res) {
   try {
     const result = await handlePhotoAiRequest({
       method: req.method,
+      headers: req.headers,
       body,
       env: process.env,
+      firebaseApiKey: resolveFirebaseApiKey(),
     });
     res.statusCode = result.status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

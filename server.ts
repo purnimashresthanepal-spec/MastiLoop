@@ -69,6 +69,16 @@ function isValidChannelId(value: unknown): value is string {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()',
+    );
+    next();
+  });
 
   let firebaseApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
   let firebaseProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
@@ -123,10 +133,13 @@ async function startServer() {
     try {
       const result = await handlePhotoAiRequest({
         method: req.method,
+        headers: req.headers,
         body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
         env: process.env,
+        firebaseApiKey,
       });
-      res.status(result.status).json(result.json);
+      const status = typeof result.status === 'number' ? result.status : 200;
+      res.status(status).json(result.json);
     } catch {
       res.status(500).json({ error: 'Could not run AI editing right now.' });
     }
@@ -329,7 +342,16 @@ async function startServer() {
         }
 
         const pInput = (msg.participant ?? {}) as Record<string, unknown>;
-        const isHost = Boolean(pInput.isHost);
+        const existingChannel = channels.get(channelId);
+        const existingMember = existingChannel?.get(meta.clientId);
+        const hasOtherHost = existingChannel
+          ? Array.from(existingChannel.values()).some(
+              (m) => m.isHost && m.id !== meta.clientId,
+            )
+          : false;
+        const isHost = existingMember
+          ? existingMember.isHost
+          : Boolean(pInput.isHost && !hasOtherHost);
 
         if (pausedChannels.has(channelId) && !isHost) {
           sendJson(ws, {
@@ -357,6 +379,9 @@ async function startServer() {
           return;
         }
 
+        const effectiveHost =
+          existingMember?.isHost || (!hasOtherHost && (members.size === 0 || isHost));
+
         const record: CallParticipantRecord = {
           id: meta.clientId,
           name: sanitizeText(pInput.name, 'Guest', 32),
@@ -365,7 +390,7 @@ async function startServer() {
           audioEnabled: Boolean(pInput.audioEnabled),
           videoEnabled: Boolean(pInput.videoEnabled),
           handRaised: Boolean(pInput.handRaised),
-          isHost,
+          isHost: effectiveHost,
         };
 
         members.set(meta.clientId, record);
@@ -483,6 +508,13 @@ async function startServer() {
         const members = channels.get(channelId);
         const actor = members?.get(meta.clientId);
         if (!members || !actor) return;
+        if (!actor.isHost) {
+          sendJson(ws, {
+            type: 'call:error',
+            message: 'Only the room host can moderate this call.',
+          });
+          return;
+        }
 
         const action = msg.action;
         const targetId = typeof msg.targetId === 'string' ? msg.targetId : undefined;
