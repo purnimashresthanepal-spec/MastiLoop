@@ -5,42 +5,30 @@ import {
   Copy,
   Dices,
   Disc3,
-  Music2,
-  Pause,
-  Play,
   Plus,
   RotateCcw,
   Trash2,
-  Volume2,
-  Zap,
 } from 'lucide-react';
 import {
   MAX_WHEEL_ITEMS,
-  PARTY_SOUNDS,
-  VIBE_TRACKS,
   WHEEL_DECKS,
   computeWheelTargetRotation,
   flipCoinResult,
   getDailyVibeFortune,
   parseCustomWheelEntry,
   rollDiceValues,
-  type PartySoundId,
-  type VibeTrackId,
   type WheelDeckId,
 } from '../utils/entertainmentLogic';
 import {
   playCoinFlipSound,
   playDiceRattleSound,
-  playPartySound,
   playWheelTickSound,
-  startVibeTrackLoop,
-  type VibeLoopHandle,
 } from '../utils/partyAudio';
 import { playGameWinSound, triggerHaptic } from '../utils/soundEffects';
 import { RealisticCoin, RealisticDie } from './fun/RealisticPartyPieces';
 import { RealisticSpinWheel } from './fun/RealisticSpinWheel';
 
-type FunSubTab = 'wheel' | 'soundboard' | 'lounge' | 'dice';
+type FunSubTab = 'wheel' | 'dice';
 
 const CUSTOM_WHEEL_STORAGE_KEY = 'mastiloop_custom_wheel_items_v1';
 
@@ -79,15 +67,6 @@ export const EntertainmentHub: React.FC<EntertainmentHubProps> = ({ userName = '
   const flapperResetRef = useRef<number | null>(null);
   const lastPegIndexRef = useRef<number | null>(null);
   const lightTimerRef = useRef<number | null>(null);
-
-  // Soundboard state
-  const [activePadId, setActivePadId] = useState<PartySoundId | null>(null);
-  const padResetRef = useRef<number | null>(null);
-
-  // Vibe Lounge state
-  const [playingTrackId, setPlayingTrackId] = useState<VibeTrackId | null>(null);
-  const [loungeVolume, setLoungeVolume] = useState(0.55);
-  const loopHandleRef = useRef<VibeLoopHandle | null>(null);
 
   // Dice & Coin state
   const [diceCount, setDiceCount] = useState<1 | 2>(2);
@@ -133,9 +112,6 @@ export const EntertainmentHub: React.FC<EntertainmentHubProps> = ({ userName = '
       if (spinRafRef.current !== null) window.cancelAnimationFrame(spinRafRef.current);
       if (flapperResetRef.current !== null) window.clearTimeout(flapperResetRef.current);
       if (lightTimerRef.current !== null) window.clearInterval(lightTimerRef.current);
-      if (padResetRef.current !== null) window.clearTimeout(padResetRef.current);
-      loopHandleRef.current?.stop();
-      loopHandleRef.current = null;
     };
   }, []);
 
@@ -213,31 +189,6 @@ export const EntertainmentHub: React.FC<EntertainmentHubProps> = ({ userName = '
     triggerHaptic('light');
   };
 
-  const handleTriggerSoundPad = (id: PartySoundId) => {
-    playPartySound(id);
-    setActivePadId(id);
-    if (padResetRef.current !== null) window.clearTimeout(padResetRef.current);
-    padResetRef.current = window.setTimeout(() => setActivePadId(null), 280);
-  };
-
-  const handleToggleTrack = (trackId: VibeTrackId) => {
-    if (playingTrackId === trackId) {
-      loopHandleRef.current?.stop();
-      loopHandleRef.current = null;
-      setPlayingTrackId(null);
-      return;
-    }
-    loopHandleRef.current?.stop();
-    loopHandleRef.current = startVibeTrackLoop(trackId, loungeVolume);
-    setPlayingTrackId(trackId);
-    triggerHaptic('light');
-  };
-
-  const handleVolumeChange = (next: number) => {
-    setLoungeVolume(next);
-    loopHandleRef.current?.setVolume(next);
-  };
-
   const handleRollDice = () => {
     if (diceRolling) return;
     setDiceRolling(true);
@@ -269,8 +220,6 @@ export const EntertainmentHub: React.FC<EntertainmentHubProps> = ({ userName = '
         {(
           [
             { id: 'wheel', label: 'Spin Wheel', icon: Disc3 },
-            { id: 'soundboard', label: 'Soundboard', icon: Zap },
-            { id: 'lounge', label: 'Vibe Lounge', icon: Music2 },
             { id: 'dice', label: 'Dice & Fortune', icon: Dices },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
@@ -431,134 +380,7 @@ export const EntertainmentHub: React.FC<EntertainmentHubProps> = ({ userName = '
         </section>
       )}
 
-      {/* 2. PARTY SOUNDBOARD */}
-      {subTab === 'soundboard' && (
-        <section className="rounded-[24px] border border-[#E7E3F3] bg-white p-5 sm:p-6 space-y-5">
-          <div>
-            <h2 className="font-display text-xl font-semibold text-[#201C2B]">
-              Party Soundboard
-            </h2>
-            <p className="mt-1 text-sm text-[#716D7D]">
-              Instant sound effects for jokes, reveals, and hype moments — works offline too.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {PARTY_SOUNDS.map((pad) => {
-              const active = activePadId === pad.id;
-              return (
-                <button
-                  key={pad.id}
-                  type="button"
-                  onClick={() => handleTriggerSoundPad(pad.id)}
-                  className={`relative flex min-h-[96px] flex-col items-start justify-between overflow-hidden rounded-2xl border border-[#E7E3F3] bg-[#FAF9FE] p-4 text-left transition-all hover:bg-[#F3F0FF] active:scale-95 ${
-                    active ? 'scale-[0.97] ring-2 ring-[#6C4CF1]' : 'hover:-translate-y-0.5'
-                  }`}
-                  style={active ? { borderColor: pad.accent } : undefined}
-                >
-                  <span
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-sm"
-                    style={{ backgroundColor: pad.accent }}
-                  >
-                    <Volume2 className="h-4 w-4" aria-hidden="true" />
-                  </span>
-                  <div className="mt-3">
-                    <p className="text-sm font-bold text-[#201C2B]">{pad.label}</p>
-                    <p className="text-xs font-medium text-[#524E5E]">{pad.hint}</p>
-                  </div>
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-x-0 bottom-0 h-1"
-                    style={{ backgroundColor: pad.accent, opacity: active ? 1 : 0.72 }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 3. VIBE LOUNGE (Ambient Music Player) */}
-      {subTab === 'lounge' && (
-        <section className="rounded-[24px] border border-[#E7E3F3] bg-white p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#201C2B]">
-                Vibe Lounge
-              </h2>
-              <p className="mt-1 text-sm text-[#716D7D]">
-                Continuous chill loops you can play in the background while chatting or editing photos.
-              </p>
-            </div>
-            <label className="flex items-center gap-2.5 text-xs font-semibold text-[#524E5E]">
-              <Volume2 className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-              <input
-                type="range"
-                min="0.05"
-                max="1"
-                step="0.05"
-                value={loungeVolume}
-                onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                aria-label="Vibe Lounge volume"
-                className="w-28 accent-[#6C4CF1]"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {VIBE_TRACKS.map((track) => {
-              const isPlaying = playingTrackId === track.id;
-              return (
-                <button
-                  key={track.id}
-                  type="button"
-                  onClick={() => handleToggleTrack(track.id)}
-                  className={`flex items-center justify-between gap-4 rounded-2xl border p-4 text-left transition-colors ${
-                    isPlaying
-                      ? 'border-[#6C4CF1] bg-[#F3F0FF]'
-                      : 'border-[#E7E3F3] bg-[#FAF9FE] hover:bg-[#F3F0FF]/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <span
-                      className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-white shadow-sm ${track.gradient}`}
-                    >
-                      {isPlaying ? (
-                        <Pause className="h-5 w-5" aria-hidden="true" />
-                      ) : (
-                        <Play className="h-5 w-5" aria-hidden="true" />
-                      )}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate font-display text-base font-semibold text-[#201C2B]">
-                        {track.title}
-                      </p>
-                      <p className="truncate text-xs text-[#716D7D]">
-                        {track.mood} · {track.bpm} BPM
-                      </p>
-                    </div>
-                  </div>
-                  {isPlaying && (
-                    <div className="flex h-6 items-end gap-1 pr-1" aria-hidden="true">
-                      <span className="fun-eq-bar h-full w-1 rounded-full bg-[#6C4CF1]" />
-                      <span
-                        className="fun-eq-bar h-full w-1 rounded-full bg-[#22C7B8]"
-                        style={{ animationDelay: '0.18s' }}
-                      />
-                      <span
-                        className="fun-eq-bar h-full w-1 rounded-full bg-[#FF6B70]"
-                        style={{ animationDelay: '0.36s' }}
-                      />
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 4. DICE, COIN & DAILY VIBE FORTUNE */}
+      {/* 2. DICE, COIN & DAILY VIBE FORTUNE */}
       {subTab === 'dice' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Dice & Coin Card */}

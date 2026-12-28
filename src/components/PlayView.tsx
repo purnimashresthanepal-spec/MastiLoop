@@ -429,7 +429,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           <p className="mt-1 text-[15px] text-[#716D7D]">
             {playSection === 'games'
               ? 'Select one or multiple friends for animated games — or jump in solo anytime.'
-              : 'Spin the wheel, drop party sound effects, vibe to chill beats, and roll dice together.'}
+              : 'Spin the wheel, roll dice, flip a coin, and check your daily fortune together.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
