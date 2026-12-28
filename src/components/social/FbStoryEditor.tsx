@@ -106,6 +106,7 @@ import {
   extractMentionUsernames,
   toggleMentionInCaption,
 } from '../../utils/notificationLogic';
+import { formatFirebaseErrorMessage } from '../../utils/profileSyncLogic';
 
 type StoryTool =
   | 'music'
@@ -1368,7 +1369,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
       });
     } catch (error) {
       setShareError(
-        error instanceof Error ? error.message : 'Unable to share right now. Please try again.',
+        formatFirebaseErrorMessage(error, 'Unable to share right now. Please try again.'),
       );
     } finally {
       setSharing(false);

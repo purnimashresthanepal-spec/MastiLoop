@@ -900,7 +900,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         URL.revokeObjectURL(snapped.previewUrl);
         setVideoReadFailed(true);
         setUploadError(
-          `Could not read this video (${snapped.readError}). It may be cloud-only in your gallery. Save it to phone storage or tap "Choose from Files".`,
+          'This video could not be opened from your gallery. Save it to phone storage or tap "Choose from Files".',
         );
         return;
       }

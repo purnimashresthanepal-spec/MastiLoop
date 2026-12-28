@@ -148,7 +148,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
       data-testid="notifications-full-page"
     >
       {/* Full-page Sticky Header */}
-      <header className="sticky top-0 z-10 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-md pt-[env(safe-area-inset-top)]">
+      <header className="sticky top-0 z-10 bg-[#F8F7FC] pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex h-14 max-w-2xl items-center justify-between gap-3 px-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -229,13 +229,13 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#E7E3F3] bg-white sm:my-4 sm:overflow-hidden sm:rounded-[22px] sm:border sm:border-[#E7E3F3]">
+            <div className="space-y-3 py-1 sm:py-2">
               {groupedSections.map((section) => (
-                <section key={section.label} aria-label={section.label}>
-                  <h3 className="bg-[#FAF9FE] px-4 py-2 text-[12px] font-bold uppercase tracking-wider text-[#716D7D] sm:px-5">
+                <section key={section.label} aria-label={section.label} className="space-y-0.5">
+                  <h3 className="px-4 pb-1 pt-2 text-[12.5px] font-semibold text-[#524E5E] sm:px-5">
                     {section.label}
                   </h3>
-                  <div className="divide-y divide-[#F1EEF8]">
+                  <div className="space-y-0.5 px-2 sm:px-3">
                     {section.items.map((notif) => {
                       const badge = renderBadge(notif.type);
                       const copy = formatNotificationCopy(notif);
@@ -256,10 +256,10 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                               onOpenNotification(notif);
                             }
                           }}
-                          className={`group flex min-h-[68px] items-start gap-3.5 px-4 py-3.5 cursor-pointer transition sm:px-5 ${
+                          className={`group flex min-h-[60px] items-start gap-3 rounded-2xl px-2.5 py-2.5 cursor-pointer transition sm:px-3 ${
                             notif.read
                               ? 'hover:bg-[#FAF9FE]'
-                              : 'bg-[#F3F0FF]/55 hover:bg-[#F3F0FF]/80'
+                              : 'bg-[#F3F0FF]/60 hover:bg-[#F3F0FF]/80'
                           }`}
                         >
                           {/* Avatar + type badge */}
@@ -273,7 +273,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                               alt={notif.actorName}
                             />
                             <span
-                              className={`absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full ${badge.bg} border-2 border-white shadow-sm`}
+                              className={`absolute -bottom-0.5 -right-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full ${badge.bg} shadow-sm`}
                             >
                               {badge.icon}
                             </span>
@@ -281,17 +281,17 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
                           {/* Text body */}
                           <div className="min-w-0 flex-1">
-                            <p className="text-[14px] leading-snug text-[#201C2B]">
-                              <span className="font-bold">{notif.actorName}</span>{' '}
+                            <p className="text-[13.5px] leading-snug text-[#201C2B]">
+                              <span className="font-semibold">{notif.actorName}</span>{' '}
                               <span className="font-normal text-[#524E5E]">{copy.actionText}</span>
                             </p>
                             {copy.detail && (
-                              <p className="mt-0.5 line-clamp-2 text-[12.5px] text-[#716D7D]">
+                              <p className="mt-0.5 line-clamp-2 text-[12px] text-[#716D7D]">
                                 {copy.detail}
                               </p>
                             )}
                             <p
-                              className={`mt-1 text-[11.5px] font-semibold ${
+                              className={`mt-0.5 text-[11px] font-medium ${
                                 notif.read ? 'text-[#716D7D]' : 'text-[#6C4CF1]'
                               }`}
                             >
@@ -301,20 +301,20 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                             {/* Inline Friend Request actions */}
                             {pendingRequestId && onAcceptFriendRequest && onRejectFriendRequest && (
                               <div
-                                className="mt-2.5 flex items-center gap-2"
+                                className="mt-2 flex items-center gap-2"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button
                                   type="button"
                                   onClick={() => onAcceptFriendRequest(pendingRequestId, notif)}
-                                  className="min-h-[36px] rounded-xl bg-[#6C4CF1] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#5738DB] active:scale-[0.98] transition cursor-pointer"
+                                  className="min-h-[34px] rounded-full bg-[#6C4CF1] px-4 py-1 text-[12px] font-semibold text-white hover:bg-[#5738DB] active:scale-[0.98] transition cursor-pointer"
                                 >
                                   Confirm
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => onRejectFriendRequest(pendingRequestId, notif)}
-                                  className="min-h-[36px] rounded-xl bg-[#F1EEF8] px-4 py-1.5 text-[12.5px] font-semibold text-[#524E5E] hover:bg-[#E8E2FF] active:scale-[0.98] transition cursor-pointer"
+                                  className="min-h-[34px] rounded-full bg-[#F1EEF8] px-4 py-1 text-[12px] font-semibold text-[#524E5E] hover:bg-[#E8E2FF] active:scale-[0.98] transition cursor-pointer"
                                 >
                                   Delete
                                 </button>
@@ -323,23 +323,23 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                           </div>
 
                           {/* Preview thumbnail + unread dot + delete */}
-                          <div className="flex shrink-0 items-center gap-2.5">
+                          <div className="flex shrink-0 items-center gap-2">
                             {notif.targetPreviewUrl && (
                               <img
                                 src={notif.targetPreviewUrl}
                                 alt=""
-                                className="h-12 w-12 rounded-xl border border-[#E7E3F3] object-cover"
+                                className="h-11 w-11 rounded-xl object-cover"
                                 loading="lazy"
                               />
                             )}
-                            <div className="flex flex-col items-center justify-center gap-2">
+                            <div className="flex flex-col items-center justify-center gap-1.5">
                               {!notif.read ? (
                                 <span
-                                  className="h-2.5 w-2.5 rounded-full bg-[#6C4CF1]"
+                                  className="h-2 w-2 rounded-full bg-[#6C4CF1]"
                                   aria-label="Unread"
                                 />
                               ) : (
-                                <span className="h-2.5 w-2.5" />
+                                <span className="h-2 w-2" />
                               )}
                               <button
                                 type="button"
@@ -348,7 +348,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                                   onDeleteNotification(notif.id);
                                 }}
                                 aria-label="Remove notification"
-                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#716D7D] opacity-75 hover:bg-[#FFF0F0] hover:text-[#D93D43] sm:opacity-0 sm:group-hover:opacity-100 transition cursor-pointer"
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#716D7D] opacity-70 hover:bg-[#FFF0F0] hover:text-[#D93D43] sm:opacity-0 sm:group-hover:opacity-100 transition cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>

@@ -93,7 +93,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           URL.revokeObjectURL(snapped.previewUrl);
           setVideoReadFailed(true);
           setError(
-            `Could not read this video (${snapped.readError}). It may be cloud-only in your gallery. Save it to phone storage or tap "Choose from Files" below.`,
+            'This video could not be opened from your gallery. Save it to phone storage or tap "Choose from Files" below.',
           );
           return;
         }

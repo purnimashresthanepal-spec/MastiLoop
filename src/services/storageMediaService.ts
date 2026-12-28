@@ -669,7 +669,7 @@ export async function readBlobBytesReliably(file: Blob): Promise<ArrayBuffer> {
         if (buf && buf.byteLength > 0) return buf;
       }
     } catch (err) {
-      lastErr = err;
+      if (!lastErr) lastErr = err;
     } finally {
       if (tempUrl) URL.revokeObjectURL(tempUrl);
     }
@@ -678,9 +678,49 @@ export async function readBlobBytesReliably(file: Blob): Promise<ArrayBuffer> {
   throw lastErr instanceof Error ? lastErr : new Error('NotReadableError');
 }
 
+function probeVideoObjectUrlPlayable(previewUrl: string, timeoutMs = 4500): Promise<boolean> {
+  if (typeof document === 'undefined' || !previewUrl) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const video = document.createElement('video');
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('loadedmetadata', onReady);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('error', onFail);
+      try {
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Ignore teardown issues
+      }
+      resolve(ok);
+    };
+    const onReady = () => {
+      finish(video.videoWidth > 0 || (Number.isFinite(video.duration) && video.duration > 0));
+    };
+    const onFail = () => finish(false);
+    const timer = window.setTimeout(() => finish(false), timeoutMs);
+
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    video.addEventListener('loadedmetadata', onReady, { once: true });
+    video.addEventListener('loadeddata', onReady, { once: true });
+    video.addEventListener('error', onFail, { once: true });
+    video.src = previewUrl;
+  });
+}
+
+const MAX_IN_MEMORY_VIDEO_SNAPSHOT_BYTES = 24 * 1024 * 1024;
+
 /**
  * Eagerly snapshots a picked video File into an in-memory File + objectURL
  * right inside the <input onChange> handler while Android content:// permission is fresh.
+ * Falls back cleanly to a direct playable File handle when in-memory reading hits
+ * mobile Chrome RAM limits or iframe restrictions (avoiding false TypeError failures).
  */
 export async function materializeVideoFileForMobile(file: File): Promise<{
   file: File;
@@ -690,28 +730,44 @@ export async function materializeVideoFileForMobile(file: File): Promise<{
   const safeName = file.name || `video_${Date.now()}.mp4`;
   const safeMime = inferVideoMimeFromName(safeName, file.type);
 
-  try {
-    const buffer = await readBlobBytesReliably(file);
-    const materialized = new File([buffer], safeName, {
-      type: safeMime,
-      lastModified: file.lastModified || Date.now(),
-    });
-    return {
-      file: materialized,
-      previewUrl: URL.createObjectURL(materialized),
-      readError: null,
-    };
-  } catch (err) {
-    const errName =
-      err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string'
-        ? String((err as { name: string }).name)
-        : 'NotReadableError';
+  let readErrName: string | null = null;
+
+  if (file.size > 0 && file.size <= MAX_IN_MEMORY_VIDEO_SNAPSHOT_BYTES) {
+    try {
+      const buffer = await readBlobBytesReliably(file);
+      const materialized = new File([buffer], safeName, {
+        type: safeMime,
+        lastModified: file.lastModified || Date.now(),
+      });
+      return {
+        file: materialized,
+        previewUrl: URL.createObjectURL(materialized),
+        readError: null,
+      };
+    } catch (err) {
+      readErrName =
+        err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string'
+          ? String((err as { name: string }).name)
+          : 'NotReadableError';
+    }
+  }
+
+  // Fallback: verify whether the browser's media decoder can read the original File directly
+  const directPreviewUrl = URL.createObjectURL(file);
+  const canPlayDirect = await probeVideoObjectUrlPlayable(directPreviewUrl);
+  if (canPlayDirect) {
     return {
       file,
-      previewUrl: URL.createObjectURL(file),
-      readError: errName,
+      previewUrl: directPreviewUrl,
+      readError: null,
     };
   }
+
+  return {
+    file,
+    previewUrl: directPreviewUrl,
+    readError: readErrName || 'NotReadableError',
+  };
 }
 
 /**

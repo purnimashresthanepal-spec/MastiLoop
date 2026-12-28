@@ -11,6 +11,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   startAfter,
   Timestamp,
   updateDoc,
@@ -37,7 +38,7 @@ import {
   sortPostComments,
   STATUS_LIFETIME_MS,
 } from '../utils/socialFeedLogic';
-import { PROFILE_LIMITS } from '../utils/profileSyncLogic';
+import { PROFILE_LIMITS, validateUsername } from '../utils/profileSyncLogic';
 import { deleteStorageObjectByPathOrUrl } from './storageMediaService';
 
 function toMillis(value: unknown, fallback = Date.now()): number {
@@ -245,25 +246,29 @@ export async function createSocialPostInFirestore(params: {
     updatedAt: serverTimestamp(),
   };
 
-  if (params.profile.username && PROFILE_LIMITS.USERNAME_PATTERN.test(params.profile.username)) {
-    payload.authorUsername = params.profile.username;
+  const safeUsername = params.profile.username?.trim().toLowerCase() ?? '';
+  if (safeUsername && validateUsername(safeUsername).valid) {
+    payload.authorUsername = safeUsername;
   }
-  if (params.profile.photoURL) {
-    payload.authorPhotoURL = params.profile.photoURL.slice(0, PROFILE_LIMITS.PHOTO_URL_MAX);
+  const safePhotoUrl = params.profile.photoURL?.trim() ?? '';
+  if (safePhotoUrl) {
+    payload.authorPhotoURL = safePhotoUrl.slice(0, PROFILE_LIMITS.PHOTO_URL_MAX);
   }
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'posts', postId), payload);
-    batch.update(doc(db, 'users', params.authorUid), {
-      postsCount: currentPostsCount + 1,
-      lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+    await setDoc(doc(db, 'posts', postId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+
+  const safeNextPostsCount = Number.isFinite(currentPostsCount)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(currentPostsCount) + 1))
+    : 1;
+  void updateDoc(doc(db, 'users', params.authorUid), {
+    postsCount: safeNextPostsCount,
+    lastActiveAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
 
   const now = Date.now();
   return {
@@ -310,20 +315,22 @@ export async function deleteSocialPostInFirestore(params: {
 }): Promise<void> {
   const path = `posts/${params.post.id}`;
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'posts', params.post.id));
-    batch.update(doc(db, 'users', params.authorUid), {
-      postsCount: Math.max(0, params.currentPostsCount - 1),
-      lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+    await deleteDoc(doc(db, 'posts', params.post.id));
     if (!isSafeRepostStoragePath(params.post.storagePath) && !isTextOnlyPost(params.post)) {
       void deleteStorageObjectByPathOrUrl(params.post.storagePath || params.post.imageUrl);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  const safeNextPostsCount = Number.isFinite(params.currentPostsCount)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(params.currentPostsCount) - 1))
+    : 0;
+  void updateDoc(doc(db, 'users', params.authorUid), {
+    postsCount: safeNextPostsCount,
+    lastActiveAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
 }
 
 export async function togglePostLikeInFirestore(params: {
@@ -455,11 +462,13 @@ export async function addPostCommentInFirestore(params: {
     text: cleanText,
     createdAt: serverTimestamp(),
   };
-  if (params.profile.username && PROFILE_LIMITS.USERNAME_PATTERN.test(params.profile.username)) {
-    commentPayload.authorUsername = params.profile.username;
+  const safeCommentUsername = params.profile.username?.trim().toLowerCase() ?? '';
+  if (safeCommentUsername && validateUsername(safeCommentUsername).valid) {
+    commentPayload.authorUsername = safeCommentUsername;
   }
-  if (params.profile.photoURL) {
-    commentPayload.authorPhotoURL = params.profile.photoURL.slice(0, PROFILE_LIMITS.PHOTO_URL_MAX);
+  const safeCommentPhotoUrl = params.profile.photoURL?.trim() ?? '';
+  if (safeCommentPhotoUrl) {
+    commentPayload.authorPhotoURL = safeCommentPhotoUrl.slice(0, PROFILE_LIMITS.PHOTO_URL_MAX);
   }
 
   try {

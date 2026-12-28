@@ -835,54 +835,55 @@ export const InboxView: React.FC<InboxViewProps> = ({
       {incomingRequests.length > 0 && (
         <section
           aria-label="Friend requests"
-          className={`rounded-2xl border border-[#DDD7EE] bg-[#F3F0FF]/70 p-3 space-y-2 ${
+          className={`space-y-1.5 ${
             activeConversation ? 'hidden lg:block' : 'block'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-[#201C2B]">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <h2 className="font-display text-sm font-semibold text-[#201C2B]">
               Friend requests ({incomingRequests.length})
             </h2>
-            <span className="text-xs font-medium text-[#6C4CF1]">
-              Accept to unlock friend calls
+            <span className="text-[11px] font-medium text-[#6C4CF1]">
+              Accept to unlock calls
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
             {incomingRequests.map((req) => (
               <div
                 key={req.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7E3F3] bg-white p-3"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#F3F0FF]/65 px-2.5 py-2"
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Avatar
                     initials={req.fromInitials}
                     color={req.fromAvatarColor}
                     photoUrl={req.fromPhotoURL}
                     size="sm"
+                    shape="circle"
                     alt={req.fromName}
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[#201C2B]">
+                    <p className="truncate text-[13.5px] font-semibold text-[#201C2B]">
                       {req.fromName}
                     </p>
-                    <p className="truncate text-xs text-[#716D7D]">
+                    <p className="truncate text-[11.5px] text-[#716D7D]">
                       @{req.fromUsername} · {req.fromRegion}
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => onAcceptFriendRequest?.(req)}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#2BAE7B] px-3 text-xs font-semibold text-white hover:bg-[#239367]"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[#2BAE7B] px-3 text-[11.5px] font-semibold text-white hover:bg-[#239367]"
                   >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Check className="h-3 w-3" aria-hidden="true" />
                     Accept
                   </button>
                   <button
                     type="button"
                     onClick={() => onRejectFriendRequest?.(req.id)}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#DDD7EE] bg-white px-3 text-xs font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[#F1EEF8] px-3 text-[11.5px] font-semibold text-[#524E5E] hover:bg-[#FFF0F0] hover:text-[#D93D43]"
                   >
                     Decline
                   </button>
@@ -893,18 +894,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 lg:gap-5">
-        {/* List pane */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-5">
+        {/* List pane — clean borderless Messenger-style */}
         <section
-          className={`lg:col-span-5 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden ${
+          className={`lg:col-span-5 ${
             activeConversation ? 'hidden lg:block' : 'block'
           }`}
         >
           {(rawList.length > 0 || chatSearchQuery.trim().length > 0) && (
-            <div className="border-b border-[#F1EEF8] p-2">
+            <div className="pb-2">
               <div className="relative">
                 <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#716D7D]"
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#716D7D]"
                   aria-hidden="true"
                 />
                 <input
@@ -931,15 +932,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
           )}
 
           {list.length === 0 ? (
-            <div className="p-8 text-center space-y-2">
-              <p className="font-display text-base font-semibold text-[#201C2B]">
+            <div className="px-4 py-10 text-center space-y-2">
+              <p className="font-display text-[15px] font-semibold text-[#201C2B]">
                 {chatSearchQuery.trim()
                   ? `No ${filterTab === 'chats' ? 'chats' : 'requests'} matched “${chatSearchQuery.trim()}”.`
                   : filterTab === 'chats'
                     ? 'No conversations yet.'
                     : 'All caught up on requests.'}
               </p>
-              <p className="text-sm text-[#716D7D]">
+              <p className="text-[13px] text-[#716D7D]">
                 {chatSearchQuery.trim()
                   ? 'Try another name or clear your search.'
                   : filterTab === 'chats'
@@ -950,24 +951,29 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setChatSearchQuery('')}
-                  className="mt-1 inline-flex min-h-[36px] items-center justify-center rounded-xl bg-[#F3F0FF] px-3.5 text-xs font-semibold text-[#6C4CF1] hover:bg-[#E7E0FF]"
+                  className="mt-1 inline-flex min-h-[34px] items-center justify-center rounded-full bg-[#F3F0FF] px-4 text-xs font-semibold text-[#6C4CF1] hover:bg-[#E7E0FF]"
                 >
                   Clear search
                 </button>
               )}
             </div>
           ) : (
-            <div className="divide-y divide-[#F1EEF8]">
+            <div className="space-y-0.5">
               {list.map((conv) => {
                 const lastMessage = conv.messages[conv.messages.length - 1];
                 const isSelected = activeConversation?.id === conv.id;
+                const hasUnread = conv.unreadCount > 0;
+                const previewText =
+                  conv.isRequest && conv.requestNote
+                    ? conv.requestNote
+                    : conv.lastMessagePreview || lastMessage?.text || 'Start a conversation';
                 return (
                   <button
                     key={conv.id}
                     type="button"
                     onClick={() => onSelectConversation(conv.id)}
-                    className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors ${
-                      isSelected ? 'bg-[#F3F0FF]' : 'hover:bg-[#FAF9FE]'
+                    className={`flex w-full items-center gap-2.5 rounded-2xl px-1.5 py-2 text-left transition-colors ${
+                      isSelected ? 'bg-[#F3F0FF]' : 'hover:bg-[#F3F0FF]/50 active:bg-[#F3F0FF]/80'
                     }`}
                   >
                     <span
@@ -991,29 +997,46 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         initials={conv.personInitials}
                         color={conv.avatarColor}
                         photoUrl={conv.personPhotoURL}
+                        size="md"
+                        shape="circle"
                         alt={conv.personName}
                       />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="truncate text-[15px] font-semibold text-[#201C2B]">
+                        <span
+                          className={`truncate text-[14px] leading-tight text-[#201C2B] ${
+                            hasUnread ? 'font-bold' : 'font-semibold'
+                          }`}
+                        >
                           {conv.personName}
                         </span>
-                        <span className="text-xs text-[#716D7D] whitespace-nowrap shrink-0 tabular-nums">
+                        <span
+                          className={`text-[11px] whitespace-nowrap shrink-0 tabular-nums ${
+                            hasUnread ? 'font-semibold text-[#6C4CF1]' : 'text-[#716D7D]'
+                          }`}
+                        >
                           {formatRelativeMinutes(conv.lastActivityMinutes)}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate text-sm text-[#716D7D]">
-                        {conv.isRequest && conv.requestNote
-                          ? conv.requestNote
-                          : conv.lastMessagePreview || lastMessage?.text || 'Start a conversation'}
-                      </p>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <p
+                          className={`min-w-0 flex-1 truncate text-[12.5px] leading-snug ${
+                            hasUnread ? 'font-semibold text-[#201C2B]' : 'text-[#716D7D]'
+                          }`}
+                        >
+                          {previewText}
+                        </p>
+                        {hasUnread && (
+                          <span
+                            className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[#6C4CF1] px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+                            aria-label={`${conv.unreadCount} unread`}
+                          >
+                            {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    {conv.unreadCount > 0 && (
-                      <span className="relative unread-badge-pulse unread-badge-pulse-purple inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[#6C4CF1] px-1.5 text-xs font-semibold text-white tabular-nums">
-                        {conv.unreadCount}
-                      </span>
-                    )}
                   </button>
                 );
               })}
