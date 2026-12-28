@@ -704,6 +704,9 @@ export default function App() {
         return;
       }
 
+      // Open the app and start live subscriptions immediately; sync profile in the background
+      setAuthReady(true);
+
       try {
         await syncVerifiedFirebaseAccount(account);
       } catch (error) {
@@ -711,8 +714,6 @@ export default function App() {
         console.error(error);
         setAuthError(msg);
         showToast(msg, 'warning');
-      } finally {
-        setAuthReady(true);
       }
     });
 
@@ -1211,6 +1212,10 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       onboardingComplete: true,
+      profile: {
+        ...prev.profile,
+        uid: undefined,
+      },
     }));
   }, []);
 
@@ -1360,6 +1365,14 @@ export default function App() {
     ? blockedRecords.map((b) => b.blockedUid)
     : state.blockedPersonIds;
 
+  const awaitingAuth = !authReady && !isAutostartMode();
+  const hasSavedAccountProfile = Boolean(
+    state.profile.uid && state.profile.uid !== 'local-self',
+  );
+  const hideSeedData =
+    !isAutostartMode() &&
+    (awaitingAuth || hasSavedAccountProfile || Boolean(verifiedAuthUser));
+
   const effectivePeople: Person[] = verifiedAuthUser
     ? mergeRemoteAndRequestPeople(
         remoteUsers,
@@ -1368,7 +1381,9 @@ export default function App() {
         new Set(liveOutgoingUids),
         verifiedAuthUser.uid,
       )
-    : state.people;
+    : hideSeedData
+      ? []
+      : state.people;
 
   const effectiveConversations: Conversation[] = verifiedAuthUser
     ? mergeFirestoreThreadsIntoConversations({
@@ -1379,7 +1394,9 @@ export default function App() {
         selfUid: verifiedAuthUser.uid,
         blockedIds: effectiveBlockedIds,
       })
-    : state.conversations;
+    : hideSeedData
+      ? []
+      : state.conversations;
 
   const unreadTotal = effectiveConversations
     .filter((c) => !effectiveBlockedIds.includes(c.personId))
@@ -1404,7 +1421,9 @@ export default function App() {
     : DAILY_POLL_OPTIONS;
   const effectiveDailyPromptReplies = verifiedAuthUser
     ? mergeLiveDailyNotes(liveDailyNotes, INITIAL_APP_STATE.dailyPromptReplies)
-    : state.dailyPromptReplies;
+    : hideSeedData
+      ? []
+      : state.dailyPromptReplies;
   const communityMerge = verifiedAuthUser
     ? mergeCommunityMemberCounts(
         INITIAL_APP_STATE.communities,
@@ -1425,7 +1444,9 @@ export default function App() {
           verifiedAuthUser.uid,
         ),
       )
-    : mergedBaseRooms;
+    : hideSeedData
+      ? []
+      : mergedBaseRooms;
   const effectiveTwoTruthsItems = verifiedAuthUser
     ? mergeLiveTwoTruths(liveTwoTruths, INITIAL_TWO_TRUTHS)
     : [...state.customTwoTruths, ...INITIAL_TWO_TRUTHS];
@@ -1488,24 +1509,28 @@ export default function App() {
         friendUids: liveFriendUids,
         blockedIds: effectiveBlockedIds,
       })
-    : filterAndSortPosts(state.socialPosts ?? [], {
-        selfUid: 'local-self',
-        friendUids: liveFriendUids,
-        blockedIds: effectiveBlockedIds,
-      });
+    : hideSeedData
+      ? []
+      : filterAndSortPosts(state.socialPosts ?? [], {
+          selfUid: 'local-self',
+          friendUids: liveFriendUids,
+          blockedIds: effectiveBlockedIds,
+        });
 
   const effectiveLikedPostIds = verifiedAuthUser
     ? liveLikedPostIds
-    : state.likedPostIds ?? [];
+    : hideSeedData
+      ? []
+      : state.likedPostIds ?? [];
 
   const effectiveStatusGroups = filterAndGroupActiveStatuses(
-    verifiedAuthUser ? liveStatuses : state.socialStatuses ?? [],
+    verifiedAuthUser ? liveStatuses : hideSeedData ? [] : state.socialStatuses ?? [],
     {
       selfUid: verifiedAuthUser?.uid ?? 'local-self',
       friendUids: liveFriendUids,
       blockedIds: effectiveBlockedIds,
       viewedStatusIds: new Set(
-        verifiedAuthUser ? liveViewedStatusIds : state.viewedStatusIds ?? [],
+        verifiedAuthUser ? liveViewedStatusIds : hideSeedData ? [] : state.viewedStatusIds ?? [],
       ),
     },
   );
@@ -4704,21 +4729,6 @@ export default function App() {
     );
   }
 
-  if (!authReady && !isAutostartMode()) {
-    return (
-      <div
-        data-testid="auth-hydration-splash"
-        className="flex min-h-dvh w-full flex-col items-center justify-center gap-4 bg-[#F8F7FC] text-[#201C2B]"
-      >
-        <OrbitLogo />
-        <div
-          aria-label="Loading"
-          className="h-7 w-7 animate-spin rounded-full border-[3px] border-[#E7E3F3] border-t-[#6C4CF1]"
-        />
-      </div>
-    );
-  }
-
   if (authScreenOpen || (authUser && !authUser.emailVerified)) {
     return (
       <>
@@ -5021,7 +5031,7 @@ export default function App() {
               )}
               selfUid={verifiedAuthUser?.uid}
               isLiveMode={Boolean(verifiedAuthUser)}
-              loadingPosts={Boolean(verifiedAuthUser) && loadingLivePosts}
+              loadingPosts={verifiedAuthUser ? loadingLivePosts : hideSeedData}
               hasMorePosts={Boolean(verifiedAuthUser) && hasMoreLivePosts}
               loadingMorePosts={loadingMoreLivePosts}
               onLoadMorePosts={() => void handleLoadMorePosts()}
@@ -5055,7 +5065,7 @@ export default function App() {
               dailyPromptReplies={effectiveDailyPromptReplies}
               selfUid={verifiedAuthUser?.uid}
               isLiveMode={Boolean(verifiedAuthUser)}
-              loadingPeople={Boolean(verifiedAuthUser) && loadingRemoteUsers}
+              loadingPeople={verifiedAuthUser ? loadingRemoteUsers : hideSeedData}
               incomingRequests={liveSplitRequests.incomingPending}
               outgoingRequestUids={liveOutgoingUids}
               friendUids={liveFriendUids}
@@ -5063,7 +5073,7 @@ export default function App() {
               likedPostIds={effectiveLikedPostIds}
               commentsByPostId={state.commentsByPostId ?? {}}
               statusGroups={effectiveStatusGroups}
-              loadingPosts={Boolean(verifiedAuthUser) && loadingLivePosts}
+              loadingPosts={verifiedAuthUser ? loadingLivePosts : hideSeedData}
               hasMorePosts={Boolean(verifiedAuthUser) && hasMoreLivePosts}
               loadingMorePosts={loadingMoreLivePosts}
               onLoadMorePosts={() => void handleLoadMorePosts()}
