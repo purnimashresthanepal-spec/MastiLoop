@@ -1765,6 +1765,18 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       })}
                     </div>
                   </div>
+
+                  <div className="rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] p-3 text-xs leading-relaxed text-[#524E5E] space-y-1">
+                    <p className="font-semibold text-[#201C2B]">
+                      Phone ringtone & pop-up when app is closed (Android)
+                    </p>
+                    <p>
+                      Open <strong>Settings → Apps → Chrome (or MastiLoop) → Notifications → Notification categories → masti-loop.vercel.app</strong>.
+                    </p>
+                    <p>
+                      Turn on <strong>Show as pop-up</strong>, and tap <strong>Sound</strong> to choose your phone’s own ringtone.
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>

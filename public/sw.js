@@ -1,9 +1,9 @@
-const CACHE_NAME = 'mastiloop-shell-v13';
+const CACHE_NAME = 'mastiloop-shell-v14';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
+const INCOMING_CALL_TAG_PREFIX = 'mastiloop-call-';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
-const DEFAULT_RINGTONE_URL = '/ringtones/default-waiting.mp3';
 const CALL_VIBRATE_PATTERN = [900, 350, 900, 350, 900, 350, 900];
 const CALL_RE_RING_INTERVAL_MS = 4000;
 const CALL_RE_RING_COUNT = 8;
@@ -85,6 +85,14 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getIncomingCallTag(callId) {
+  return callId ? `${INCOMING_CALL_TAG_PREFIX}${callId}` : INCOMING_CALL_TAG;
+}
+
+function isIncomingCallTag(tag) {
+  return tag === INCOMING_CALL_TAG || (typeof tag === 'string' && tag.startsWith(INCOMING_CALL_TAG_PREFIX));
+}
+
 function buildIncomingCallNotificationPayload(payload = {}) {
   const callerName =
     typeof payload.callerName === 'string' && payload.callerName.trim()
@@ -92,6 +100,7 @@ function buildIncomingCallNotificationPayload(payload = {}) {
       : 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
   const callId = payload.callId || null;
+  const tag = getIncomingCallTag(callId);
   const channelId =
     typeof payload.channelId === 'string' && payload.channelId.trim()
       ? payload.channelId.trim()
@@ -114,35 +123,35 @@ function buildIncomingCallNotificationPayload(payload = {}) {
     ? `Room ${mode} call invite — tap to join`
     : `Incoming ${mode} call`;
   const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
+  const actions = [
+    { action: 'decline', title: 'Decline' },
+    { action: 'answer', title: isRoomInvite ? 'Join' : 'Answer' },
+  ];
   const fullOptions = {
     body,
     icon,
     badge: NOTIFICATION_BADGE_URL,
-    tag: INCOMING_CALL_TAG,
+    tag,
     renotify: true,
     requireInteraction: true,
     silent: false,
-    sound: DEFAULT_RINGTONE_URL,
     timestamp: Date.now(),
     vibrate: CALL_VIBRATE_PATTERN,
     data,
-    actions: [
-      { action: 'decline', title: 'Decline' },
-      { action: 'answer', title: isRoomInvite ? 'Join' : 'Answer' },
-    ],
+    actions,
   };
   const fallbackOptions = {
     body,
     icon,
     badge: NOTIFICATION_BADGE_URL,
-    tag: INCOMING_CALL_TAG,
+    tag,
     renotify: true,
     requireInteraction: true,
     silent: false,
-    vibrate: CALL_VIBRATE_PATTERN,
     data,
+    actions,
   };
-  return { title: callerName, fullOptions, fallbackOptions, callId };
+  return { title: callerName, fullOptions, fallbackOptions, callId, tag };
 }
 
 async function broadcastToWindowClients(message) {
@@ -164,7 +173,7 @@ async function broadcastToWindowClients(message) {
 }
 
 async function showIncomingCallOsNotification(payload = {}, options = {}) {
-  const { title, fullOptions, fallbackOptions, callId } =
+  const { title, fullOptions, fallbackOptions, callId, tag } =
     buildIncomingCallNotificationPayload(payload);
   const ringToken = ++activeCallRingToken;
   const notifyTask = options.notifyClients
@@ -187,7 +196,7 @@ async function showIncomingCallOsNotification(payload = {}, options = {}) {
     await sleepMs(CALL_RE_RING_INTERVAL_MS);
     if (ringToken !== activeCallRingToken) return;
     try {
-      const existing = await self.registration.getNotifications({ tag: INCOMING_CALL_TAG });
+      const existing = await self.registration.getNotifications({ tag });
       if (!existing || existing.length === 0) return;
       if (callId && existing.every((n) => n.data && n.data.callId && n.data.callId !== callId)) {
         return;
@@ -250,8 +259,12 @@ async function handleCallCancelledOsNotification(payload = {}) {
 async function closeIncomingCallOsNotifications() {
   activeCallRingToken += 1;
   try {
-    const existing = await self.registration.getNotifications({ tag: INCOMING_CALL_TAG });
-    existing.forEach((n) => n.close());
+    const existing = await self.registration.getNotifications();
+    existing.forEach((n) => {
+      if (isIncomingCallTag(n.tag) || (n.data && n.data.kind === 'call')) {
+        n.close();
+      }
+    });
   } catch {
     // Ignore notification cleanup errors
   }

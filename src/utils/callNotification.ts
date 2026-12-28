@@ -204,11 +204,19 @@ export async function releaseCallWakeLock(): Promise<void> {
 
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
-const DEFAULT_RINGTONE_URL = '/ringtones/default-waiting.mp3';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
+const INCOMING_CALL_TAG_PREFIX = 'mastiloop-call-';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const CALL_VIBRATE_PATTERN = [900, 350, 900, 350, 900, 350, 900];
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
+
+function getIncomingCallTag(callId?: string | null): string {
+  return callId ? `${INCOMING_CALL_TAG_PREFIX}${callId}` : INCOMING_CALL_TAG;
+}
+
+function isIncomingCallTag(tag?: string | null): boolean {
+  return tag === INCOMING_CALL_TAG || (typeof tag === 'string' && tag.startsWith(INCOMING_CALL_TAG_PREFIX));
+}
 
 function sanitizeNotificationIconUrl(rawUrl?: string): string {
   if (typeof rawUrl !== 'string') return NOTIFICATION_ICON_URL;
@@ -244,13 +252,13 @@ async function showSwNotificationWithFallback(
   title: string,
   fullOptions: NotificationOptions & {
     renotify?: boolean;
-    sound?: string;
     vibrate?: number[];
     actions?: Array<{ action: string; title: string }>;
   },
   fallbackOptions: NotificationOptions & {
     renotify?: boolean;
     vibrate?: number[];
+    actions?: Array<{ action: string; title: string }>;
   },
 ): Promise<boolean> {
   try {
@@ -305,6 +313,16 @@ export async function showIncomingCallNotification(
     url: '/',
   };
 
+  const isRoomInvite = Boolean(payload.channelId && payload.channelId.startsWith('room:'));
+  const callTag = getIncomingCallTag(payload.callId);
+  const actions = [
+    { action: 'decline', title: 'Decline' },
+    { action: 'answer', title: isRoomInvite ? 'Join' : 'Answer' },
+  ];
+  const callBody = isRoomInvite
+    ? `Room ${mode} call invite — tap to join`
+    : body;
+
   // Call registration.showNotification directly so Android/Desktop shows Decline/Answer
   // actions and we observe actual success/failure instead of fire-and-forget postMessage.
   const registration = await getReadySwRegistration();
@@ -314,31 +332,27 @@ export async function showIncomingCallNotification(
       registration,
       title,
       {
-        body,
+        body: callBody,
         icon,
         badge: NOTIFICATION_BADGE_URL,
-        tag: INCOMING_CALL_TAG,
+        tag: callTag,
         renotify: true,
         requireInteraction: true,
         silent: false,
-        sound: DEFAULT_RINGTONE_URL,
         vibrate: CALL_VIBRATE_PATTERN,
         data,
-        actions: [
-          { action: 'decline', title: 'Decline' },
-          { action: 'answer', title: 'Answer' },
-        ],
+        actions,
       },
       {
-        body,
+        body: callBody,
         icon,
         badge: NOTIFICATION_BADGE_URL,
-        tag: INCOMING_CALL_TAG,
+        tag: callTag,
         renotify: true,
         requireInteraction: true,
         silent: false,
-        vibrate: CALL_VIBRATE_PATTERN,
         data,
+        actions,
       },
     );
     if (gen !== incomingCallNotifGen) {
@@ -351,10 +365,10 @@ export async function showIncomingCallNotification(
   try {
     if (gen !== incomingCallNotifGen) return false;
     const n = new Notification(title, {
-      body,
+      body: callBody,
       icon,
       badge: NOTIFICATION_BADGE_URL,
-      tag: INCOMING_CALL_TAG,
+      tag: callTag,
       requireInteraction: true,
     });
     n.onclick = () => {
@@ -377,8 +391,14 @@ export function closeIncomingCallNotification(): void {
     if (!registration) return;
     if (typeof registration.getNotifications === 'function') {
       void registration
-        .getNotifications({ tag: INCOMING_CALL_TAG })
-        .then((list) => list.forEach((n) => n.close()))
+        .getNotifications()
+        .then((list) =>
+          list.forEach((n) => {
+            if (isIncomingCallTag(n.tag) || (n.data && n.data.kind === 'call')) {
+              n.close();
+            }
+          }),
+        )
         .catch(() => {});
     } else {
       registration.active?.postMessage({ type: 'CLOSE_INCOMING_CALL' });
