@@ -1,0 +1,17 @@
+{
+	"appId": "app.mastiloop.social",
+	"appName": "MastiLoop",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	},
+	"plugins": {
+		"PushNotifications": {
+			"presentationOptions": [
+				"badge",
+				"sound",
+				"alert"
+			]
+		}
+	}
+}

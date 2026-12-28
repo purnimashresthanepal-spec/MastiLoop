@@ -90,13 +90,21 @@ interface SocialFeedSectionProps {
   onToggleLike: (post: SocialPost) => Promise<void>;
   onAddComment: (postId: string, text: string) => Promise<void>;
   onDeleteComment: (postId: string, commentId: string) => Promise<void>;
-  onSharePostToPerson: (post: SocialPost, person: Person) => Promise<void> | void;
+  onSharePostToPerson: (
+    post: SocialPost,
+    person: Person,
+    options?: { note?: string; silent?: boolean },
+  ) => Promise<void> | void;
   onReportPost: (post: SocialPost) => void;
   onOpenReels?: () => void;
   onMentionClick?: (username: string) => void;
   onMessagePerson?: (person: Person) => void;
-  onRepostPost?: (post: SocialPost) => Promise<void> | void;
+  onRepostPost?: (
+    post: SocialPost,
+    options?: { note?: string; visibility?: PostVisibility },
+  ) => Promise<void> | void;
   onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
+  onNotify?: (message: string) => void;
   focusPostId?: string | null;
   focusOpenComments?: boolean;
   focusOpenLikes?: boolean;
@@ -129,6 +137,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onMessagePerson,
   onRepostPost,
   onSharePostToStory,
+  onNotify,
   focusPostId = null,
   focusOpenComments = false,
   focusOpenLikes = false,
@@ -1283,13 +1292,17 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
         </div>
       )}
 
-      {/* Share modal with native mobile apps (FB, Instagram, WhatsApp, Telegram) + friends */}
+      {/* Facebook-style Share Sheet with Feed/Story composer, multi-select friends, and native More share */}
       {sharePost && (
         <ShareSheetModal
           post={sharePost}
+          profile={profile}
           isReel={isVideoPostMedia(sharePost.imageUrl, sharePost.storagePath)}
           friends={friends}
           onShareToFriend={onSharePostToPerson}
+          onShareToFeed={onRepostPost}
+          onShareToStory={onSharePostToStory}
+          onNotify={onNotify}
           onClose={() => setSharePost(null)}
         />
       )}

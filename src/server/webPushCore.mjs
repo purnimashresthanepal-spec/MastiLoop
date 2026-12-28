@@ -9,6 +9,116 @@ const RATE_WINDOW_MS = 60_000;
 
 /** @type {Map<string, number[]>} */
 const senderRateBuckets = new Map();
+/** @type {{ clientEmail: string; accessToken: string; expiresAtMs: number } | null} */
+let cachedFcmAccessToken = null;
+
+/**
+ * Parses FIREBASE_SERVICE_ACCOUNT_JSON env var for FCM HTTP v1 delivery (optional).
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function getFirebaseServiceAccount(env = process.env) {
+  const raw = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const projectId = typeof parsed?.project_id === 'string' ? parsed.project_id.trim() : '';
+    const clientEmail = typeof parsed?.client_email === 'string' ? parsed.client_email.trim() : '';
+    const privateKey =
+      typeof parsed?.private_key === 'string'
+        ? parsed.private_key.replace(/\\n/g, '\n').trim()
+        : '';
+    if (!projectId || !clientEmail || !privateKey.includes('PRIVATE KEY')) {
+      return null;
+    }
+    return { projectId, clientEmail, privateKey };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a high-priority data-only FCM HTTP v1 message so Android's MastiLoopCallService
+ * always fires even when the app is completely closed, displaying the native CallStyle pop-up.
+ * @param {string} token
+ * @param {Record<string, unknown>} payload
+ * @param {{ ttl?: number; urgency?: string }} options
+ */
+export function buildFcmV1Message(token, payload, options = {}) {
+  /** @type {Record<string, string>} */
+  const data = {};
+  for (const [key, value] of Object.entries(payload || {})) {
+    if (value === undefined || value === null) continue;
+    data[key] = typeof value === 'string' ? value : String(value);
+  }
+  const isHigh = options.urgency === 'high' || data.type === 'incoming-call' || data.type === 'call-cancelled';
+  const ttlSec =
+    typeof options.ttl === 'number' && Number.isFinite(options.ttl) && options.ttl > 0
+      ? Math.min(86_400, Math.floor(options.ttl))
+      : 60;
+  return {
+    message: {
+      token,
+      data,
+      android: {
+        priority: isHigh ? 'HIGH' : 'NORMAL',
+        ttl: `${ttlSec}s`,
+      },
+    },
+  };
+}
+
+/**
+ * @param {{ projectId: string; clientEmail: string; privateKey: string }} sa
+ * @param {typeof fetch} fetchImpl
+ */
+async function fetchFcmAccessToken(sa, fetchImpl) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    cachedFcmAccessToken &&
+    cachedFcmAccessToken.clientEmail === sa.clientEmail &&
+    cachedFcmAccessToken.expiresAtMs - Date.now() > 60_000
+  ) {
+    return cachedFcmAccessToken.accessToken;
+  }
+
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claimB64 = Buffer.from(
+    JSON.stringify({
+      iss: sa.clientEmail,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    }),
+  ).toString('base64url');
+  const unsigned = `${headerB64}.${claimB64}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsigned);
+  const sigB64 = signer.sign(sa.privateKey).toString('base64url');
+  const assertion = `${unsigned}.${sigB64}`;
+
+  const tokenRes = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`OAuth token exchange failed (${tokenRes.status})`);
+  }
+  const tokenJson = await tokenRes.json();
+  const accessToken = typeof tokenJson?.access_token === 'string' ? tokenJson.access_token : '';
+  const expiresIn = typeof tokenJson?.expires_in === 'number' ? tokenJson.expires_in : 3000;
+  if (!accessToken) {
+    throw new Error('Missing access_token in Google OAuth response');
+  }
+  cachedFcmAccessToken = {
+    clientEmail: sa.clientEmail,
+    accessToken,
+    expiresAtMs: Date.now() + expiresIn * 1000,
+  };
+  return accessToken;
+}
 
 /**
  * Generates a fresh P-256 VAPID key pair for server-side Web Push.
@@ -330,9 +440,10 @@ export function parseFirestorePushTargetsDoc(rawDoc) {
   }
   if (!Array.isArray(parsed)) return [];
 
-  /** @type {Array<{ id: string; endpoint: string; keys: { p256dh: string; auth: string } }>} */
+  /** @type {Array<{ id: string; kind?: 'fcm'; token?: string; endpoint?: string; keys?: { p256dh: string; auth: string } }>} */
   const subscriptions = [];
   const seenEndpoints = new Set();
+  const seenTokens = new Set();
 
   for (const item of parsed) {
     if (!item || typeof item !== 'object') continue;
@@ -340,6 +451,14 @@ export function parseFirestorePushTargetsDoc(rawDoc) {
     const id = typeof entry.id === 'string' && SAFE_ID_PATTERN.test(entry.id.trim())
       ? entry.id.trim()
       : '';
+    if (entry.kind === 'fcm') {
+      const token = typeof entry.token === 'string' ? entry.token.trim() : '';
+      if (token.length < 20 || token.length > 4096 || seenTokens.has(token)) continue;
+      seenTokens.add(token);
+      subscriptions.push({ id, kind: 'fcm', token });
+      if (subscriptions.length >= 10) break;
+      continue;
+    }
     const endpoint = typeof entry.endpoint === 'string' ? entry.endpoint.trim() : '';
     const p256dh = typeof entry.p256dh === 'string' ? entry.p256dh.trim() : '';
     const auth = typeof entry.auth === 'string' ? entry.auth.trim() : '';
@@ -693,14 +812,25 @@ export async function handlePushRequest({
   }
 
   const jsonPayload = JSON.stringify(sanitized.payload);
+  const fcmServiceAccount = getFirebaseServiceAccount(env);
+  const webTargets = lookup.subscriptions.filter((sub) => sub.kind !== 'fcm' && sub.endpoint && sub.keys);
+  const fcmTargets = lookup.subscriptions.filter((sub) => sub.kind === 'fcm' && sub.token);
   let sent = 0;
   let failed = 0;
   const expiredSubIds = [];
   let lastFailureStatus = 0;
   let lastFailureHint = '';
+  let fcmAccessToken = '';
+  if (fcmTargets.length > 0 && fcmServiceAccount) {
+    try {
+      fcmAccessToken = await fetchFcmAccessToken(fcmServiceAccount, fetchImpl);
+    } catch {
+      lastFailureHint = 'Could not authenticate FCM push service.';
+    }
+  }
 
-  await Promise.all(
-    lookup.subscriptions.map(async (sub) => {
+  await Promise.all([
+    ...webTargets.map(async (sub) => {
       try {
         await webPushLib.sendNotification(
           {
@@ -741,7 +871,45 @@ export async function handlePushRequest({
         }
       }
     }),
-  );
+    ...fcmTargets.map(async (sub) => {
+      if (!fcmServiceAccount || !fcmAccessToken) return;
+      try {
+        const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(fcmServiceAccount.projectId)}/messages:send`;
+        const fcmRes = await fetchImpl(fcmUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${fcmAccessToken}`,
+          },
+          body: JSON.stringify(
+            buildFcmV1Message(sub.token, sanitized.payload, {
+              ttl: sanitized.ttl,
+              urgency: sanitized.urgency,
+            }),
+          ),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (fcmRes.ok) {
+          sent += 1;
+          return;
+        }
+        failed += 1;
+        lastFailureStatus = fcmRes.status;
+        const errBody = await fcmRes.text().catch(() => '');
+        if ((fcmRes.status === 404 || /UNREGISTERED|NOT_FOUND/i.test(errBody)) && sub.id) {
+          expiredSubIds.push(sub.id);
+          lastFailureHint = 'Android device token expired. Reopen the app to refresh alerts.';
+        } else if (!lastFailureHint) {
+          lastFailureHint = `FCM returned HTTP ${fcmRes.status}.`;
+        }
+      } catch {
+        failed += 1;
+        if (!lastFailureHint) {
+          lastFailureHint = 'Could not reach Firebase Cloud Messaging.';
+        }
+      }
+    }),
+  ]);
 
   return {
     status: 200,

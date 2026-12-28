@@ -506,7 +506,7 @@ export function closeMessageNotifications(conversationId?: string): void {
 export function subscribeToSwCallActions(
   onAction: (msg: IncomingCallActionMessage) => void,
 ): () => void {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+  if (typeof window === 'undefined') {
     return () => {};
   }
   const handler = (event: MessageEvent) => {
@@ -527,9 +527,32 @@ export function subscribeToSwCallActions(
       channelId: data.channelId ?? null,
     });
   };
-  navigator.serviceWorker.addEventListener('message', handler);
+  const nativeHandler = (event: Event) => {
+    const detail = (
+      event as CustomEvent<{
+        action?: string;
+        callId?: string | null;
+        channelId?: string | null;
+      }>
+    ).detail;
+    if (!detail) return;
+    const action: CallNotificationAction =
+      detail.action === 'answer' || detail.action === 'decline' ? detail.action : 'open';
+    onAction({
+      action,
+      callId: detail.callId ? detail.callId : null,
+      channelId: detail.channelId ? detail.channelId : null,
+    });
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', handler);
+  }
+  window.addEventListener('mastiloop:native-call-action', nativeHandler);
   return () => {
-    navigator.serviceWorker.removeEventListener('message', handler);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', handler);
+    }
+    window.removeEventListener('mastiloop:native-call-action', nativeHandler);
   };
 }
 
@@ -606,7 +629,7 @@ export function subscribeToSwMessageOpen(
 export function subscribeToSwUrlOpen(
   onOpenUrl: (url: string) => void,
 ): () => void {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+  if (typeof window === 'undefined') {
     return () => {};
   }
   const swHandler = (event: MessageEvent) => {
@@ -616,9 +639,21 @@ export function subscribeToSwUrlOpen(
       onOpenUrl(data.url);
     }
   };
-  navigator.serviceWorker.addEventListener('message', swHandler);
+  const nativeHandler = (event: Event) => {
+    const detail = (event as CustomEvent<{ url?: string }>).detail;
+    if (typeof detail?.url === 'string' && detail.url.startsWith('/')) {
+      onOpenUrl(detail.url);
+    }
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', swHandler);
+  }
+  window.addEventListener('mastiloop:native-open-url', nativeHandler);
   return () => {
-    navigator.serviceWorker.removeEventListener('message', swHandler);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', swHandler);
+    }
+    window.removeEventListener('mastiloop:native-open-url', nativeHandler);
   };
 }
 

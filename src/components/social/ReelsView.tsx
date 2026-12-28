@@ -83,7 +83,17 @@ interface ReelsViewProps {
   onToggleLike: (post: SocialPost) => Promise<void>;
   onAddComment: (postId: string, text: string) => Promise<void>;
   onDeleteComment: (postId: string, commentId: string) => Promise<void>;
-  onSharePostToPerson: (post: SocialPost, person: Person) => Promise<void> | void;
+  onSharePostToPerson: (
+    post: SocialPost,
+    person: Person,
+    options?: { note?: string; silent?: boolean },
+  ) => Promise<void> | void;
+  onRepostPost?: (
+    post: SocialPost,
+    options?: { note?: string; visibility?: PostVisibility },
+  ) => Promise<void> | void;
+  onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
+  onNotify?: (message: string) => void;
   onReportPost: (post: SocialPost) => void;
   focusReelId?: string | null;
   focusOpenComments?: boolean;
@@ -640,6 +650,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   onAddComment,
   onDeleteComment,
   onSharePostToPerson,
+  onRepostPost,
+  onSharePostToStory,
+  onNotify,
   onReportPost,
   focusReelId = null,
   focusOpenComments = false,
@@ -1252,13 +1265,17 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         />
       )}
 
-      {/* Share Reel modal with native mobile apps (FB, Instagram, WhatsApp, Telegram) + friends */}
+      {/* Facebook-style Share Sheet with Feed/Story composer, multi-select friends, and native More share */}
       {shareReel && (
         <ShareSheetModal
           post={shareReel}
+          profile={profile}
           isReel
           friends={friends}
           onShareToFriend={onSharePostToPerson}
+          onShareToFeed={onRepostPost}
+          onShareToStory={onSharePostToStory}
+          onNotify={onNotify}
           onClose={() => setShareReel(null)}
         />
       )}

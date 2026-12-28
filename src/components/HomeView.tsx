@@ -83,7 +83,11 @@ interface HomeViewProps {
   onToggleLike?: (post: SocialPost) => Promise<void>;
   onAddComment?: (postId: string, text: string) => Promise<void>;
   onDeleteComment?: (postId: string, commentId: string) => Promise<void>;
-  onSharePostToPerson?: (post: SocialPost, person: Person) => Promise<void> | void;
+  onSharePostToPerson?: (
+    post: SocialPost,
+    person: Person,
+    options?: { note?: string; silent?: boolean },
+  ) => Promise<void> | void;
   onReportPost?: (post: SocialPost) => void;
   onPublishStatus?: (params: {
     imageResult?: ProcessedImageResult;
@@ -96,8 +100,12 @@ interface HomeViewProps {
   onDeleteStatus?: (status: ImageStatus) => Promise<void>;
   onLoadStatusViewers?: (statusId: string) => Promise<StatusViewerEntry[]>;
   onReplyToStatus?: (status: ImageStatus, messageText: string) => Promise<void> | void;
-  onRepostPost?: (post: SocialPost) => Promise<void> | void;
+  onRepostPost?: (
+    post: SocialPost,
+    options?: { note?: string; visibility?: PostVisibility },
+  ) => Promise<void> | void;
   onSharePostToStory?: (post: SocialPost) => Promise<void> | void;
+  onNotify?: (message: string) => void;
   onRepostStatusToStory?: (status: ImageStatus) => Promise<void> | void;
   onRepostStatusToFeed?: (status: ImageStatus) => Promise<void> | void;
   onRefreshPeople?: () => void;
@@ -164,6 +172,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onReplyToStatus,
   onRepostPost,
   onSharePostToStory,
+  onNotify,
   onRepostStatusToStory,
   onRepostStatusToFeed,
   onRefreshPeople,
@@ -298,6 +307,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onMessagePerson={onMessagePerson}
           onRepostPost={onRepostPost}
           onSharePostToStory={onSharePostToStory}
+          onNotify={onNotify}
           focusPostId={focusPostId}
           focusOpenComments={focusOpenComments}
           focusOpenLikes={focusOpenLikes}

@@ -198,6 +198,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatQuery, setNewChatQuery] = useState('');
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [showGameMenu, setShowGameMenu] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
@@ -464,7 +465,25 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const visibleAll = conversations.filter((c) => !blockedSet.has(c.personId));
   const chats = visibleAll.filter((c) => !c.isRequest);
   const requests = visibleAll.filter((c) => c.isRequest);
-  const list = filterTab === 'chats' ? chats : requests;
+  const rawList = filterTab === 'chats' ? chats : requests;
+  const list = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    if (!q) return rawList;
+    return rawList.filter((conv) => {
+      const name = (conv.personName ?? '').toLowerCase();
+      const region = (conv.regionLabel ?? '').toLowerCase();
+      const language = (conv.language ?? '').toLowerCase();
+      const preview = (conv.lastMessagePreview ?? '').toLowerCase();
+      const lastText = (conv.messages[conv.messages.length - 1]?.text ?? '').toLowerCase();
+      return (
+        name.includes(q) ||
+        region.includes(q) ||
+        language.includes(q) ||
+        preview.includes(q) ||
+        lastText.includes(q)
+      );
+    });
+  }, [rawList, chatSearchQuery]);
 
   const activeConversation = activeConversationId
     ? visibleAll.find((c) => c.id === activeConversationId) ?? null
@@ -703,76 +722,64 @@ export const InboxView: React.FC<InboxViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className="space-y-2.5 sm:space-y-3">
       <header
-        className={`flex-wrap items-center justify-between gap-3 ${
+        className={`flex-wrap items-center justify-between gap-2 ${
           activeConversation ? 'hidden lg:flex' : 'flex'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#201C2B] sm:text-[28px]">
-            Inbox
-          </h1>
+        <div className="flex w-full sm:w-auto items-center justify-between sm:justify-start gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-[#201C2B] sm:text-xl">
+              Inbox
+            </h1>
 
-          <div className="flex items-center gap-2">
             <button
               type="button"
               data-testid="inbox-streak-badge"
               onClick={onOpenProfile}
               aria-label={`Daily streak: ${streak.displayCount} ${streak.displayCount === 1 ? 'day' : 'days'}.`}
-              className={`inline-flex min-h-[42px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-2 py-0.5 text-left transition-colors whitespace-nowrap shrink-0 ${
                 streak.activeToday
                   ? 'border-[#FFC857] bg-[#FFF6DC] text-[#201C2B] hover:bg-[#FFEDC2]'
                   : 'border-[#F5D67B] bg-[#FFF9E8] text-[#201C2B] hover:bg-[#FFF2CC]'
               }`}
             >
               <span
-                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${
+                className={`inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full ${
                   streak.activeToday ? 'bg-[#FFC857] text-[#201C2B]' : 'bg-[#FFEDC2] text-[#B45309]'
                 }`}
               >
-                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <Flame className="h-2.5 w-2.5" aria-hidden="true" />
               </span>
-              <span>
-                <span className="block font-display text-xs font-semibold leading-tight text-[#201C2B] tabular-nums">
-                  {streak.displayCount}-day streak
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${
-                    streak.activeToday ? 'text-[#175B40]' : 'text-[#7A5600]'
-                  }`}
-                >
-                  {streak.activeToday && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                  {streak.activeToday ? 'Active today' : 'Check in today'}
-                </span>
+              <span className="font-display text-[11px] font-semibold leading-none text-[#201C2B] tabular-nums">
+                {streak.displayCount}d streak
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenProfile}
-              aria-label={`Open profile for ${profile.displayName} (${animalBuddy.label})`}
-              title={animalBuddy.label}
-              data-testid="inbox-animal-buddy"
-              className="group inline-flex min-h-[42px] items-center gap-2 text-left transition-colors shrink-0 sm:rounded-2xl sm:border sm:border-[#E7E3F3] sm:bg-white sm:px-2.5 sm:py-1 sm:hover:bg-[#F3F0FF]"
-            >
-              <span aria-hidden="true" className="inline-flex h-[50px] w-[90px] shrink-0 items-center justify-center sm:h-[54px] sm:w-[98px]">
-                <AnimatedAnimalBuddy id={animalBuddy.id} label={animalBuddy.label} className="h-[50px] w-[90px] sm:h-[54px] sm:w-[98px]" />
-              </span>
-              <span className="hidden sm:block">
-                <span className="block text-xs font-semibold text-[#201C2B] leading-tight">
-                  {profile.displayName}
-                </span>
-                <span className="block text-[11px] text-[#716D7D]">
-                  {profile.country}
-                </span>
-              </span>
+              {streak.activeToday && (
+                <Check className="h-3 w-3 shrink-0 text-[#175B40]" aria-hidden="true" />
+              )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            aria-label={`Open profile for ${profile.displayName} (${animalBuddy.label})`}
+            title={animalBuddy.label}
+            data-testid="inbox-animal-buddy"
+            className="group inline-flex min-h-[30px] items-center gap-1.5 text-left transition-colors shrink-0 sm:rounded-full sm:border sm:border-[#E7E3F3] sm:bg-white sm:px-2 sm:py-0.5 sm:hover:bg-[#F3F0FF]"
+          >
+            <span aria-hidden="true" className="inline-flex h-[32px] w-[58px] shrink-0 items-center justify-center sm:h-[34px] sm:w-[62px]">
+              <AnimatedAnimalBuddy id={animalBuddy.id} label={animalBuddy.label} className="h-[32px] w-[58px] sm:h-[34px] sm:w-[62px]" />
+            </span>
+            <span className="hidden sm:block text-xs font-semibold text-[#201C2B] leading-tight pr-0.5">
+              {profile.displayName}
+            </span>
+          </button>
         </div>
 
-        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2.5 w-full sm:w-auto">
-          <div className="flex flex-1 sm:flex-none min-w-0 items-center rounded-[14px] bg-[#F3F0FF] p-1">
+        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+          <div className="flex flex-1 sm:flex-none min-w-0 items-center rounded-xl bg-[#F3F0FF] p-0.5">
             <button
               type="button"
               onClick={() => {
@@ -780,7 +787,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onSelectConversation(null);
               }}
               aria-pressed={filterTab === 'chats'}
-              className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-[40px] items-center justify-center rounded-xl px-2.5 sm:px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex flex-1 sm:flex-none min-h-[32px] sm:min-h-[34px] items-center justify-center rounded-[10px] px-2.5 sm:px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 filterTab === 'chats' ? 'bg-white text-[#6C4CF1] shadow-xs' : 'text-[#524E5E]'
               }`}
             >
@@ -793,13 +800,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onSelectConversation(null);
               }}
               aria-pressed={filterTab === 'requests'}
-              className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-[40px] items-center justify-center gap-1 sm:gap-1.5 rounded-xl px-2.5 sm:px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex flex-1 sm:flex-none min-h-[32px] sm:min-h-[34px] items-center justify-center gap-1 rounded-[10px] px-2.5 sm:px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 filterTab === 'requests' ? 'bg-white text-[#6C4CF1] shadow-xs' : 'text-[#524E5E]'
               }`}
             >
               <span>Requests</span>
               {requests.length > 0 ? (
-                <span className="relative unread-badge-pulse inline-flex h-4.5 min-w-4.5 sm:h-5 sm:min-w-5 items-center justify-center rounded-full bg-[#FF6B70] px-1 sm:px-1.5 text-[11px] sm:text-xs font-semibold text-white tabular-nums">
+                <span className="relative unread-badge-pulse inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-semibold text-white tabular-nums">
                   {requests.length}
                 </span>
               ) : (
@@ -817,9 +824,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onRefreshPeople();
               }
             }}
-            className="inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-[14px] bg-[#6C4CF1] px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[34px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#6C4CF1] px-2.5 sm:px-3 text-xs font-semibold text-white hover:bg-[#5738DB] whitespace-nowrap shrink-0"
           >
-            <MessageSquarePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             New chat
           </button>
         </div>
@@ -828,7 +835,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
       {incomingRequests.length > 0 && (
         <section
           aria-label="Friend requests"
-          className={`rounded-[20px] border border-[#DDD7EE] bg-[#F3F0FF]/70 p-4 space-y-3 ${
+          className={`rounded-2xl border border-[#DDD7EE] bg-[#F3F0FF]/70 p-3 space-y-2 ${
             activeConversation ? 'hidden lg:block' : 'block'
           }`}
         >
@@ -886,25 +893,68 @@ export const InboxView: React.FC<InboxViewProps> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 lg:gap-5">
         {/* List pane */}
         <section
           className={`lg:col-span-5 rounded-[20px] border border-[#E7E3F3] bg-white overflow-hidden ${
             activeConversation ? 'hidden lg:block' : 'block'
           }`}
         >
+          {(rawList.length > 0 || chatSearchQuery.trim().length > 0) && (
+            <div className="border-b border-[#F1EEF8] p-2">
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#716D7D]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={chatSearchQuery}
+                  onChange={(e) => setChatSearchQuery(e.target.value)}
+                  placeholder="Search chats or friends…"
+                  aria-label="Search chats or friends"
+                  data-testid="inbox-chat-search-input"
+                  className="min-h-[36px] w-full rounded-full bg-[#F1EEF8] pl-9 pr-8 text-[13px] text-[#201C2B] placeholder:text-[#716D7D] focus:outline-none focus:ring-2 focus:ring-[#6C4CF1]/40"
+                />
+                {chatSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setChatSearchQuery('')}
+                    aria-label="Clear chat search"
+                    className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[#716D7D] hover:bg-white"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {list.length === 0 ? (
             <div className="p-8 text-center space-y-2">
               <p className="font-display text-base font-semibold text-[#201C2B]">
-                {filterTab === 'chats'
-                  ? 'No conversations yet.'
-                  : 'All caught up on requests.'}
+                {chatSearchQuery.trim()
+                  ? `No ${filterTab === 'chats' ? 'chats' : 'requests'} matched “${chatSearchQuery.trim()}”.`
+                  : filterTab === 'chats'
+                    ? 'No conversations yet.'
+                    : 'All caught up on requests.'}
               </p>
               <p className="text-sm text-[#716D7D]">
-                {filterTab === 'chats'
-                  ? 'Find a game or say hello to a friend.'
-                  : 'New messages from people you haven’t connected with will appear here.'}
+                {chatSearchQuery.trim()
+                  ? 'Try another name or clear your search.'
+                  : filterTab === 'chats'
+                    ? 'Find a game or say hello to a friend.'
+                    : 'New messages from people you haven’t connected with will appear here.'}
               </p>
+              {chatSearchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setChatSearchQuery('')}
+                  className="mt-1 inline-flex min-h-[36px] items-center justify-center rounded-xl bg-[#F3F0FF] px-3.5 text-xs font-semibold text-[#6C4CF1] hover:bg-[#E7E0FF]"
+                >
+                  Clear search
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-[#F1EEF8]">
@@ -916,7 +966,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     key={conv.id}
                     type="button"
                     onClick={() => onSelectConversation(conv.id)}
-                    className={`flex w-full items-center gap-3.5 p-4 text-left transition-colors ${
+                    className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors ${
                       isSelected ? 'bg-[#F3F0FF]' : 'hover:bg-[#FAF9FE]'
                     }`}
                   >

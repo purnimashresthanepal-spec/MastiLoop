@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { PushNotifications } from '@capacitor/push-notifications';
 import {
   collection,
   deleteDoc,
@@ -11,6 +13,15 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+
+const API_BASE_URL = (
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  typeof import.meta.env.VITE_API_BASE_URL === 'string'
+    ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '')
+    : ''
+);
+const PUSH_API_URL = `${API_BASE_URL}/api/push`;
 
 export interface PushServerConfig {
   configured: boolean;
@@ -36,9 +47,11 @@ export interface PushDiagnosticsSnapshot {
 
 interface PushRegistryEntry {
   id: string;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
+  kind?: 'fcm';
+  token?: string;
+  endpoint?: string;
+  p256dh?: string;
+  auth?: string;
   userAgent: string;
   updatedAtMs: number;
 }
@@ -176,7 +189,16 @@ let cachedServerConfig: PushServerConfig | null = null;
 let cachedConfigFetchedAt = 0;
 const CONFIG_TTL_MS = 60_000;
 
+export function isNativeAndroidPushSupported(): boolean {
+  try {
+    return typeof window !== 'undefined' && Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
 export function isWebPushSupported(): boolean {
+  if (isNativeAndroidPushSupported()) return true;
   return (
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
@@ -236,7 +258,7 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
     return cachedServerConfig;
   }
   try {
-    const res = await fetch('/api/push', { method: 'GET', cache: 'no-store' });
+    const res = await fetch(PUSH_API_URL, { method: 'GET', cache: 'no-store' });
     if (!res.ok) {
       return cachedServerConfig || { configured: false, publicKey: null };
     }
@@ -309,23 +331,28 @@ async function readPushTargetRegistry(uid: string): Promise<PushRegistryEntry[]>
     if (typeof raw !== 'string' || !raw.trim()) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item) => ({
-        id: typeof item.id === 'string' ? item.id.trim() : '',
-        endpoint: typeof item.endpoint === 'string' ? item.endpoint.trim() : '',
-        p256dh: typeof item.p256dh === 'string' ? item.p256dh.trim() : '',
-        auth: typeof item.auth === 'string' ? item.auth.trim() : '',
-        userAgent: typeof item.userAgent === 'string' ? item.userAgent.slice(0, 120) : 'Browser',
-        updatedAtMs: typeof item.updatedAtMs === 'number' ? item.updatedAtMs : 0,
-      }))
-      .filter(
-        (entry) =>
-          entry.id.length > 0 &&
-          entry.endpoint.startsWith('https://') &&
-          entry.p256dh.length >= 20 &&
-          entry.auth.length >= 8,
-      );
+    const entries: PushRegistryEntry[] = [];
+    for (const rawItem of parsed) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      const userAgent = typeof item.userAgent === 'string' ? item.userAgent.slice(0, 120) : 'Browser';
+      const updatedAtMs = typeof item.updatedAtMs === 'number' ? item.updatedAtMs : 0;
+      if (item.kind === 'fcm') {
+        const token = typeof item.token === 'string' ? item.token.trim() : '';
+        if (id && token.length >= 20 && token.length <= 4096) {
+          entries.push({ id, kind: 'fcm', token, userAgent, updatedAtMs });
+        }
+        continue;
+      }
+      const endpoint = typeof item.endpoint === 'string' ? item.endpoint.trim() : '';
+      const p256dh = typeof item.p256dh === 'string' ? item.p256dh.trim() : '';
+      const auth = typeof item.auth === 'string' ? item.auth.trim() : '';
+      if (id && endpoint.startsWith('https://') && p256dh.length >= 20 && auth.length >= 8) {
+        entries.push({ id, endpoint, p256dh, auth, userAgent, updatedAtMs });
+      }
+    }
+    return entries;
   } catch {
     return [];
   }
@@ -335,15 +362,21 @@ async function writePushTargetRegistry(uid: string, entries: PushRegistryEntry[]
   const deduped: PushRegistryEntry[] = [];
   const seenIds = new Set<string>();
   const seenEndpoints = new Set<string>();
+  const seenTokens = new Set<string>();
   for (const entry of entries) {
-    if (!entry.id || !entry.endpoint.startsWith('https://')) continue;
-    if (seenIds.has(entry.id) || seenEndpoints.has(entry.endpoint)) continue;
-    seenIds.add(entry.id);
-    seenEndpoints.add(entry.endpoint);
-    deduped.push({
-      ...entry,
-      userAgent: entry.userAgent.slice(0, 120),
-    });
+    if (!entry.id || seenIds.has(entry.id)) continue;
+    if (entry.kind === 'fcm') {
+      if (!entry.token || seenTokens.has(entry.token)) continue;
+      seenIds.add(entry.id);
+      seenTokens.add(entry.token);
+      deduped.push({ ...entry, userAgent: entry.userAgent.slice(0, 120) });
+    } else {
+      if (!entry.endpoint || !entry.endpoint.startsWith('https://')) continue;
+      if (seenEndpoints.has(entry.endpoint)) continue;
+      seenIds.add(entry.id);
+      seenEndpoints.add(entry.endpoint);
+      deduped.push({ ...entry, userAgent: entry.userAgent.slice(0, 120) });
+    }
     if (deduped.length >= MAX_REGISTRY_DEVICES) break;
   }
 
@@ -363,7 +396,12 @@ async function writePushTargetRegistry(uid: string, entries: PushRegistryEntry[]
 
 async function upsertPushTargetRegistry(uid: string, entry: PushRegistryEntry): Promise<void> {
   const existing = await readPushTargetRegistry(uid);
-  const filtered = existing.filter((d) => d.id !== entry.id && d.endpoint !== entry.endpoint);
+  const filtered = existing.filter((d) => {
+    if (d.id === entry.id) return false;
+    if (entry.kind === 'fcm' && d.kind === 'fcm' && entry.token && d.token === entry.token) return false;
+    if (entry.kind !== 'fcm' && d.kind !== 'fcm' && entry.endpoint && d.endpoint === entry.endpoint) return false;
+    return true;
+  });
   await writePushTargetRegistry(uid, [entry, ...filtered]);
 }
 
@@ -413,7 +451,7 @@ async function postPushWithTokenRetry(
 
   const sendOnce = async (forceRefresh: boolean) => {
     const idToken = await currentUser.getIdToken(forceRefresh);
-    return fetch('/api/push', {
+    return fetch(PUSH_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -431,11 +469,80 @@ async function postPushWithTokenRetry(
   return res;
 }
 
+async function subscribeNativeAndroidFcm(uid: string): Promise<WebPushSyncResult> {
+  try {
+    let perm = await PushNotifications.checkPermissions();
+    if (perm.receive === 'prompt') {
+      perm = await PushNotifications.requestPermissions();
+    }
+    if (perm.receive !== 'granted') {
+      return { ok: false, reason: 'permission-denied' };
+    }
+
+    const token = await new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('FCM registration timed out.'));
+        }
+      }, 10_000);
+
+      void PushNotifications.addListener('registration', (t) => {
+        if (!settled && t.value) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(t.value);
+        }
+      });
+      void PushNotifications.addListener('registrationError', (err) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          reject(new Error(err.error || 'FCM registration failed.'));
+        }
+      });
+      void PushNotifications.register().catch((err) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error('FCM registration failed.'));
+        }
+      });
+    });
+
+    const subId = `fcm_${(await computeSubscriptionId(token)).replace(/^sub_/, '')}`;
+    await upsertPushTargetRegistry(uid, {
+      id: subId,
+      kind: 'fcm',
+      token,
+      userAgent: (navigator.userAgent || 'Android APK').slice(0, 120),
+      updatedAtMs: Date.now(),
+    });
+    setCachedPushActive(true);
+    return { ok: true, subscriptionId: subId };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'error',
+      error: err instanceof Error ? err.message : 'Could not register Android call alerts.',
+    };
+  }
+}
+
 export async function subscribeDeviceToWebPush(
   uid: string,
   options?: { explicit?: boolean },
 ): Promise<WebPushSyncResult> {
   if (!uid) return { ok: false, reason: 'signed-out' };
+  if (isNativeAndroidPushSupported()) {
+    if (options?.explicit) {
+      setPushExplicitlyOptedOut(false);
+    } else if (isPushExplicitlyOptedOut()) {
+      return { ok: false, reason: 'opted-out' };
+    }
+    return subscribeNativeAndroidFcm(uid);
+  }
   if (!isWebPushSupported()) return { ok: false, reason: 'unsupported' };
   if (Notification.permission !== 'granted') return { ok: false, reason: 'permission-denied' };
   if (options?.explicit) {

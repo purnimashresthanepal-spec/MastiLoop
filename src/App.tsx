@@ -135,6 +135,7 @@ import {
   buildRepostCaption,
   buildRepostStoragePath,
   buildTextPostMedia,
+  clampSocialText,
   extractThumbnailFromCaption,
   filterAndGroupActiveStatuses,
   filterAndSortPosts,
@@ -245,7 +246,11 @@ import {
   subscribeToSwMessageOpen,
   subscribeToSwUrlOpen,
 } from './utils/callNotification';
-import { sendServerWebPush, subscribeDeviceToWebPush } from './services/pushService';
+import {
+  isNativeAndroidPushSupported,
+  sendServerWebPush,
+  subscribeDeviceToWebPush,
+} from './services/pushService';
 import {
   hasMediaAccessForMode,
   markMediaAccessGranted,
@@ -3481,7 +3486,11 @@ export default function App() {
     });
   };
 
-  const handleSharePostToPerson = async (post: SocialPost, person: Person) => {
+  const handleSharePostToPerson = async (
+    post: SocialPost,
+    person: Person,
+    options?: { note?: string; silent?: boolean },
+  ) => {
     const isReel = isVideoPostMedia(post.imageUrl, post.storagePath);
     const thumbnailUrl =
       post.thumbnailUrl || extractThumbnailFromCaption(post.caption).thumbnailUrl || undefined;
@@ -3489,9 +3498,11 @@ export default function App() {
       typeof window !== 'undefined'
         ? `${window.location.origin}${window.location.pathname}?${isReel ? 'reel' : 'post'}=${encodeURIComponent(post.id)}`
         : undefined;
-    const shareText = isReel
+    const baseShareText = isReel
       ? buildReelShareChatMessage(post, shareUrl)
       : buildPostShareChatMessage(post, shareUrl);
+    const trimmedNote = options?.note?.trim() ?? '';
+    const shareText = trimmedNote ? `${trimmedNote}\n\n${baseShareText}` : baseShareText;
     const remoteThumb =
       thumbnailUrl && /^https?:\/\//i.test(thumbnailUrl) && thumbnailUrl.length <= 512
         ? thumbnailUrl
@@ -3526,11 +3537,13 @@ export default function App() {
         mediaUrl: remoteMediaUrl,
         areFriends: true,
       });
-      showToast(
-        isReel
-          ? `Shared Reel link & thumbnail with ${person.name}!`
-          : `Shared post with ${person.name} in Inbox.`,
-      );
+      if (!options?.silent) {
+        showToast(
+          isReel
+            ? `Shared Reel link & thumbnail with ${person.name}!`
+            : `Shared post with ${person.name} in Inbox.`,
+        );
+      }
       return;
     }
 
@@ -3580,11 +3593,13 @@ export default function App() {
         ],
       };
     });
-    showToast(
-      isReel
-        ? `Shared Reel with ${person.name} in Inbox.`
-        : `Shared post with ${person.name} in Inbox.`,
-    );
+    if (!options?.silent) {
+      showToast(
+        isReel
+          ? `Shared Reel with ${person.name} in Inbox.`
+          : `Shared post with ${person.name} in Inbox.`,
+      );
+    }
   };
 
   const handlePublishStatus = async (params: {
@@ -3770,7 +3785,10 @@ export default function App() {
     showToast('Status removed.', 'info');
   };
 
-  const handleRepostPost = async (post: SocialPost) => {
+  const handleRepostPost = async (
+    post: SocialPost,
+    options?: { note?: string; visibility?: PostVisibility },
+  ) => {
     const isTextOnly = isTextOnlyPost(post);
     const isVideo = !isTextOnly && isVideoPostMedia(post.imageUrl, post.storagePath);
     const textMedia = isTextOnly ? buildTextPostMedia(getTextPostBackgroundId(post)) : null;
@@ -3778,11 +3796,16 @@ export default function App() {
       ? textMedia.storagePath
       : buildRepostStoragePath(post.id, isVideo);
     const repostImageUrl = textMedia ? textMedia.imageUrl : post.imageUrl;
-    const baseCaption = buildRepostCaption(
+    const baseRepostCaption = buildRepostCaption(
       { authorUsername: post.authorUsername, authorName: post.authorName },
       post.caption,
       SOCIAL_LIMITS.POST_CAPTION_MAX,
     );
+    const trimmedNote = options?.note?.trim() ?? '';
+    const baseCaption = trimmedNote
+      ? clampSocialText(`${trimmedNote}\n\n${baseRepostCaption}`, SOCIAL_LIMITS.POST_CAPTION_MAX)
+      : baseRepostCaption;
+    const targetVisibility: PostVisibility = options?.visibility ?? 'public';
     const thumbUrl = isTextOnly
       ? null
       : post.thumbnailUrl || extractThumbnailFromCaption(post.caption).thumbnailUrl || null;
@@ -3797,7 +3820,7 @@ export default function App() {
         imageUrl: repostImageUrl,
         storagePath: repostStoragePath,
         caption: finalCaption,
-        visibility: 'public',
+        visibility: targetVisibility,
       });
       const createdWithThumb: SocialPost = thumbUrl ? { ...created, thumbnailUrl: thumbUrl } : created;
       setLivePosts((prev) => [createdWithThumb, ...prev]);
@@ -3805,7 +3828,7 @@ export default function App() {
         ...prev,
         profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       }));
-      showToast('Reposted to your feed!');
+      showToast(trimmedNote ? 'Shared to your feed!' : 'Reposted to your feed!');
       return;
     }
 
@@ -3822,7 +3845,7 @@ export default function App() {
       thumbnailUrl: thumbUrl ?? undefined,
       storagePath: repostStoragePath,
       caption: finalCaption,
-      visibility: 'public',
+      visibility: targetVisibility,
       likesCount: 0,
       commentsCount: 0,
       createdAtMs: Date.now(),
@@ -3832,7 +3855,7 @@ export default function App() {
       profile: { ...prev.profile, postsCount: (prev.profile.postsCount ?? 0) + 1 },
       socialPosts: [localPost, ...(prev.socialPosts ?? [])],
     }));
-    showToast('Reposted to your feed!');
+    showToast(trimmedNote ? 'Shared to your feed!' : 'Reposted to your feed!');
   };
 
   const handleSharePostToStory = async (post: SocialPost) => {
@@ -4345,7 +4368,10 @@ export default function App() {
   // Re-sync push subscription once profile/friendships finish loading (recovers brand-new accounts)
   useEffect(() => {
     if (!authReady || !verifiedAuthUser || !state.onboardingComplete || !friendshipsLoaded) return;
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (
+      isNativeAndroidPushSupported() ||
+      (typeof Notification !== 'undefined' && Notification.permission === 'granted')
+    ) {
       void subscribeDeviceToWebPush(verifiedAuthUser.uid).catch(() => {});
     }
   }, [authReady, verifiedAuthUser, state.onboardingComplete, friendshipsLoaded]);
@@ -5005,6 +5031,9 @@ export default function App() {
               onAddComment={handleAddPostComment}
               onDeleteComment={handleDeletePostComment}
               onSharePostToPerson={handleSharePostToPerson}
+              onRepostPost={handleRepostPost}
+              onSharePostToStory={handleSharePostToStory}
+              onNotify={(msg) => showToast(msg)}
               onReportPost={(post) =>
                 setReportTarget({ type: 'post', id: post.id, name: `${post.authorName}’s reel` })
               }
@@ -5055,6 +5084,7 @@ export default function App() {
               onReplyToStatus={handleReplyToStatus}
               onRepostPost={handleRepostPost}
               onSharePostToStory={handleSharePostToStory}
+              onNotify={(msg) => showToast(msg)}
               onRepostStatusToStory={handleRepostStatusToStory}
               onRepostStatusToFeed={handleRepostStatusToFeed}
               onRefreshPeople={() => void loadRemoteDirectory()}

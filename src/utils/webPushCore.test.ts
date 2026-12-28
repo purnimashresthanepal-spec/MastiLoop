@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildFcmV1Message,
   checkPushRateLimit,
   generateServerVapidKeys,
   getVapidConfig,
@@ -376,4 +377,50 @@ test('validateVapidKeyPair catches mismatched keys and sanitizePushRequest suppo
   });
   assert.equal(registryParsed?.length, 1);
   assert.equal(registryParsed?.[0].id, 'sub_good');
+});
+
+test('parseFirestorePushTargetsDoc accepts Android FCM tokens alongside web push targets and buildFcmV1Message formats HIGH priority data payloads', () => {
+  const mixed = parseFirestorePushTargetsDoc({
+    fields: {
+      devicesJson: {
+        stringValue: JSON.stringify([
+          {
+            id: 'fcm_android_1',
+            kind: 'fcm',
+            token: 'fcm_token_example_abcdefghijklmnopqrstuvwxyz0123456789',
+          },
+          {
+            id: 'fcm_short_bad',
+            kind: 'fcm',
+            token: 'too_short',
+          },
+          {
+            id: 'sub_web_1',
+            endpoint: 'https://fcm.googleapis.com/fcm/send/web1',
+            p256dh: 'BExampleP256dhKeyValueLongEnough',
+            auth: 'AuthSecretVal',
+          },
+        ]),
+      },
+    },
+  });
+  assert.equal(mixed?.length, 2);
+  assert.equal(mixed?.[0].kind, 'fcm');
+  assert.equal(mixed?.[1].id, 'sub_web_1');
+
+  const fcmMsg = buildFcmV1Message(
+    'fcm_token_example_abcdefghijklmnopqrstuvwxyz0123456789',
+    {
+      type: 'incoming-call',
+      callId: 'call_123',
+      channelId: 'room:room_1',
+      mode: 'voice',
+      callerName: 'Sita',
+    },
+    { ttl: 60, urgency: 'high' },
+  );
+  assert.equal(fcmMsg.message.android.priority, 'HIGH');
+  assert.equal(fcmMsg.message.android.ttl, '60s');
+  assert.equal(fcmMsg.message.data.type, 'incoming-call');
+  assert.equal(fcmMsg.message.data.channelId, 'room:room_1');
 });
