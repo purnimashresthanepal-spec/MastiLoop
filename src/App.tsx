@@ -91,6 +91,8 @@ import {
 } from './services/chatService';
 import {
   castDailyPollVoteInFirestore,
+  createRoomInFirestore,
+  deleteRoomInFirestore,
   postDailyNoteToFirestore,
   publishTwoTruthsToFirestore,
   sendRoomMessageToFirestore,
@@ -100,6 +102,7 @@ import {
   subscribeToDailyNotes,
   subscribeToDailyPollVotes,
   subscribeToRoomMessages,
+  subscribeToRooms,
   subscribeToSafetyReports,
   subscribeToTwoTruthsCards,
 } from './services/communityService';
@@ -163,12 +166,16 @@ import {
   mergeCommunityMemberCounts,
   mergeLiveDailyNotes,
   mergeLiveDailyPollVotes,
+  mergeLiveRooms,
   mergeLiveTwoTruths,
   mergeRoomWithLiveMessages,
+  sanitizeCreateRoomInput,
+  type CreateRoomInput,
   type FirestoreCommunityMembershipRecord,
   type FirestoreDailyNoteRecord,
   type FirestoreDailyPollVoteRecord,
   type FirestoreRoomMessageRecord,
+  type FirestoreRoomRecord,
   type FirestoreSafetyReportRecord,
   type FirestoreTwoTruthsRecord,
 } from './utils/communityLogic';
@@ -236,8 +243,9 @@ import {
   subscribeToSwCallActions,
   subscribeToSwIncomingCallPush,
   subscribeToSwMessageOpen,
+  subscribeToSwUrlOpen,
 } from './utils/callNotification';
-import { subscribeDeviceToWebPush } from './services/pushService';
+import { sendServerWebPush, subscribeDeviceToWebPush } from './services/pushService';
 import {
   hasMediaAccessForMode,
   markMediaAccessGranted,
@@ -403,6 +411,7 @@ export default function App() {
   const [liveDailyNotes, setLiveDailyNotes] = useState<FirestoreDailyNoteRecord[]>([]);
   const [liveMemberships, setLiveMemberships] = useState<FirestoreCommunityMembershipRecord[]>([]);
   const [selfJoinedCommunityIds, setSelfJoinedCommunityIds] = useState<string[]>([]);
+  const [liveRooms, setLiveRooms] = useState<FirestoreRoomRecord[]>([]);
   const [liveRoomMessagesByRoom, setLiveRoomMessagesByRoom] = useState<
     Record<string, FirestoreRoomMessageRecord[]>
   >({});
@@ -458,6 +467,7 @@ export default function App() {
   const pendingSwCallActionRef = useRef<{
     action: 'answer' | 'decline' | 'open';
     callId: string;
+    channelId?: string | null;
   } | null>(null);
   const activeTabRef = useRef<TabId>(activeTab);
   activeTabRef.current = activeTab;
@@ -639,6 +649,7 @@ export default function App() {
         setLiveDailyNotes([]);
         setLiveMemberships([]);
         setSelfJoinedCommunityIds([]);
+        setLiveRooms([]);
         setLiveRoomMessagesByRoom({});
         setLiveTwoTruths([]);
         setLiveSafetyReports([]);
@@ -672,6 +683,7 @@ export default function App() {
         setLiveDailyNotes([]);
         setLiveMemberships([]);
         setSelfJoinedCommunityIds([]);
+        setLiveRooms([]);
         setLiveRoomMessagesByRoom({});
         setLiveTwoTruths([]);
         setLiveSafetyReports([]);
@@ -824,6 +836,7 @@ export default function App() {
         setSelfJoinedCommunityIds(selfIds);
       },
     );
+    const unsubRooms = subscribeToRooms(setLiveRooms);
     const unsubTwoTruths = subscribeToTwoTruthsCards(setLiveTwoTruths);
     const unsubSafetyReports = subscribeToSafetyReports(
       verifiedAuthUser.uid,
@@ -878,6 +891,7 @@ export default function App() {
       unsubPollVotes();
       unsubDailyNotes();
       unsubMemberships();
+      unsubRooms();
       unsubTwoTruths();
       unsubSafetyReports();
       unsubGameSessions();
@@ -1147,6 +1161,7 @@ export default function App() {
       setLiveDailyNotes([]);
       setLiveMemberships([]);
       setSelfJoinedCommunityIds([]);
+      setLiveRooms([]);
       setLiveRoomMessagesByRoom({});
       setLiveTwoTruths([]);
       setLiveSafetyReports([]);
@@ -1199,11 +1214,12 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const convParam = params.get('conversationId');
     const tabParam = params.get('tab');
+    const roomIdParam = params.get('roomId');
     const reelParam = params.get('reel');
     const postParam = params.get('post');
     if (
       !handledConversationParamRef.current &&
-      (convParam || tabParam === 'inbox' || reelParam || postParam)
+      (convParam || tabParam === 'inbox' || tabParam === 'rooms' || roomIdParam || reelParam || postParam)
     ) {
       handledConversationParamRef.current = true;
       if (convParam || tabParam === 'inbox') {
@@ -1212,6 +1228,11 @@ export default function App() {
           setActiveConversationId(convParam);
           closeMessageNotifications(convParam);
         }
+      } else if (tabParam === 'rooms' || roomIdParam) {
+        setActiveTab('rooms');
+        if (roomIdParam) {
+          setActiveRoomId(roomIdParam);
+        }
       } else if (reelParam) {
         setActiveTab('reels');
       } else if (postParam) {
@@ -1219,6 +1240,7 @@ export default function App() {
       }
       params.delete('conversationId');
       params.delete('tab');
+      params.delete('roomId');
       params.delete('reel');
       params.delete('post');
       const nextSearch = params.toString();
@@ -1228,17 +1250,20 @@ export default function App() {
 
     const callActionParam = params.get('callAction');
     const callIdParam = params.get('callId');
+    const channelIdParam = params.get('channelId');
     if (
       !pendingSwCallActionRef.current &&
-      callIdParam &&
+      (callIdParam || channelIdParam) &&
       (callActionParam === 'answer' || callActionParam === 'decline' || callActionParam === 'open')
     ) {
       pendingSwCallActionRef.current = {
         action: callActionParam,
-        callId: callIdParam,
+        callId: callIdParam || '',
+        channelId: channelIdParam || null,
       };
       params.delete('callAction');
       params.delete('callId');
+      params.delete('channelId');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
@@ -1249,12 +1274,16 @@ export default function App() {
     }
     const callParam = params.get('call');
     if (!callParam) return;
-    handledCallParamRef.current = true;
 
     if (callParam.startsWith('room:')) {
       const roomId = callParam.slice(5);
-      const room = state.rooms.find((r) => r.id === roomId);
+      const mergedRooms = verifiedAuthUser
+        ? mergeLiveRooms(state.rooms, liveRooms)
+        : state.rooms;
+      const room = mergedRooms.find((r) => r.id === roomId);
       if (room) {
+        handledCallParamRef.current = true;
+        const selfUid = verifiedAuthUser?.uid ?? state.profile.uid;
         setActiveTab('rooms');
         setActiveRoomId(room.id);
         startOrPromptCall({
@@ -1262,11 +1291,14 @@ export default function App() {
           title: room.title,
           mode: 'voice',
           kind: 'group',
-          isHost: room.hostName === state.profile.displayName,
+          isHost: room.hostUid
+            ? Boolean(selfUid && room.hostUid === selfUid)
+            : room.hostName === state.profile.displayName,
           startMuted: true,
         });
       }
     } else if (callParam.startsWith('dm:')) {
+      handledCallParamRef.current = true;
       const convId = callParam.slice(3);
       const conv = state.conversations.find((c) => c.id === convId);
       if (conv) {
@@ -1290,8 +1322,11 @@ export default function App() {
           showToast(eligibility.reason, 'warning');
         }
       }
+    } else {
+      handledCallParamRef.current = true;
     }
   }, [
+    liveRooms,
     showToast,
     startOrPromptCall,
     state.blockedPersonIds,
@@ -1299,7 +1334,9 @@ export default function App() {
     state.onboardingComplete,
     state.profile.privacy.callsAllowedFrom,
     state.profile.displayName,
+    state.profile.uid,
     state.rooms,
+    verifiedAuthUser,
   ]);
 
   const liveFriendUids = verifiedAuthUser
@@ -1372,15 +1409,18 @@ export default function App() {
     : { communities: state.communities, joinedIds: state.joinedCommunityIds };
   const effectiveCommunities = communityMerge.communities;
   const effectiveJoinedCommunityIds = communityMerge.joinedIds;
+  const mergedBaseRooms = verifiedAuthUser
+    ? mergeLiveRooms(state.rooms, liveRooms)
+    : state.rooms;
   const effectiveRooms = verifiedAuthUser
-    ? state.rooms.map((room) =>
+    ? mergedBaseRooms.map((room) =>
         mergeRoomWithLiveMessages(
           room,
           liveRoomMessagesByRoom[room.id] ?? [],
           verifiedAuthUser.uid,
         ),
       )
-    : state.rooms;
+    : mergedBaseRooms;
   const effectiveTwoTruthsItems = verifiedAuthUser
     ? mergeLiveTwoTruths(liveTwoTruths, INITIAL_TWO_TRUTHS)
     : [...state.customTwoTruths, ...INITIAL_TWO_TRUTHS];
@@ -2495,7 +2535,83 @@ export default function App() {
     }));
     setActiveTab('rooms');
     setActiveRoomId(roomId);
-    showToast('Joined muted. Raise your hand whenever you’re ready.', 'info');
+    showToast('Joined room. Tap Voice call anytime to talk.', 'info');
+  };
+
+  const handleCreateRoom = async (input: CreateRoomInput, startVoiceCall: boolean) => {
+    const clean = sanitizeCreateRoomInput(input);
+    if (!clean) {
+      throw new Error('Room name needs at least 3 characters.');
+    }
+
+    let createdRoom: Room;
+    if (verifiedAuthUser) {
+      const saved = await createRoomInFirestore(verifiedAuthUser.uid, state.profile, clean);
+      setLiveRooms((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      createdRoom = {
+        id: saved.id,
+        title: saved.title,
+        topic: saved.topic,
+        description: saved.description,
+        category: saved.category,
+        language: saved.language,
+        hostUid: saved.hostUid,
+        hostName: saved.hostName,
+        hostInitials: saved.hostInitials,
+        hostColor: saved.hostColor,
+        participantsCount: 1,
+        rules: saved.rules,
+        messages: [],
+      };
+    } else {
+      const roomId = `room_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      createdRoom = {
+        id: roomId,
+        title: clean.title,
+        topic: clean.topic,
+        description: clean.description,
+        category: clean.category,
+        language: clean.language,
+        hostUid: state.profile.uid,
+        hostName: state.profile.displayName,
+        hostInitials: state.profile.avatarInitials,
+        hostColor: state.profile.avatarColor,
+        participantsCount: 1,
+        rules: clean.rules,
+        messages: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        rooms: [createdRoom, ...prev.rooms],
+      }));
+    }
+
+    setActiveTab('rooms');
+    setActiveRoomId(createdRoom.id);
+    if (startVoiceCall) {
+      handleRequestGroupCall(createdRoom, 'voice', { startMuted: false });
+      showToast(`Created "${createdRoom.title}" and started voice call!`);
+    } else {
+      showToast(`Created "${createdRoom.title}"!`);
+    }
+  };
+
+  const handleDeleteRoom = async (roomId: string) => {
+    try {
+      if (verifiedAuthUser) {
+        await deleteRoomInFirestore(roomId);
+        setLiveRooms((prev) => prev.filter((r) => r.id !== roomId));
+      } else {
+        setState((prev) => ({
+          ...prev,
+          rooms: prev.rooms.filter((r) => r.id !== roomId),
+        }));
+      }
+      setActiveRoomId((prev) => (prev === roomId ? null : prev));
+      showToast('Room deleted.', 'info');
+    } catch (error) {
+      showToast(formatFirebaseErrorMessage(error, 'Could not delete room.'), 'warning');
+    }
   };
 
   const handleSendRoomMessage = (roomId: string, text: string) => {
@@ -3941,6 +4057,7 @@ export default function App() {
     setLiveDailyNotes([]);
     setLiveMemberships([]);
     setSelfJoinedCommunityIds([]);
+    setLiveRooms([]);
     setLiveRoomMessagesByRoom({});
     setLiveTwoTruths([]);
     setLiveSafetyReports([]);
@@ -4047,15 +4164,96 @@ export default function App() {
     });
   };
 
-  const handleRequestGroupCall = (room: Room, mode: CallMode) => {
+  const handleRequestGroupCall = (
+    room: Room,
+    mode: CallMode,
+    options?: { startMuted?: boolean },
+  ) => {
+    const selfUid = verifiedAuthUser?.uid ?? state.profile.uid;
+    const isHost = room.hostUid
+      ? Boolean(selfUid && room.hostUid === selfUid)
+      : room.hostName === state.profile.displayName;
     startOrPromptCall({
       channelId: `room:${room.id}`,
       title: room.title,
       mode,
       kind: 'group',
-      isHost: room.hostName === state.profile.displayName,
-      startMuted: true,
+      isHost,
+      startMuted: options?.startMuted ?? true,
     });
+  };
+
+  const handleRequestGroupCallRef = useRef(handleRequestGroupCall);
+  handleRequestGroupCallRef.current = handleRequestGroupCall;
+  const effectiveRoomsRef = useRef(effectiveRooms);
+  effectiveRoomsRef.current = effectiveRooms;
+
+  const handleInviteFriendsToRoom = async (
+    room: Room,
+    friendUids: string[],
+    withCallRing: boolean,
+  ) => {
+    const uniqueUids = Array.from(
+      new Set(friendUids.map((id) => id.trim()).filter(Boolean)),
+    ).slice(0, 10);
+    if (uniqueUids.length === 0) return;
+
+    if (!verifiedAuthUser) {
+      showToast(`Invited ${uniqueUids.length} friend${uniqueUids.length === 1 ? '' : 's'} to ${room.title}!`);
+      return;
+    }
+
+    const actorName = state.profile.displayName.trim() || 'Friend';
+    const actorInitials = state.profile.avatarInitials || actorName.slice(0, 2).toUpperCase();
+    const actorColor = state.profile.avatarColor || '#6C4CF1';
+    const actorPhotoURL = state.profile.photoURL;
+    const callLabel = `${actorName} • ${room.title}`.slice(0, 40);
+    const inviteCallId = `roominv_${Date.now().toString(36)}`;
+    const targetRoomUrl = `/?tab=rooms&roomId=${encodeURIComponent(room.id)}`;
+
+    await Promise.allSettled(
+      uniqueUids.map(async (recipientUid) => {
+        if (recipientUid === verifiedAuthUser.uid) return;
+        await createUserNotification({
+          recipientUid,
+          actorUid: verifiedAuthUser.uid,
+          actorName,
+          actorUsername: state.profile.username,
+          actorInitials,
+          actorColor,
+          actorPhotoURL,
+          type: 'room_invite',
+          targetId: room.id,
+          snippet: room.title,
+          skipPush: true,
+        });
+        if (withCallRing) {
+          await sendServerWebPush(recipientUid, {
+            type: 'incoming-call',
+            callId: inviteCallId,
+            channelId: `room:${room.id}`,
+            mode: 'voice',
+            callerName: callLabel,
+            callerPhotoURL: actorPhotoURL,
+          });
+        } else {
+          await sendServerWebPush(recipientUid, {
+            type: 'activity',
+            title: actorName,
+            body: `Invited you to ${room.title}`.slice(0, 140),
+            url: targetRoomUrl,
+            icon: actorPhotoURL,
+            tag: `roominv_${room.id.slice(0, 48)}`,
+          });
+        }
+      }),
+    );
+
+    showToast(
+      withCallRing
+        ? `Sent room call invite to ${uniqueUids.length} friend${uniqueUids.length === 1 ? '' : 's'}!`
+        : `Invited ${uniqueUids.length} friend${uniqueUids.length === 1 ? '' : 's'} to ${room.title}!`,
+    );
   };
 
   const handleConfirmPermission = () => {
@@ -4156,11 +4354,29 @@ export default function App() {
   useEffect(() => {
     const pending = pendingSwCallActionRef.current;
     if (!pending || !authReady || !verifiedAuthUser) return;
+    if (pending.channelId?.startsWith('room:')) {
+      if (pending.action === 'decline') {
+        pendingSwCallActionRef.current = null;
+        return;
+      }
+      const roomId = pending.channelId.slice(5);
+      const room = effectiveRoomsRef.current.find((r) => r.id === roomId);
+      if (room) {
+        const action = pending.action;
+        pendingSwCallActionRef.current = null;
+        setActiveTab('rooms');
+        setActiveRoomId(room.id);
+        if (action === 'answer') {
+          handleRequestGroupCallRef.current(room, 'voice', { startMuted: false });
+        }
+      }
+      return;
+    }
     if (pending.action === 'decline') {
       pendingSwCallActionRef.current = null;
       if (callSession.incomingCall?.callId === pending.callId) {
         declineIncomingCallRef.current();
-      } else {
+      } else if (pending.callId && !pending.callId.startsWith('roominv_')) {
         void declineDirectCall(pending.callId, verifiedAuthUser.uid).catch(() => {});
       }
       return;
@@ -4172,11 +4388,28 @@ export default function App() {
         handleAcceptIncomingCallRef.current();
       }
     }
-  }, [authReady, verifiedAuthUser, callSession.incomingCall?.callId]);
+  }, [authReady, verifiedAuthUser, callSession.incomingCall?.callId, liveRooms]);
 
   // Handle Answer / Decline tapped directly on the installed app notification banner
   useEffect(() => {
     return subscribeToSwCallActions((msg) => {
+      if (msg.channelId?.startsWith('room:')) {
+        if (msg.action === 'decline') return;
+        const roomId = msg.channelId.slice(5);
+        const room = effectiveRoomsRef.current.find((r) => r.id === roomId);
+        setActiveTab('rooms');
+        setActiveRoomId(roomId);
+        if (room && msg.action === 'answer') {
+          handleRequestGroupCallRef.current(room, 'voice', { startMuted: false });
+        } else if (!room && msg.action === 'answer') {
+          pendingSwCallActionRef.current = {
+            action: 'answer',
+            callId: msg.callId || '',
+            channelId: msg.channelId,
+          };
+        }
+        return;
+      }
       if (msg.action === 'answer') {
         if (callSession.incomingCall?.callId === msg.callId || (!msg.callId && callSession.incomingCall)) {
           handleAcceptIncomingCallRef.current();
@@ -4186,9 +4419,9 @@ export default function App() {
       } else if (msg.action === 'decline') {
         if (callSession.incomingCall?.callId === msg.callId || (!msg.callId && callSession.incomingCall)) {
           declineIncomingCallRef.current();
-        } else if (msg.callId && verifiedAuthUser?.uid) {
+        } else if (msg.callId && !msg.callId.startsWith('roominv_') && verifiedAuthUser?.uid) {
           void declineDirectCall(msg.callId, verifiedAuthUser.uid).catch(() => {});
-        } else if (msg.callId) {
+        } else if (msg.callId && !msg.callId.startsWith('roominv_')) {
           pendingSwCallActionRef.current = { action: 'decline', callId: msg.callId };
         }
       }
@@ -4257,6 +4490,29 @@ export default function App() {
       if (conversationId) {
         handleSelectConversationRef.current(conversationId);
         closeMessageNotifications(conversationId);
+      }
+    });
+  }, []);
+
+  // Open the exact room or tab when a user taps an activity notification (e.g. room invite)
+  useEffect(() => {
+    return subscribeToSwUrlOpen((rawUrl) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const tab = parsed.searchParams.get('tab');
+        const roomId = parsed.searchParams.get('roomId');
+        if (tab === 'rooms' || roomId) {
+          setActiveTab('rooms');
+          if (roomId) setActiveRoomId(roomId);
+        } else if (tab === 'inbox') {
+          setActiveTab('inbox');
+        } else if (tab === 'reels') {
+          setActiveTab('reels');
+        } else {
+          setActiveTab('home');
+        }
+      } catch {
+        setActiveTab('home');
       }
     });
   }, []);
@@ -4957,6 +5213,9 @@ export default function App() {
                 setReportTarget({ type: 'room', id: room.id, name: room.title })
               }
               onRequestGroupCall={handleRequestGroupCall}
+              onCreateRoom={handleCreateRoom}
+              onDeleteRoom={handleDeleteRoom}
+              currentUid={verifiedAuthUser?.uid ?? state.profile.uid}
               onLeaveGroupCall={() => callSession.endCall()}
               onToggleAudio={() => void callSession.toggleAudio()}
               onToggleVideo={() => void callSession.toggleVideo()}
@@ -4965,6 +5224,12 @@ export default function App() {
               onToggleSpeaker={callSession.toggleSpeaker}
               onModerateCall={callSession.moderateParticipant}
               onCopyInvite={handleCopyInvite}
+              friends={effectivePeople.filter(
+                (p) =>
+                  (p.isFriend || liveFriendUids.includes(p.uid ?? p.id)) &&
+                  !effectiveBlockedIds.includes(p.uid ?? p.id),
+              )}
+              onInviteFriendsToRoom={handleInviteFriendsToRoom}
             />
           )}
 
@@ -5353,6 +5618,14 @@ export default function App() {
           } else if (notif.type === 'friend_request') {
             handleNavigate('home');
             setFocusFriendRequests(true);
+          } else if (notif.type === 'room_invite') {
+            const targetRoom = effectiveRooms.find((r) => r.id === notif.targetId);
+            handleNavigate('rooms');
+            if (targetRoom) {
+              setActiveRoomId(targetRoom.id);
+            } else {
+              showToast('This room is no longer available.', 'info');
+            }
           } else {
             handleNavigate('home');
           }

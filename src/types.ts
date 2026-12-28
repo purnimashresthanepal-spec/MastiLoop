@@ -163,6 +163,7 @@ export interface Room {
   topic: string;
   category: 'Culture' | 'Language Exchange' | 'Games' | 'Hangout';
   language: string;
+  hostUid?: string;
   hostName: string;
   hostInitials: string;
   hostColor: string;
@@ -298,7 +299,8 @@ export type UserNotificationType =
   | 'friend_accept'
   | 'friend_post'
   | 'post_mention'
-  | 'story_mention';
+  | 'story_mention'
+  | 'room_invite';
 
 export interface UserNotification {
   id: string;

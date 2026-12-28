@@ -7,6 +7,7 @@ import {
   Heart,
   Image as ImageIcon,
   MessageCircle,
+  Mic,
   Sparkles,
   Trash2,
   UserCheck,
@@ -67,6 +68,11 @@ function renderBadge(type: UserNotificationType) {
       return {
         bg: 'bg-gradient-to-tr from-[#FF6B6B] via-[#E1306C] to-[#833AB4]',
         icon: <Sparkles className="h-3 w-3 text-white" />,
+      };
+    case 'room_invite':
+      return {
+        bg: 'bg-[#22C7B8]',
+        icon: <Mic className="h-3 w-3 text-white" />,
       };
   }
 }

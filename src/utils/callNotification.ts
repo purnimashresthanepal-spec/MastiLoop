@@ -204,9 +204,10 @@ export async function releaseCallWakeLock(): Promise<void> {
 
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
+const DEFAULT_RINGTONE_URL = '/ringtones/default-waiting.mp3';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
-const CALL_VIBRATE_PATTERN = [700, 300, 700, 300, 700, 300, 700, 300, 800];
+const CALL_VIBRATE_PATTERN = [900, 350, 900, 350, 900, 350, 900];
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 
 function sanitizeNotificationIconUrl(rawUrl?: string): string {
@@ -243,10 +244,14 @@ async function showSwNotificationWithFallback(
   title: string,
   fullOptions: NotificationOptions & {
     renotify?: boolean;
+    sound?: string;
     vibrate?: number[];
     actions?: Array<{ action: string; title: string }>;
   },
-  fallbackOptions: NotificationOptions,
+  fallbackOptions: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+  },
 ): Promise<boolean> {
   try {
     await registration.showNotification(title, fullOptions as NotificationOptions);
@@ -316,6 +321,7 @@ export async function showIncomingCallNotification(
         renotify: true,
         requireInteraction: true,
         silent: false,
+        sound: DEFAULT_RINGTONE_URL,
         vibrate: CALL_VIBRATE_PATTERN,
         data,
         actions: [
@@ -328,7 +334,10 @@ export async function showIncomingCallNotification(
         icon,
         badge: NOTIFICATION_BADGE_URL,
         tag: INCOMING_CALL_TAG,
+        renotify: true,
         requireInteraction: true,
+        silent: false,
+        vibrate: CALL_VIBRATE_PATTERN,
         data,
       },
     );
@@ -571,6 +580,25 @@ export function subscribeToSwMessageOpen(
       navigator.serviceWorker.removeEventListener('message', swHandler);
     }
     window.removeEventListener('mastiloop:open-conversation', localHandler);
+  };
+}
+
+export function subscribeToSwUrlOpen(
+  onOpenUrl: (url: string) => void,
+): () => void {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => {};
+  }
+  const swHandler = (event: MessageEvent) => {
+    const data = event.data as { type?: string; url?: string } | undefined;
+    if (!data || data.type !== 'NOTIFICATION_OPEN_URL') return;
+    if (typeof data.url === 'string' && data.url.startsWith('/')) {
+      onOpenUrl(data.url);
+    }
+  };
+  navigator.serviceWorker.addEventListener('message', swHandler);
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', swHandler);
   };
 }
 

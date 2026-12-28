@@ -1,11 +1,12 @@
-const CACHE_NAME = 'mastiloop-shell-v12';
+const CACHE_NAME = 'mastiloop-shell-v13';
 const INCOMING_CALL_TAG = 'mastiloop-incoming-call';
 const MESSAGE_TAG_PREFIX = 'mastiloop-msg-';
 const NOTIFICATION_ICON_URL = '/notification-icon-192x192.png';
 const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
-const CALL_VIBRATE_PATTERN = [700, 300, 700, 300, 700, 300, 700, 300, 800];
-const CALL_RE_RING_INTERVAL_MS = 4500;
-const CALL_RE_RING_COUNT = 6;
+const DEFAULT_RINGTONE_URL = '/ringtones/default-waiting.mp3';
+const CALL_VIBRATE_PATTERN = [900, 350, 900, 350, 900, 350, 900];
+const CALL_RE_RING_INTERVAL_MS = 4000;
+const CALL_RE_RING_COUNT = 8;
 const MESSAGE_VIBRATE_PATTERN = [180, 90, 180];
 let activeCallRingToken = 0;
 const PRECACHE_URLS = [
@@ -91,37 +92,54 @@ function buildIncomingCallNotificationPayload(payload = {}) {
       : 'Someone';
   const mode = payload.mode === 'video' ? 'video' : 'voice';
   const callId = payload.callId || null;
+  const channelId =
+    typeof payload.channelId === 'string' && payload.channelId.trim()
+      ? payload.channelId.trim()
+      : null;
+  const isRoomInvite = Boolean(channelId && channelId.startsWith('room:'));
+  const openUrl = isRoomInvite
+    ? `/?callAction=open&channelId=${encodeURIComponent(channelId)}${callId ? `&callId=${encodeURIComponent(callId)}` : ''}`
+    : callId
+      ? `/?callAction=open&callId=${encodeURIComponent(callId)}`
+      : '/';
   const data = {
     kind: 'call',
     callId,
-    channelId: payload.channelId || null,
+    channelId,
     mode,
     callerName,
-    url: callId ? `/?callAction=open&callId=${encodeURIComponent(callId)}` : '/',
+    url: openUrl,
   };
+  const body = isRoomInvite
+    ? `Room ${mode} call invite — tap to join`
+    : `Incoming ${mode} call`;
   const icon = sanitizeNotificationIconUrl(payload.callerPhotoURL);
   const fullOptions = {
-    body: `Incoming ${mode} call`,
+    body,
     icon,
     badge: NOTIFICATION_BADGE_URL,
     tag: INCOMING_CALL_TAG,
     renotify: true,
     requireInteraction: true,
     silent: false,
+    sound: DEFAULT_RINGTONE_URL,
     timestamp: Date.now(),
     vibrate: CALL_VIBRATE_PATTERN,
     data,
     actions: [
       { action: 'decline', title: 'Decline' },
-      { action: 'answer', title: 'Answer' },
+      { action: 'answer', title: isRoomInvite ? 'Join' : 'Answer' },
     ],
   };
   const fallbackOptions = {
-    body: fullOptions.body,
+    body,
     icon,
     badge: NOTIFICATION_BADGE_URL,
     tag: INCOMING_CALL_TAG,
+    renotify: true,
     requireInteraction: true,
+    silent: false,
+    vibrate: CALL_VIBRATE_PATTERN,
     data,
   };
   return { title: callerName, fullOptions, fallbackOptions, callId };
@@ -445,6 +463,7 @@ self.addEventListener('notificationclick', (event) => {
   const data = (notification && notification.data) || {};
   const action = event.action || 'open';
   const isCall = data.kind === 'call';
+  const isActivity = data.kind === 'activity';
   const isMessage =
     data.kind === 'message' ||
     data.kind === 'missed-call' ||
@@ -466,6 +485,13 @@ self.addEventListener('notificationclick', (event) => {
             });
             return;
           }
+          if (isActivity) {
+            target.postMessage({
+              type: 'NOTIFICATION_OPEN_URL',
+              url: typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/',
+            });
+            return;
+          }
           target.postMessage({
             type: 'INCOMING_CALL_ACTION',
             action,
@@ -481,11 +507,20 @@ self.addEventListener('notificationclick', (event) => {
             : '/?tab=inbox';
           return self.clients.openWindow(msgUrl);
         }
+        if (isActivity) {
+          const activityUrl =
+            typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
+          return self.clients.openWindow(activityUrl);
+        }
+        const channelSuffix =
+          typeof data.channelId === 'string' && data.channelId.startsWith('room:')
+            ? `&channelId=${encodeURIComponent(data.channelId)}`
+            : '';
         const query =
-          action === 'answer' && data.callId
-            ? `/?callAction=answer&callId=${encodeURIComponent(data.callId)}`
+          action === 'answer' && (data.callId || channelSuffix)
+            ? `/?callAction=answer${data.callId ? `&callId=${encodeURIComponent(data.callId)}` : ''}${channelSuffix}`
             : action === 'decline' && data.callId
-              ? `/?callAction=decline&callId=${encodeURIComponent(data.callId)}`
+              ? `/?callAction=decline&callId=${encodeURIComponent(data.callId)}${channelSuffix}`
               : data.url || '/';
         return self.clients.openWindow(query);
       }

@@ -215,8 +215,8 @@ export function sanitizePushRequest(rawBody) {
         tag,
         ...(icon ? { icon } : {}),
       },
-      ttl: 86_400,
-      urgency: 'normal',
+      ttl: url.startsWith('/?tab=rooms') ? 3600 : 86_400,
+      urgency: url.startsWith('/?tab=rooms') ? 'high' : 'normal',
     };
   }
 

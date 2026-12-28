@@ -85,6 +85,14 @@ test('formatNotificationCopy and countUnreadNotifications produce clean Facebook
     'mentioned you in their story.',
   );
   assert.equal(
+    formatNotificationCopy({ type: 'room_invite', actorName: 'Sita', snippet: 'Chiya Talk' }).actionText,
+    'invited you to a voice room.',
+  );
+  assert.match(
+    buildDeterministicNotificationId('room_invite', 'room_abc123', 'uid-2'),
+    /^rinv_room_abc123_uid-2_[a-z0-9]+$/,
+  );
+  assert.equal(
     countUnreadNotifications([{ read: false }, { read: true }, { read: false }]),
     2,
   );

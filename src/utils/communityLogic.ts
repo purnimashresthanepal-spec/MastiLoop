@@ -14,6 +14,15 @@ export const COMMUNITY_LIMITS = {
   POLL_OPTION_IDS: ['tea', 'walk', 'chat', 'sketch'] as const,
   COMMUNITY_IDS: ['com-nepal', 'com-travel', 'com-lang', 'com-creative'] as const,
   ROOM_IDS: ['r-travel', 'r-lang', 'r-game-night', 'r-tea'] as const,
+  ROOM_CATEGORIES: ['Culture', 'Language Exchange', 'Games', 'Hangout'] as const,
+  CUSTOM_ROOM_ID_PATTERN: /^room_[a-zA-Z0-9_-]{4,64}$/,
+  ROOM_TITLE_MIN: 3,
+  ROOM_TITLE_MAX: 60,
+  ROOM_TOPIC_MAX: 160,
+  ROOM_DESCRIPTION_MAX: 320,
+  ROOM_LANGUAGE_MAX: 32,
+  ROOM_RULE_MAX: 120,
+  ROOM_RULES_MAX: 5,
   ID_MAX: 128,
   NAME_MAX: 28,
   INITIALS_MAX: 4,
@@ -59,6 +68,30 @@ export interface FirestoreCommunityMembershipRecord {
   uid: string;
   active: boolean;
   createdAtMs: number;
+}
+
+export interface FirestoreRoomRecord {
+  id: string;
+  title: string;
+  topic: string;
+  description: string;
+  category: Room['category'];
+  language: string;
+  hostUid: string;
+  hostName: string;
+  hostInitials: string;
+  hostColor: string;
+  rules: string[];
+  createdAtMs: number;
+}
+
+export interface CreateRoomInput {
+  title: string;
+  topic: string;
+  description?: string;
+  category: Room['category'];
+  language: string;
+  rules?: string[];
 }
 
 export interface FirestoreRoomMessageRecord {
@@ -123,8 +156,85 @@ export function isValidCommunityId(communityId: string): communityId is ValidCom
   return (COMMUNITY_LIMITS.COMMUNITY_IDS as readonly string[]).includes(communityId);
 }
 
-export function isValidRoomId(roomId: string): roomId is ValidRoomId {
-  return (COMMUNITY_LIMITS.ROOM_IDS as readonly string[]).includes(roomId);
+export function isValidRoomId(roomId: string): boolean {
+  if ((COMMUNITY_LIMITS.ROOM_IDS as readonly string[]).includes(roomId)) {
+    return true;
+  }
+  return COMMUNITY_LIMITS.CUSTOM_ROOM_ID_PATTERN.test(roomId);
+}
+
+export function sanitizeCreateRoomInput(raw: CreateRoomInput): {
+  title: string;
+  topic: string;
+  description: string;
+  category: Room['category'];
+  language: string;
+  rules: string[];
+} | null {
+  const title = clampField(raw.title, COMMUNITY_LIMITS.ROOM_TITLE_MAX);
+  if (title.length < COMMUNITY_LIMITS.ROOM_TITLE_MIN) {
+    return null;
+  }
+  const topic = clampField(
+    raw.topic,
+    COMMUNITY_LIMITS.ROOM_TOPIC_MAX,
+    'Open voice & chat hangout — everyone welcome.',
+  );
+  const description = clampField(
+    raw.description,
+    COMMUNITY_LIMITS.ROOM_DESCRIPTION_MAX,
+    topic,
+  );
+  const category = (COMMUNITY_LIMITS.ROOM_CATEGORIES as readonly string[]).includes(raw.category)
+    ? raw.category
+    : 'Hangout';
+  const language = clampField(raw.language, COMMUNITY_LIMITS.ROOM_LANGUAGE_MAX, 'English');
+  const defaultRules = [
+    'Keep conversations respectful and friendly.',
+    'Start muted and raise your hand when joining a busy voice call.',
+  ];
+  const cleanedRules = (raw.rules ?? [])
+    .map((rule) => clampField(rule, COMMUNITY_LIMITS.ROOM_RULE_MAX))
+    .filter(Boolean)
+    .slice(0, COMMUNITY_LIMITS.ROOM_RULES_MAX);
+  return {
+    title,
+    topic,
+    description,
+    category,
+    language,
+    rules: cleanedRules.length > 0 ? cleanedRules : defaultRules,
+  };
+}
+
+export function mergeLiveRooms(
+  seedRooms: Room[],
+  liveRooms: FirestoreRoomRecord[],
+): Room[] {
+  const mappedLive: Room[] = [...liveRooms]
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    .map((room) => ({
+      id: room.id,
+      title: room.title,
+      topic: room.topic,
+      description: room.description || room.topic,
+      category: (COMMUNITY_LIMITS.ROOM_CATEGORIES as readonly string[]).includes(room.category)
+        ? room.category
+        : 'Hangout',
+      language: room.language || 'English',
+      hostUid: room.hostUid,
+      hostName: room.hostName,
+      hostInitials: room.hostInitials,
+      hostColor: clampAvatarColor(room.hostColor),
+      participantsCount: 1,
+      rules:
+        Array.isArray(room.rules) && room.rules.length > 0
+          ? room.rules
+          : ['Keep conversations respectful and friendly.'],
+      messages: [],
+    }));
+  const seenIds = new Set(mappedLive.map((r) => r.id));
+  return [...mappedLive, ...seedRooms.filter((r) => !seenIds.has(r.id))];
 }
 
 export function getDailyPollVoteDocId(

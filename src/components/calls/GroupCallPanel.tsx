@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   SwitchCamera,
   Unlock,
+  UserPlus,
   UserX,
   Video,
   VideoOff,
@@ -57,6 +58,7 @@ interface GroupCallPanelProps {
   onToggleSpeaker: () => void;
   onModerate: (action: 'mute-participant' | 'remove-participant' | 'toggle-pause', targetId?: string) => void;
   onCopyInvite: (link: string) => void;
+  onOpenInvite?: () => void;
   onReportRoom: () => void;
 }
 
@@ -292,6 +294,7 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
   onToggleSpeaker,
   onModerate,
   onCopyInvite,
+  onOpenInvite,
   onReportRoom,
 }) => {
   const channelId = `room:${roomId}`;
@@ -408,6 +411,21 @@ export const GroupCallPanel: React.FC<GroupCallPanelProps> = ({
             )}
           </button>
 
+          {onOpenInvite && (
+            <button
+              type="button"
+              onClick={onOpenInvite}
+              data-testid="call-invite-friends-button"
+              className={
+                isFullscreen
+                  ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#22C7B8]/50 bg-[#22C7B8]/20 px-3 text-xs font-semibold text-white hover:bg-[#22C7B8]/30'
+                  : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#6C4CF1]/40 bg-[#F3F0FF] px-3 text-xs font-semibold text-[#5738DB] hover:bg-[#E7E0FF]'
+              }
+            >
+              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              Invite friends
+            </button>
+          )}
           {activeCall?.transport === 'ws' && (
             <button
               type="button"

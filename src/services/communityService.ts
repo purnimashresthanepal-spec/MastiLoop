@@ -22,11 +22,14 @@ import {
   isValidCommunityId,
   isValidPollOptionId,
   isValidRoomId,
+  sanitizeCreateRoomInput,
   sanitizeTwoTruthsStatements,
+  type CreateRoomInput,
   type FirestoreCommunityMembershipRecord,
   type FirestoreDailyNoteRecord,
   type FirestoreDailyPollVoteRecord,
   type FirestoreRoomMessageRecord,
+  type FirestoreRoomRecord,
   type FirestoreSafetyReportRecord,
   type FirestoreTwoTruthsRecord,
 } from '../utils/communityLogic';
@@ -266,6 +269,107 @@ export async function setCommunityMembershipInFirestore(
     }
   } catch (error) {
     handleFirestoreError(error, join ? OperationType.CREATE : OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToRooms(
+  onUpdate: (rooms: FirestoreRoomRecord[]) => void,
+): () => void {
+  const q = query(collection(db, 'rooms'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const rawCategory = String(data.category || 'Hangout');
+          const category = (COMMUNITY_LIMITS.ROOM_CATEGORIES as readonly string[]).includes(
+            rawCategory,
+          )
+            ? (rawCategory as FirestoreRoomRecord['category'])
+            : 'Hangout';
+          return {
+            id: d.id,
+            title: String(data.title || 'Hangout room'),
+            topic: String(data.topic || ''),
+            description: String(data.description || data.topic || ''),
+            category,
+            language: String(data.language || 'English'),
+            hostUid: String(data.hostUid || ''),
+            hostName: String(data.hostName || 'Member'),
+            hostInitials: String(data.hostInitials || 'ML'),
+            hostColor: clampAvatarColor(String(data.hostColor || '#6C4CF1')),
+            rules: Array.isArray(data.rules)
+              ? data.rules.map((r) => String(r || '')).filter(Boolean).slice(0, COMMUNITY_LIMITS.ROOM_RULES_MAX)
+              : [],
+            createdAtMs: toMillis(data.createdAt),
+          };
+        }),
+      );
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'rooms');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+}
+
+export async function createRoomInFirestore(
+  hostUid: string,
+  profile: UserProfile,
+  rawInput: CreateRoomInput,
+): Promise<FirestoreRoomRecord> {
+  const clean = sanitizeCreateRoomInput(rawInput);
+  if (!clean) {
+    throw new Error('Room title needs at least 3 characters.');
+  }
+  const roomId = `room_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `rooms/${roomId}`;
+  const hostName = clampField(profile.displayName, COMMUNITY_LIMITS.NAME_MAX, 'Member');
+  const hostInitials = clampField(profile.avatarInitials, COMMUNITY_LIMITS.INITIALS_MAX, 'ML');
+  const hostColor = clampAvatarColor(profile.avatarColor);
+
+  try {
+    await setDoc(doc(db, 'rooms', roomId), {
+      id: roomId,
+      title: clean.title,
+      topic: clean.topic,
+      description: clean.description,
+      category: clean.category,
+      language: clean.language,
+      hostUid,
+      hostName,
+      hostInitials,
+      hostColor,
+      rules: clean.rules,
+      createdAt: serverTimestamp(),
+    });
+    return {
+      id: roomId,
+      ...clean,
+      hostUid,
+      hostName,
+      hostInitials,
+      hostColor,
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteRoomInFirestore(roomId: string): Promise<void> {
+  if (!COMMUNITY_LIMITS.CUSTOM_ROOM_ID_PATTERN.test(roomId)) {
+    throw new Error('Built-in rooms cannot be deleted.');
+  }
+  const path = `rooms/${roomId}`;
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

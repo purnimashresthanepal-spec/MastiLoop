@@ -851,6 +851,76 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isAllowedRoomId(roomId) {
+      return roomId is string
+        && (
+          roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']
+          || roomId.matches('^room_[a-zA-Z0-9_\\-]{4,64}$')
+        );
+    }
+
+    function isValidRoom(data, roomId) {
+      return data.keys().hasAll([
+        'id',
+        'title',
+        'topic',
+        'description',
+        'category',
+        'language',
+        'hostUid',
+        'hostName',
+        'hostInitials',
+        'hostColor',
+        'rules',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'title',
+        'topic',
+        'description',
+        'category',
+        'language',
+        'hostUid',
+        'hostName',
+        'hostInitials',
+        'hostColor',
+        'rules',
+        'createdAt'
+      ])
+      && data.id is string
+      && data.id == roomId
+      && data.id.matches('^room_[a-zA-Z0-9_\\-]{4,64}$')
+      && data.title is string
+      && data.title.size() >= 3
+      && data.title.size() <= 60
+      && data.topic is string
+      && data.topic.size() >= 1
+      && data.topic.size() <= 160
+      && data.description is string
+      && data.description.size() >= 1
+      && data.description.size() <= 320
+      && data.category in ['Culture', 'Language Exchange', 'Games', 'Hangout']
+      && data.language is string
+      && data.language.size() >= 1
+      && data.language.size() <= 32
+      && isValidId(data.hostUid)
+      && data.hostName is string
+      && data.hostName.size() >= 1
+      && data.hostName.size() <= 28
+      && data.hostInitials is string
+      && data.hostInitials.size() >= 1
+      && data.hostInitials.size() <= 4
+      && isValidHexColor(data.hostColor)
+      && data.rules is list
+      && data.rules.size() >= 1
+      && data.rules.size() <= 5
+      && data.rules[0] is string
+      && data.rules[0].size() >= 1
+      && data.rules[0].size() <= 120
+      && data.createdAt is timestamp;
+    }
+
     function isValidRoomMessage(data, messageId) {
       return data.keys().hasAll([
         'id',
@@ -876,7 +946,7 @@ service cloud.firestore {
       && data.id == messageId
       && isValidId(data.id)
       && data.id.size() <= 128
-      && data.roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']
+      && isAllowedRoomId(data.roomId)
       && isValidId(data.senderUid)
       && data.senderName is string
       && data.senderName.size() >= 1
@@ -1311,7 +1381,8 @@ service cloud.firestore {
         'friend_accept',
         'friend_post',
         'post_mention',
-        'story_mention'
+        'story_mention',
+        'room_invite'
       ]
       && data.targetId is string
       && data.targetId.size() >= 1
@@ -2799,16 +2870,40 @@ service cloud.firestore {
       allow delete: if isValidId(membershipId) && isVerifiedUser() && existing().uid == request.auth.uid;
     }
 
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(roomId)
+        && isVerifiedUser()
+        && isValidRoom(incoming(), roomId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(roomId)
+        && isVerifiedUser()
+        && (existing().hostUid == request.auth.uid || isModerator())
+        && isValidRoom(incoming(), roomId)
+        && incoming().id == existing().id
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(roomId)
+        && isVerifiedUser()
+        && (existing().hostUid == request.auth.uid || isModerator());
+    }
+
     match /roomMessages/{messageId} {
       allow get: if isValidId(messageId)
         && isVerifiedUser()
-        && (resource == null || existing().roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']);
-      allow list: if isVerifiedUser() && existing().roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea'];
+        && (resource == null || isAllowedRoomId(existing().roomId));
+      allow list: if isVerifiedUser() && isAllowedRoomId(existing().roomId);
       allow create: if isValidId(messageId)
         && isVerifiedUser()
         && isValidRoomMessage(incoming(), messageId)
         && incoming().senderUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          incoming().roomId in ['r-travel', 'r-lang', 'r-game-night', 'r-tea']
+          || exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        );
       allow update: if false;
       allow delete: if isValidId(messageId) && isVerifiedUser() && existing().senderUid == request.auth.uid;
     }

@@ -92,6 +92,7 @@ export interface CreateNotificationInput {
   targetId: string;
   targetPreviewUrl?: string;
   snippet?: string;
+  skipPush?: boolean;
 }
 
 function buildNotificationPayload(input: CreateNotificationInput, notificationId: string) {
@@ -165,7 +166,7 @@ export function subscribeToUserNotifications(
  */
 function dispatchActivityPush(input: CreateNotificationInput, notificationId: string): void {
   // Friend requests have no friendship/directThread yet, so Firestore rules block push lookup.
-  if (input.type === 'friend_request') return;
+  if (input.type === 'friend_request' || input.skipPush) return;
   const actorName = normalizeActorName(input.actorName);
   const copy = formatNotificationCopy({
     type: input.type,
@@ -173,11 +174,15 @@ function dispatchActivityPush(input: CreateNotificationInput, notificationId: st
     snippet: clampNotificationSnippet(input.snippet ?? ''),
   });
   const body = copy.detail ? `${copy.actionText} ${copy.detail}` : copy.actionText;
+  const url =
+    input.type === 'room_invite' && input.targetId
+      ? `/?tab=rooms&roomId=${encodeURIComponent(input.targetId)}`
+      : '/?tab=home';
   void sendServerWebPush(input.recipientUid, {
     type: 'activity',
     title: actorName,
     body: body.slice(0, 140),
-    url: '/?tab=home',
+    url,
     icon: normalizeOptionalUrl(input.actorPhotoURL),
     tag: `notif_${notificationId.slice(0, 48)}`,
   });

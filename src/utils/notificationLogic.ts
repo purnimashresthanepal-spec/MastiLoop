@@ -21,6 +21,7 @@ export const NOTIFICATION_TYPES: readonly UserNotificationType[] = [
   'friend_post',
   'post_mention',
   'story_mention',
+  'room_invite',
 ] as const;
 
 const HIDDEN_TAG_REGEX = /\[\[(?:thumb|mus|nomusbadge|aud|lyr)[^\]]*\]\]/gi;
@@ -65,6 +66,10 @@ export function buildDeterministicNotificationId(
   }
   if (type === 'friend_accept') {
     return sanitizeNotificationId(`facc_${actorUid}_${targetId}`);
+  }
+  if (type === 'room_invite') {
+    const suffix = Date.now().toString(36);
+    return sanitizeNotificationId(`rinv_${targetId}_${actorUid.slice(0, 8)}_${suffix}`);
   }
   const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   return sanitizeNotificationId(`${type}_${actorUid.slice(0, 8)}_${suffix}`);
@@ -232,6 +237,11 @@ export function formatNotificationCopy(
     case 'story_mention':
       return {
         actionText: 'mentioned you in their story.',
+        detail: snippet ? `“${snippet}”` : '',
+      };
+    case 'room_invite':
+      return {
+        actionText: 'invited you to a voice room.',
         detail: snippet ? `“${snippet}”` : '',
       };
     default:

@@ -13,8 +13,10 @@ import {
   mergeCommunityMemberCounts,
   mergeLiveDailyNotes,
   mergeLiveDailyPollVotes,
+  mergeLiveRooms,
   mergeLiveTwoTruths,
   mergeRoomWithLiveMessages,
+  sanitizeCreateRoomInput,
   sanitizeTwoTruthsStatements,
 } from './communityLogic';
 
@@ -26,9 +28,47 @@ test('deterministic doc IDs and allowlist validators enforce blueprint boundarie
   assert.equal(isValidCommunityId('com-travel'), true);
   assert.equal(isValidCommunityId('com-unknown'), false);
   assert.equal(isValidRoomId('r-travel'), true);
+  assert.equal(isValidRoomId('room_abc123_xy'), true);
   assert.equal(isValidRoomId('r-random'), false);
   assert.equal(COMMUNITY_LIMITS.DAILY_NOTE_MAX, 280);
   assert.equal(COMMUNITY_LIMITS.ROOM_MESSAGE_MAX, 1000);
+
+  assert.equal(
+    sanitizeCreateRoomInput({
+      title: 'Hi',
+      topic: '',
+      category: 'Hangout',
+      language: 'Nepali',
+    }),
+    null,
+  );
+  const created = sanitizeCreateRoomInput({
+    title: '  Friday Chiya Adda  ',
+    topic: '',
+    category: 'Hangout',
+    language: 'Nepali',
+  });
+  assert.equal(created?.title, 'Friday Chiya Adda');
+  assert.ok(created && created.rules.length >= 1);
+
+  const mergedRooms = mergeLiveRooms(INITIAL_APP_STATE.rooms, [
+    {
+      id: 'room_live_1',
+      title: 'Night Music Room',
+      topic: 'Chill songs and chat',
+      description: 'Chill songs and chat',
+      category: 'Hangout',
+      language: 'Nepali',
+      hostUid: 'u1',
+      hostName: 'Purnima',
+      hostInitials: 'PU',
+      hostColor: '#6C4CF1',
+      rules: ['Be kind.'],
+      createdAtMs: 5000,
+    },
+  ]);
+  assert.equal(mergedRooms[0].id, 'room_live_1');
+  assert.equal(mergedRooms.length, INITIAL_APP_STATE.rooms.length + 1);
 });
 
 test('mergeLiveDailyPollVotes aggregates live Firestore votes and locates self vote', () => {

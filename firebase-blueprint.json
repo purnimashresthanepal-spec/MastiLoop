@@ -1271,6 +1271,103 @@
       },
       "required": ["id", "communityId", "uid", "active", "createdAt"]
     },
+    "Room": {
+      "title": "Room",
+      "description": "User-created public hangout room stored at /rooms/{roomId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 70,
+          "pattern": "^room_[a-zA-Z0-9_\\-]{4,64}$",
+          "description": "Room document ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Room display title."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short room topic."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "description": "Room overview shown in preview modal."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Culture", "Language Exchange", "Games", "Hangout"],
+          "description": "Room category."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Primary language."
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase UID."
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "description": "Creator display name."
+        },
+        "hostInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Creator initials."
+        },
+        "hostColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Creator avatar hex color."
+        },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": "Room guidelines."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "topic",
+        "description",
+        "category",
+        "language",
+        "hostUid",
+        "hostName",
+        "hostInitials",
+        "hostColor",
+        "rules",
+        "createdAt"
+      ]
+    },
     "RoomMessage": {
       "title": "RoomMessage",
       "description": "Shared chat message inside a hangout room stored at /roomMessages/{messageId}.",
@@ -1285,7 +1382,9 @@
         },
         "roomId": {
           "type": "string",
-          "enum": ["r-travel", "r-lang", "r-game-night", "r-tea"],
+          "minLength": 5,
+          "maxLength": 70,
+          "pattern": "^(r-travel|r-lang|r-game-night|r-tea|room_[a-zA-Z0-9_\\-]{4,64})$",
           "description": "Target hangout room ID."
         },
         "senderUid": {
@@ -2464,7 +2563,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["post_like", "post_comment", "friend_request", "friend_accept", "friend_post", "post_mention", "story_mention"]
+          "enum": ["post_like", "post_comment", "friend_request", "friend_accept", "friend_post", "post_mention", "story_mention", "room_invite"]
         },
         "targetId": {
           "type": "string",
@@ -2563,6 +2662,10 @@
     "/communityMemberships/{membershipId}": {
       "schema": "CommunityMembership",
       "description": "User memberships in MastiLoop community circles."
+    },
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "User-created hangout rooms supporting live chat and group voice/video calls."
     },
     "/roomMessages/{messageId}": {
       "schema": "RoomMessage",
