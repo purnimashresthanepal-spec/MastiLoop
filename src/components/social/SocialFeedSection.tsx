@@ -144,6 +144,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   onConsumeFocusPost,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localPhotoFileInputRef = useRef<HTMLInputElement | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
   const localVideoFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -170,6 +171,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
   const [composerBusy, setComposerBusy] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [composerVideoReadFailed, setComposerVideoReadFailed] = useState(false);
+  const [composerPhotoReadFailed, setComposerPhotoReadFailed] = useState(false);
   const activeVideoUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -399,6 +401,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
       }
       setComposerError(null);
       setComposerVideoReadFailed(false);
+      setComposerPhotoReadFailed(false);
       setComposerBusy(true);
       try {
         const snapped = await materializeVideoFileForMobile(file);
@@ -425,17 +428,20 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     if (!check.valid) {
       input.value = '';
       setComposerVideoReadFailed(false);
+      setComposerPhotoReadFailed(false);
       setComposerError(check.error || 'Please choose a JPG, PNG, WebP image, or short video.');
       return;
     }
     setComposerError(null);
     setComposerVideoReadFailed(false);
+    setComposerPhotoReadFailed(false);
     setComposerBusy(true);
     try {
       const compressed = await compressImageFileToBlob(file, MEDIA_LIMITS.POST_MAX_DIM);
       clearVideoEditor(true);
       setEditorSource(compressed);
     } catch (error) {
+      setComposerPhotoReadFailed(true);
       setComposerError(
         error instanceof Error ? error.message : 'Unable to process the selected photo.',
       );
@@ -543,6 +549,18 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             aria-label="Choose video from local Files"
             data-testid="post-local-video-file-input"
           />
+          <input
+            ref={localPhotoFileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp,application/octet-stream"
+            onClick={(e) => {
+              e.currentTarget.value = '';
+            }}
+            onChange={(e) => void handleSelectPostMedia(e)}
+            className="hidden"
+            aria-label="Choose photo from local Files"
+            data-testid="post-local-photo-file-input"
+          />
         </div>
 
         {composerError && (
@@ -551,10 +569,14 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F5C5C7] bg-[#FFF4F4] px-3 py-2 text-xs font-medium text-[#9E262B]"
           >
             <span className="min-w-0 flex-1">{composerError}</span>
-            {composerVideoReadFailed && (
+            {(composerVideoReadFailed || composerPhotoReadFailed) && (
               <button
                 type="button"
-                onClick={() => localVideoFileInputRef.current?.click()}
+                onClick={() =>
+                  composerVideoReadFailed
+                    ? localVideoFileInputRef.current?.click()
+                    : localPhotoFileInputRef.current?.click()
+                }
                 className="shrink-0 rounded-full bg-[#6C4CF1] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#5738DB] cursor-pointer"
               >
                 Choose from Files

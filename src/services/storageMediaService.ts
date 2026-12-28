@@ -40,31 +40,10 @@ async function materializeNormalizedImageBlob(file: File): Promise<Blob> {
 
   let bytes: ArrayBuffer | null = null;
   try {
-    if (typeof file.arrayBuffer === 'function') {
-      bytes = await file.arrayBuffer();
-    }
+    bytes = await readBlobBytesReliably(file);
   } catch {
-    bytes = null;
-  }
-
-  if (!bytes) {
-    try {
-      bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (reader.result instanceof ArrayBuffer) {
-            resolve(reader.result);
-          } else {
-            reject(new Error('Unreadable buffer'));
-          }
-        };
-        reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
-        reader.readAsArrayBuffer(file);
-      });
-    } catch {
-      // Do not fail yet: Android content:// URIs can still decode via createImageBitmap / objectURL
-      return file;
-    }
+    // Do not fail yet: Android content:// URIs can still decode via createImageBitmap / objectURL
+    return file;
   }
 
   if (!bytes || bytes.byteLength === 0) {
@@ -103,18 +82,23 @@ async function loadImageElementFromBlob(blob: Blob): Promise<{
   objectUrl: string;
 }> {
   // Stage 1: object URL (fast, low memory)
-  const objectUrl = URL.createObjectURL(blob);
+  let objectUrl = '';
   try {
+    objectUrl = URL.createObjectURL(blob);
     const image = await loadImageFromSrc(objectUrl);
     return { image, objectUrl };
   } catch {
-    URL.revokeObjectURL(objectUrl);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 
   // Stage 2: Data URL fallback (fixes intermittent Android content:// blob decode errors)
-  const dataUrl = await blobToPreviewDataUrl(blob);
-  const image = await loadImageFromSrc(dataUrl);
-  return { image, objectUrl: '' };
+  try {
+    const dataUrl = await blobToPreviewDataUrl(blob);
+    const image = await loadImageFromSrc(dataUrl);
+    return { image, objectUrl: '' };
+  } catch {
+    throw new Error(DECODE_FAILED_ERROR);
+  }
 }
 
 interface DecodedDrawable {
@@ -207,15 +191,15 @@ function dataUrlToBlob(dataUrl: string): Blob {
 }
 
 export async function blobToPreviewDataUrl(blob: Blob): Promise<string> {
-  if (typeof blob.arrayBuffer === 'function') {
+  if (blob && blob.size > 0) {
     try {
-      const buffer = await blob.arrayBuffer();
+      const buffer = await readBlobBytesReliably(blob);
       if (buffer && buffer.byteLength > 0) {
         const mime = (blob.type || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
         return `data:${mime};base64,${arrayBufferToBase64(buffer)}`;
       }
     } catch {
-      // Fall through to FileReader fallback
+      // Fall through to FileReader data URL fallback below
     }
   }
 
@@ -226,10 +210,10 @@ export async function blobToPreviewDataUrl(blob: Blob): Promise<string> {
       if (result) {
         resolve(result);
       } else {
-        reject(new Error('Could not create image preview.'));
+        reject(new Error(DECODE_FAILED_ERROR));
       }
     };
-    reader.onerror = () => reject(new Error('Could not create image preview.'));
+    reader.onerror = () => reject(new Error(DECODE_FAILED_ERROR));
     reader.readAsDataURL(blob);
   });
 }
