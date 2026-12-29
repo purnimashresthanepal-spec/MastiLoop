@@ -237,6 +237,8 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 128 * 1024 });
+  const MAX_WS_CONNECTIONS_PER_IP = 20;
+  const wsConnectionsByIp = new Map<string, number>();
 
   // Server-authoritative call channels & paused room locks
   const channels = new Map<string, Map<string, CallParticipantRecord>>();
@@ -319,7 +321,19 @@ async function startServer() {
   }, 25000);
   heartbeatInterval.unref();
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+    const rawForwarded = req.headers['x-forwarded-for'];
+    const clientIp =
+      (typeof rawForwarded === 'string' ? rawForwarded.split(',')[0].trim() : '') ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const currentIpCount = wsConnectionsByIp.get(clientIp) || 0;
+    if (currentIpCount >= MAX_WS_CONNECTIONS_PER_IP) {
+      ws.close(1013, 'Too many active connections.');
+      return;
+    }
+    wsConnectionsByIp.set(clientIp, currentIpCount + 1);
+
     const clientId = `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     sockets.set(clientId, ws);
     socketMeta.set(ws, { clientId, channelId: null });
@@ -710,6 +724,12 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      const nextCount = (wsConnectionsByIp.get(clientIp) || 1) - 1;
+      if (nextCount <= 0) {
+        wsConnectionsByIp.delete(clientIp);
+      } else {
+        wsConnectionsByIp.set(clientIp, nextCount);
+      }
       leaveRelayChannel(ws);
       removeClientFromCurrentChannel(ws);
       sockets.delete(clientId);

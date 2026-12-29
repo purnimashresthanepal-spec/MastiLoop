@@ -28,13 +28,40 @@ function pickHeader(headers, name) {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+function isTrustedPreviewHost(hostWithOptionalPort, env = process.env) {
+  const hostOnly = hostWithOptionalPort.split(':')[0].toLowerCase();
+  if (!hostOnly) return false;
+  if (
+    hostOnly === 'localhost' ||
+    hostOnly === '127.0.0.1' ||
+    hostOnly === 'mastiloop.app' ||
+    hostOnly === 'www.mastiloop.app' ||
+    hostOnly === 'masti-loop.vercel.app' ||
+    hostOnly.endsWith('.vercel.app') ||
+    hostOnly.endsWith('.run.app')
+  ) {
+    return true;
+  }
+  const envUrls = [env.APP_URL, env.VITE_APP_URL, env.VERCEL_URL ? `https://${env.VERCEL_URL}` : ''];
+  for (const raw of envUrls) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(String(raw).trim());
+      if (parsed.hostname.toLowerCase() === hostOnly) return true;
+    } catch {
+      // Ignore invalid env URL
+    }
+  }
+  return false;
+}
+
 export function resolvePublicOrigin(headers, env = process.env) {
   const configuredAppUrl = String(env.APP_URL || env.VITE_APP_URL || '').trim();
   const forwardedHost = pickHeader(headers, 'x-forwarded-host').split(',')[0].trim();
   const hostHeader = pickHeader(headers, 'host').split(',')[0].trim();
   const candidateHost = forwardedHost || hostHeader;
 
-  if (candidateHost && SAFE_HOST_REGEX.test(candidateHost)) {
+  if (candidateHost && SAFE_HOST_REGEX.test(candidateHost) && isTrustedPreviewHost(candidateHost, env)) {
     const isLocal = /^(localhost|127\.0\.0\.1)(:|$)/i.test(candidateHost);
     const forwardedProto = pickHeader(headers, 'x-forwarded-proto').split(',')[0].trim().toLowerCase();
     const proto = forwardedProto === 'http' || forwardedProto === 'https'
@@ -56,7 +83,7 @@ export function resolvePublicOrigin(headers, env = process.env) {
     }
   }
 
-  return 'https://mastiloop.app';
+  return 'https://masti-loop.vercel.app';
 }
 
 export function buildSharePreviewHtml({ origin, reelId, postId }) {

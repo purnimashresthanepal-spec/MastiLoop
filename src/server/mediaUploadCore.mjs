@@ -26,6 +26,31 @@ const AUDIO_DATA_URL_PATTERN =
 const VIDEO_DATA_URL_PATTERN =
   /^data:video\/(mp4|webm|quicktime|mov|x-m4v|ogg|3gpp)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
 const ALLOWED_CLOUDINARY_ORIGIN = 'https://res.cloudinary.com/';
+const UPLOAD_RATE_WINDOW_MS = 10 * 60 * 1000;
+const UPLOAD_MAX_PER_WINDOW = 45;
+const uploadRateBuckets = new Map();
+
+function checkUploadRateLimit(uid, nowMs = Date.now()) {
+  if (uploadRateBuckets.size > 1000) {
+    for (const [key, timestamps] of uploadRateBuckets.entries()) {
+      const alive = timestamps.filter((ts) => nowMs - ts < UPLOAD_RATE_WINDOW_MS);
+      if (alive.length === 0) {
+        uploadRateBuckets.delete(key);
+      } else if (alive.length !== timestamps.length) {
+        uploadRateBuckets.set(key, alive);
+      }
+    }
+  }
+  const prev = uploadRateBuckets.get(uid) || [];
+  const recent = prev.filter((ts) => nowMs - ts < UPLOAD_RATE_WINDOW_MS);
+  if (recent.length >= UPLOAD_MAX_PER_WINDOW) {
+    uploadRateBuckets.set(uid, recent);
+    return false;
+  }
+  recent.push(nowMs);
+  uploadRateBuckets.set(uid, recent);
+  return true;
+}
 
 /**
  * @param {Record<string, string | undefined>} [env]
@@ -601,6 +626,12 @@ export async function handleUploadRequest({
   if (!authCheck.ok) {
     return { status: authCheck.status, json: { error: authCheck.error } };
   }
+  if (!checkUploadRateLimit(authCheck.uid, nowMs)) {
+    return {
+      status: 429,
+      json: { error: 'Too many upload requests right now. Please wait a few minutes and try again.' },
+    };
+  }
 
   const cfg = getCloudinaryConfig(env);
   if (!cfg.configured) {
@@ -804,10 +835,6 @@ export async function handleUploadRequest({
   }
 
   if (!response.ok) {
-    const providerMessage =
-      typeof payload?.error?.message === 'string'
-        ? payload.error.message.slice(0, 180)
-        : '';
     if (response.status === 401 || response.status === 403) {
       return {
         status: 502,
@@ -820,9 +847,7 @@ export async function handleUploadRequest({
     return {
       status: 502,
       json: {
-        error: providerMessage
-          ? `Photo upload failed: ${providerMessage}`
-          : 'Photo hosting could not save your image right now. Please try again.',
+        error: 'Photo hosting could not save your media right now. Please try again.',
       },
     };
   }

@@ -394,6 +394,33 @@ export function checkPushRateLimit(senderUid, nowMs = Date.now()) {
   return true;
 }
 
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  '.googleapis.com',
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+  '.push.samsung.com',
+];
+
+function isAllowedPushEndpoint(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > 1024) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== '443') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return false;
+  if (host === 'fcm.googleapis.com' || host === 'updates.push.services.mozilla.com') {
+    return true;
+  }
+  return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
+}
+
 /**
  * @param {unknown} rawDoc
  */
@@ -421,7 +448,7 @@ export function parseFirestoreSubscriptionDoc(rawDoc) {
     typeof fields.id?.stringValue === 'string' && fields.id.stringValue.trim()
       ? fields.id.stringValue.trim()
       : nameId;
-  if (!endpoint.startsWith('https://') || !p256dh || !auth) return null;
+  if (!isAllowedPushEndpoint(endpoint) || !p256dh || !auth) return null;
   return {
     id,
     endpoint,
@@ -472,7 +499,7 @@ export function parseFirestorePushTargetsDoc(rawDoc) {
     const endpoint = typeof entry.endpoint === 'string' ? entry.endpoint.trim() : '';
     const p256dh = typeof entry.p256dh === 'string' ? entry.p256dh.trim() : '';
     const auth = typeof entry.auth === 'string' ? entry.auth.trim() : '';
-    if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
+    if (!isAllowedPushEndpoint(endpoint) || !p256dh || !auth) continue;
     if (seenEndpoints.has(endpoint)) continue;
     seenEndpoints.add(endpoint);
     subscriptions.push({
@@ -790,7 +817,7 @@ export async function handlePushRequest({
             : String(singleRes.status);
         lookup = {
           ...lookup,
-          error: `${lookup.error} Single-doc GET: ${singleRes.status} (${sCode}). DB: ...${String(databaseId).slice(-6)}.`,
+          error: `${lookup.error} Single-doc GET: ${singleRes.status} (${sCode}).`,
         };
       }
     } catch {
