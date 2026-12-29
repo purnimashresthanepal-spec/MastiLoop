@@ -640,7 +640,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   <input
                     ref={coverInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*,application/octet-stream"
                     onClick={(e) => {
                       e.currentTarget.value = '';
                     }}
@@ -693,7 +693,7 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                         <input
                           ref={avatarInputRef}
                           type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          accept="image/*,application/octet-stream"
                           onClick={(e) => {
                             e.currentTarget.value = '';
                           }}

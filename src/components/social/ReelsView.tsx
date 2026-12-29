@@ -45,8 +45,14 @@ import {
   SOCIAL_LIMITS,
   toggleSavedPostId,
 } from '../../utils/socialFeedLogic';
+import { isVideoFileCandidate } from '../../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { extractMusicMetaFromCaption } from '../../utils/musicSearch';
+import {
+  RealtimeCameraModal,
+  type RealtimeCameraCaptureResult,
+} from '../media/RealtimeCameraModal';
+import { MediaSourceSheet } from '../media/MediaSourceSheet';
 import {
   loadUserAppSettings,
   subscribeUserAppSettings,
@@ -707,6 +713,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     () => allReels.filter((r) => savedPostIds.includes(r.id)).length,
     [allReels, savedPostIds],
   );
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const visibleReels = useMemo(
     () =>
       filterMode === 'saved'
@@ -864,28 +872,19 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     }
   };
 
-  const handlePickVideo = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
+  const processReelVideoFile = async (file: File) => {
     setUploadError(null);
     setVideoReadFailed(false);
 
-    const looksLikeVideo =
-      file.type.startsWith('video/') ||
-      /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(file.name);
-    if (!looksLikeVideo) {
-      input.value = '';
-      setUploadError('Please choose a video file (MP4, WebM, or MOV) for your Reel.');
+    if (!isVideoFileCandidate(file)) {
+      setUploadError('Please choose a valid video file for your Reel.');
       return;
     }
     if (file.size === 0) {
-      input.value = '';
       setUploadError('Selected video appears empty. Please try another clip.');
       return;
     }
     if (file.size > MAX_POST_VIDEO_BYTES) {
-      input.value = '';
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
       setUploadError(
         `This clip is ${sizeMb} MB. Please pick a Reel under 50 MB so it uploads cleanly.`,
@@ -910,8 +909,18 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       activePreviewUrlRef.current = snapped.previewUrl;
       setEditorVideoSource({ file: snapped.file, previewUrl: snapped.previewUrl });
     } finally {
-      input.value = '';
       setPickingVideo(false);
+    }
+  };
+
+  const handlePickVideo = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      await processReelVideoFile(file);
+    } finally {
+      input.value = '';
     }
   };
 
@@ -966,9 +975,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           onClick={() => {
             setUploadError(null);
             setVideoReadFailed(false);
-            videoInputRef.current?.click();
+            setSourceMenuOpen(true);
           }}
-          className="pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-lg hover:bg-[#5738DB] active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
+          className="pointer-events-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#6C4CF1] px-4 text-xs font-semibold text-white shadow-lg hover:bg-[#5738DB] active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
         >
           {pickingVideo ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -992,7 +1001,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         <input
           ref={localVideoInputRef}
           type="file"
-          accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+          accept="video/*,application/octet-stream"
           onClick={(e) => {
             e.currentTarget.value = '';
           }}
@@ -1066,12 +1075,12 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                 type="button"
                 onClick={() => {
                   setUploadError(null);
-                  videoInputRef.current?.click();
+                  setSourceMenuOpen(true);
                 }}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#6C4CF1] px-6 text-sm font-semibold text-white shadow-lg hover:bg-[#5738DB]"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#6C4CF1] px-6 text-sm font-semibold text-white shadow-lg hover:bg-[#5738DB] cursor-pointer"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                Upload Reel
+                New Reel
               </button>
               {hasMorePosts && onLoadMorePosts && (
                 <button
@@ -1277,6 +1286,29 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           onShareToStory={onSharePostToStory}
           onNotify={onNotify}
           onClose={() => setShareReel(null)}
+        />
+      )}
+      {sourceMenuOpen && (
+        <MediaSourceSheet
+          title="New Reel"
+          cameraLabel="Record video"
+          galleryLabel="Gallery"
+          onSelectCamera={() => setCameraOpen(true)}
+          onSelectGallery={() => videoInputRef.current?.click()}
+          onClose={() => setSourceMenuOpen(false)}
+        />
+      )}
+      {cameraOpen && (
+        <RealtimeCameraModal
+          initialMode="video"
+          allowPhoto={false}
+          allowVideo
+          maxDurationSec={60}
+          confirmLabel="Use video"
+          onCapture={(result: RealtimeCameraCaptureResult) => {
+            void processReelVideoFile(result.file);
+          }}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </div>

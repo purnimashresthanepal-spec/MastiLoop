@@ -269,6 +269,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Stories & Social Photo Feed */}
+      <div className="space-y-2">
       {onPublishStatus && (
         <StoriesBar
           profile={profile}
@@ -314,6 +315,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onConsumeFocusPost={onConsumeFocusPost}
         />
       )}
+      </div>
 
       {/* 2. Daily Social Check-in & Global Table */}
       <section

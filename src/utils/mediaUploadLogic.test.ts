@@ -7,6 +7,7 @@ import {
   computeVideoCompressionTarget,
   detectClientImageContainerFromBytes,
   formatStorageUploadError,
+  isVideoFileCandidate,
   MEDIA_LIMITS,
   pickSupportedVideoRecorderMime,
   shouldUseCompressedVideo,
@@ -36,6 +37,46 @@ test('validateImageFileCandidate accepts valid JPG/PNG/WebP and rejects oversize
   );
   assert.equal(
     validateImageFileCandidate({ type: 'image/gif', size: 100_000, name: 'anim.gif' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/avif', size: 100_000, name: 'photo.avif' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/bmp', size: 100_000, name: 'photo.bmp' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/tiff', size: 100_000, name: 'photo.tiff' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/heic', size: 100_000, name: 'iphone.heic' }).valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'application/octet-stream', size: 100_000, name: 'cam.heic' })
+      .valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'application/octet-stream', size: 100_000, name: 'old.bmp' })
+      .valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'application/octet-stream', size: 100_000, name: 'shot.webp' })
+      .valid,
+    true,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'image/svg+xml', size: 10_000, name: 'vector.svg' }).valid,
+    false,
+  );
+  assert.equal(
+    validateImageFileCandidate({ type: 'application/octet-stream', size: 10_000, name: 'xss.svg' })
+      .valid,
     false,
   );
   assert.equal(
@@ -154,9 +195,54 @@ test('detectClientImageContainerFromBytes identifies JPEG, PNG, WebP, and HEIC/H
     'heic',
   );
   assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('GIF89a\x01\x00\x01\x00\x00\x00')),
+    'image/gif',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new Uint8Array([0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    'image/bmp',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(
+      new Uint8Array([0x49, 0x49, 0x2a, 0x00, 8, 0, 0, 0, 0, 0, 0, 0]),
+    ),
+    'image/tiff',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(
+      new Uint8Array([0x00, 0x00, 0x01, 0x00, 1, 0, 16, 16, 0, 0, 0, 0]),
+    ),
+    'image/x-icon',
+  );
+  assert.equal(
+    detectClientImageContainerFromBytes(new TextEncoder().encode('\x00\x00\x00\x18ftypavif')),
+    'image/avif',
+  );
+  assert.equal(
     detectClientImageContainerFromBytes(new TextEncoder().encode('not-an-image-file')),
     null,
   );
+});
+
+test('isVideoFileCandidate recognizes all common mobile and desktop video containers', () => {
+  for (const name of [
+    'clip.mp4',
+    'iphone.mov',
+    'android.3gp',
+    'legacy.3g2',
+    'web.webm',
+    'movie.mkv',
+    'old.avi',
+    'flash.flv',
+    'windows.wmv',
+    'disc.mpg',
+    'stream.ts',
+  ]) {
+    assert.equal(isVideoFileCandidate({ type: 'application/octet-stream', name }), true, name);
+  }
+  assert.equal(isVideoFileCandidate({ type: 'video/x-matroska', name: 'blob' }), true);
+  assert.equal(isVideoFileCandidate({ type: 'image/jpeg', name: 'photo.jpg' }), false);
+  assert.equal(isVideoFileCandidate({ type: 'text/html', name: 'evil.html' }), false);
 });
 
 test('computeVideoCompressionTarget preserves crisp even HD dimensions and skips tiny or long clips', () => {

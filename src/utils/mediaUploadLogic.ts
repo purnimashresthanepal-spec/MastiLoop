@@ -1,4 +1,39 @@
-export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const ALLOWED_IMAGE_MIME_TYPES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/jfif',
+  'image/png',
+  'image/x-png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'image/tiff',
+  'image/tif',
+  'image/x-tiff',
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
+  'image/heif-sequence',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'image/jxl',
+  'image/jp2',
+] as const;
+
+export const SAFE_IMAGE_EXT_REGEX =
+  /\.(jpe?g|jfif|pjp|pjpeg|png|webp|gif|avif|bmp|dib|tiff?|heic|heif|ico|jxl|jp2)$/i;
+
+export const VIDEO_EXT_REGEX =
+  /\.(mp4|mov|qt|m4v|webm|3gp|3gpp|3g2|ogg|ogv|mkv|avi|flv|wmv|mpg|mpeg|m2v|ts|m2ts|mts|asf|vob)$/i;
+
+export function isVideoFileCandidate(file: { type?: string; name?: string }): boolean {
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  return VIDEO_EXT_REGEX.test(file.name || '');
+}
 
 export const MEDIA_LIMITS = {
   MAX_SOURCE_BYTES: 15 * 1024 * 1024, // 15 MB raw gallery image input limit
@@ -35,17 +70,27 @@ export function validateImageFileCandidate(file: {
   size: number;
   name?: string;
 }): { valid: boolean; error?: string } {
-  const mime = (file.type || '').toLowerCase();
-  const hasAllowedExt = /\.(jpe?g|png|webp)$/i.test(file.name || '');
-  const mimeAllowed =
-    (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime) ||
-    mime === 'image/jpg' ||
-    mime === 'image/x-png';
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  const name = file.name || '';
+  const hasAllowedExt = SAFE_IMAGE_EXT_REGEX.test(name);
+  const isSvg = mime === 'image/svg+xml' || /\.svgz?$/i.test(name);
 
-  if (!mimeAllowed && !(mime === '' && hasAllowedExt)) {
+  if (isSvg) {
     return {
       valid: false,
-      error: 'Please choose a JPG, PNG, or WebP image file.',
+      error: 'SVG files are not allowed for safety. Please pick a photo (JPG, PNG, WebP, GIF, HEIC, AVIF, BMP, or TIFF).',
+    };
+  }
+
+  const mimeAllowed = (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime);
+  const isGenericImageMime = mime.startsWith('image/');
+  const isUnknownMimeWithImageExt =
+    (mime === '' || mime === 'application/octet-stream') && hasAllowedExt;
+
+  if (!mimeAllowed && !isGenericImageMime && !isUnknownMimeWithImageExt) {
+    return {
+      valid: false,
+      error: 'Please choose a valid photo (JPG, PNG, WebP, GIF, HEIC, AVIF, BMP, or TIFF).',
     };
   }
   if (!Number.isFinite(file.size) || file.size <= 0) {
@@ -63,13 +108,24 @@ export function validateImageFileCandidate(file: {
   return { valid: true };
 }
 
+export type DetectedClientImageType =
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/webp'
+  | 'image/gif'
+  | 'image/bmp'
+  | 'image/tiff'
+  | 'image/avif'
+  | 'image/x-icon'
+  | 'heic';
+
 /**
  * Sniffs the real image container format from the first 16 bytes so we can
- * normalize mismatched Android gallery MIME types and give a clear message for HEIC/HEIF.
+ * normalize mismatched Android gallery MIME types and route HEIC/TIFF/AVIF safely.
  */
 export function detectClientImageContainerFromBytes(
   bytes: Uint8Array,
-): 'image/jpeg' | 'image/png' | 'image/webp' | 'heic' | null {
+): DetectedClientImageType | null {
   if (bytes.length < 12) return null;
   // JPEG: FF D8 FF
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
@@ -88,17 +144,39 @@ export function detectClientImageContainerFromBytes(
   ) {
     return 'image/png';
   }
-  // WebP: RIFF....WEBP
   const ascii = (start: number, end: number) =>
     Array.from(bytes.slice(start, end))
       .map((b) => String.fromCharCode(b))
       .join('');
+  // GIF: GIF87a / GIF89a
+  if (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a') {
+    return 'image/gif';
+  }
+  // BMP: BM
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return 'image/bmp';
+  }
+  // TIFF: II*\0 (little-endian) or MM\0* (big-endian)
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+    (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)
+  ) {
+    return 'image/tiff';
+  }
+  // ICO: 00 00 01 00
+  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+    return 'image/x-icon';
+  }
+  // WebP: RIFF....WEBP
   if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
     return 'image/webp';
   }
-  // ISO BMFF (HEIC/HEIF): ....ftyp<brand>
+  // ISO BMFF (AVIF / HEIC / HEIF): ....ftyp<brand>
   if (ascii(4, 8) === 'ftyp') {
     const brand = ascii(8, 12).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') {
+      return 'image/avif';
+    }
     if (
       brand === 'heic' ||
       brand === 'heix' ||

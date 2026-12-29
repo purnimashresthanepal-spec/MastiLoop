@@ -77,9 +77,9 @@
 }
 
 .brand-logo-tile {
-  background-color: #ffffff;
-  border: 1px solid #ece6ff;
-  box-shadow: 0 2px 8px rgba(108, 76, 241, 0.14);
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 /* Automatic Dark Theme following device/OS setting */
@@ -325,9 +325,12 @@
   }
 
   .brand-logo-tile {
-    background-color: #ffffff;
-    border-color: rgba(167, 139, 250, 0.45);
-    box-shadow: 0 2px 12px rgba(124, 58, 237, 0.35);
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+  }
+  .brand-logo-tile img {
+    filter: brightness(1.38) saturate(1.18);
   }
 
   /* Keep Admin Dashboard in true crisp light mode when light theme is selected */

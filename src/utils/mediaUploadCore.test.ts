@@ -5,6 +5,7 @@ import {
   buildCloudinaryPublicId,
   detectAudioMimeFromBytes,
   detectImageMimeFromBytes,
+  detectVideoMimeFromBytes,
   extractCloudinaryPublicId,
   getCloudinaryConfig,
   handleUploadRequest,
@@ -373,4 +374,107 @@ test('sign-video-upload returns signed direct Cloudinary ticket bound to verifie
   });
   assert.equal(wrongFolderRes.status, 400);
 });
+
+test('detectImageMimeFromBytes and detectVideoMimeFromBytes support all safe image and video formats while rejecting SVG', () => {
+  const gifBytes = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00');
+  const bmpBytes = Buffer.from([0x42, 0x4d, 0x36, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const tiffBytes = Buffer.from([0x49, 0x49, 0x2a, 0x00, 8, 0, 0, 0, 0, 0, 0, 0]);
+  const icoBytes = Buffer.from([0x00, 0x00, 0x01, 0x00, 1, 0, 16, 16, 0, 0, 0, 0]);
+  const avifBytes = Buffer.from('\x00\x00\x00\x18ftypavif\x00\x00\x00\x00');
+  const heicBytes = Buffer.from('\x00\x00\x00\x18ftypheic\x00\x00\x00\x00');
+
+  assert.equal(detectImageMimeFromBytes(gifBytes), 'image/gif');
+  assert.equal(detectImageMimeFromBytes(bmpBytes), 'image/bmp');
+  assert.equal(detectImageMimeFromBytes(tiffBytes), 'image/tiff');
+  assert.equal(detectImageMimeFromBytes(icoBytes), 'image/x-icon');
+  assert.equal(detectImageMimeFromBytes(avifBytes), 'image/avif');
+  assert.equal(detectImageMimeFromBytes(heicBytes), 'image/heic');
+
+  assert.equal(
+    parseImageDataInput(`data:image/svg+xml;base64,${Buffer.from('<svg></svg>').toString('base64')}`)
+      .ok,
+    false,
+  );
+  assert.equal(
+    parseImageDataInput(`data:image/jpg;base64,${VALID_JPEG.toString('base64')}`).ok,
+    true,
+  );
+  assert.equal(
+    parseImageDataInput(`data:image/gif;base64,${gifBytes.toString('base64')}`).ok,
+    true,
+  );
+
+  const aviBytes = Buffer.from('RIFF\x24\x00\x00\x00AVI LIST');
+  const flvBytes = Buffer.from('FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00');
+  const wmvBytes = Buffer.from([0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0, 0, 0, 0]);
+  const ebmlBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0, 0, 0, 0]);
+  const mpegBytes = Buffer.from([0x00, 0x00, 0x01, 0xba, 0x44, 0, 0, 0, 0, 0, 0, 0]);
+
+  assert.equal(detectVideoMimeFromBytes(aviBytes), 'video/x-msvideo');
+  assert.equal(detectVideoMimeFromBytes(flvBytes), 'video/x-flv');
+  assert.equal(detectVideoMimeFromBytes(wmvBytes), 'video/x-ms-wmv');
+  assert.equal(detectVideoMimeFromBytes(ebmlBytes), 'video/webm');
+  assert.equal(detectVideoMimeFromBytes(mpegBytes), 'video/mpeg');
+  assert.equal(detectVideoMimeFromBytes(Buffer.from('<script>alert(1)</script>')), null);
+});
+
+test('sign-image-upload returns signed raster-allowlisted Cloudinary ticket bound to verified UID', async () => {
+  const res = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    nowMs: 1700000000000,
+    body: {
+      action: 'sign-image-upload',
+      folder: 'posts',
+      uid: 'spoofed_uid',
+      docId: 'img_heic_1',
+    },
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.json?.ok, true);
+  assert.equal(res.json?.publicId, 'mastiloop/posts/owner_1/img_heic_1');
+  assert.equal(res.json?.storagePath, 'cloudinary:mastiloop/posts/owner_1/img_heic_1');
+  assert.equal(typeof res.json?.allowedFormats, 'string');
+  assert.equal(String(res.json?.allowedFormats).includes('svg'), false);
+  assert.equal(String(res.json?.allowedFormats).includes('heic'), true);
+  assert.equal(String(res.json?.allowedFormats).includes('avif'), true);
+  assert.equal(String(res.json?.allowedFormats).includes('bmp'), true);
+  assert.equal(String(res.json?.allowedFormats).includes('tiff'), true);
+  assert.equal(
+    res.json?.signature,
+    signCloudinaryParams(
+      {
+        allowed_formats: String(res.json?.allowedFormats),
+        overwrite: 'true',
+        public_id: 'mastiloop/posts/owner_1/img_heic_1',
+        timestamp: 1700000000,
+      },
+      TEST_ENV.CLOUDINARY_API_SECRET,
+    ),
+  );
+  assert.equal(
+    JSON.stringify(res.json).includes(TEST_ENV.CLOUDINARY_API_SECRET),
+    false,
+  );
+
+  // Non-image folders must be rejected for sign-image-upload
+  const badFolder = await handleUploadRequest({
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-tok' },
+    firebaseApiKey: 'key',
+    env: TEST_ENV,
+    body: {
+      action: 'sign-image-upload',
+      folder: 'chat_videos',
+      docId: 'img_1',
+    },
+    fetchImpl: makeAuthFetch({ localId: 'owner_1', email: 'a@b.com', emailVerified: true }),
+  });
+  assert.equal(badFolder.status, 400);
+});
+
 

@@ -1529,7 +1529,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                       <input
                         ref={replaceVideoInputRef}
                         type="file"
-                        accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+                        accept="video/*,application/octet-stream"
                         onClick={(e) => {
                           e.currentTarget.value = '';
                         }}

@@ -4775,7 +4775,7 @@ export default function App() {
   return (
     <div className="min-h-dvh w-full bg-[#F8F7FC] text-[#201C2B] flex">
       {/* Desktop sidebar rail */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:border-r lg:border-[#E7E3F3] lg:bg-white lg:px-4 lg:py-5">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:bg-[#F8F7FC] lg:px-4 lg:py-5">
         <div className="flex items-center justify-between gap-2 px-1 pb-6">
           <OrbitLogo />
           <div className="flex items-center gap-0.5 shrink-0">
@@ -4903,29 +4903,29 @@ export default function App() {
         className={`flex min-h-dvh min-w-0 flex-1 flex-col lg:pt-0 lg:pl-64 ${
           (activeTab === 'inbox' && activeConversationId) || activeTab === 'reels'
             ? 'pt-0'
-            : 'pt-[calc(3.5rem+env(safe-area-inset-top))]'
+            : 'pt-[calc(3.25rem+env(safe-area-inset-top))]'
         }`}
       >
         {/* Fixed safe-area mobile top bar (hidden in full-screen chat & Reels on mobile) */}
         <header
-          className={`fixed top-0 left-0 right-0 z-30 border-b border-[#E7E3F3] bg-white/95 backdrop-blur-sm pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
+          className={`fixed top-0 left-0 right-0 z-30 bg-[#F8F7FC] pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:hidden ${
             (activeTab === 'inbox' && activeConversationId) || activeTab === 'reels' ? 'hidden' : ''
           }`}
         >
-          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
+          <div className="flex h-13 items-center justify-between gap-2 px-3 sm:px-4">
           <OrbitLogo size="sm" />
-          <div className="flex items-center gap-1">
-            <PWAInstallButton compact className="mr-2" />
+          <div className="flex items-center gap-0.5">
+            <PWAInstallButton compact className="mr-1.5" />
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
               aria-label={`Notifications (${countUnreadNotifications(liveNotifications)} unread)`}
               data-testid="mobile-notifications-button"
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5 active:scale-95 transition"
             >
-              <Bell className="h-5 w-5" aria-hidden="true" />
+              <Bell className="h-[21px] w-[21px]" aria-hidden="true" />
               {countUnreadNotifications(liveNotifications) > 0 && (
-                <span className="unread-badge-pulse absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                <span className="unread-badge-pulse absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
                   {countUnreadNotifications(liveNotifications)}
                 </span>
               )}
@@ -4935,11 +4935,11 @@ export default function App() {
               onClick={() => handleNavigate('inbox')}
               aria-label={unreadTotal > 0 ? `Open inbox (${unreadTotal} unread)` : 'Open inbox'}
               data-testid="mobile-chat-button"
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#524E5E] hover:bg-[#F3F0FF] hover:text-[#6C4CF1]"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#201C2B] hover:bg-black/5 active:scale-95 transition"
             >
-              <MessageCircle className="h-5 w-5" aria-hidden="true" />
+              <MessageCircle className="h-[21px] w-[21px]" aria-hidden="true" />
               {unreadTotal > 0 && (
-                <span className="unread-badge-pulse absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
+                <span className="unread-badge-pulse absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B70] px-1 text-[10px] font-bold text-white tabular-nums">
                   {unreadTotal}
                 </span>
               )}
@@ -4948,7 +4948,7 @@ export default function App() {
               type="button"
               onClick={() => setProfileOpen(true)}
               aria-label="Open profile and settings"
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full active:scale-95 transition"
             >
               <Avatar
                 initials={state.profile.avatarInitials}
@@ -4976,7 +4976,9 @@ export default function App() {
               ? 'p-0 lg:px-8 lg:py-6'
               : activeTab === 'inbox' && activeConversationId
                 ? 'p-0 lg:px-10 lg:py-8 lg:pb-10'
-                : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10'
+                : activeTab === 'home'
+                  ? 'pt-0.5 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:pt-2 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:pt-3 lg:pb-10'
+                  : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 sm:py-6 sm:pb-[calc(6rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8 lg:pb-10'
           }`}
         >
           {systemNotice &&

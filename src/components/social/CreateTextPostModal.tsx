@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Camera,
   Film,
   Globe,
   ImagePlus,
@@ -51,6 +52,7 @@ interface CreateTextPostModalProps {
   }) => Promise<void>;
   onPickPhoto: (draftCaption: string) => void;
   onPickVideo: (draftCaption: string) => void;
+  onOpenCamera?: (draftCaption: string) => void;
 }
 
 export const CreateTextPostModal: React.FC<CreateTextPostModalProps> = ({
@@ -62,6 +64,7 @@ export const CreateTextPostModal: React.FC<CreateTextPostModalProps> = ({
   onPublishTextPost,
   onPickPhoto,
   onPickVideo,
+  onOpenCamera,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(initialText);
@@ -495,24 +498,24 @@ export const CreateTextPostModal: React.FC<CreateTextPostModalProps> = ({
 
         {/* Bottom quick action cards matching FB screenshot */}
         <footer className="shrink-0 border-t border-[#E7E3F3] bg-white px-4 pt-2.5 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setShowBgPicker((v) => !v)}
               data-testid="toggle-text-post-bg"
-              className={`flex flex-col items-center justify-center gap-1 rounded-2xl border py-2.5 text-[11.5px] font-semibold transition cursor-pointer ${
+              className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-semibold transition cursor-pointer ${
                 showBgPicker || isColoredBg
                   ? 'border-[#6C4CF1] bg-[#F3F0FF] text-[#6C4CF1]'
                   : 'border-[#E7E3F3] bg-[#F8F7FC] text-[#201C2B] hover:bg-[#F3F0FF]'
               }`}
             >
               <span
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-extrabold text-white shadow-xs"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-md text-xs font-extrabold text-white"
                 style={{
                   background: 'linear-gradient(135deg, #6C4CF1 0%, #EC4899 50%, #F59E0B 100%)',
                 }}
               >
-                <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                <Palette className="h-3 w-3" aria-hidden="true" />
               </span>
               <span>Background</span>
             </button>
@@ -521,24 +524,16 @@ export const CreateTextPostModal: React.FC<CreateTextPostModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onPickPhoto(text.trim());
+                if (onOpenCamera) {
+                  onOpenCamera(text.trim());
+                } else {
+                  onPickPhoto(text.trim());
+                }
               }}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] py-2.5 text-[11.5px] font-semibold text-[#201C2B] hover:bg-[#F3F0FF] transition cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-xl border border-[#E7E3F3] bg-[#F8F7FC] py-2.5 text-xs font-semibold text-[#201C2B] hover:bg-[#F3F0FF] transition cursor-pointer"
             >
-              <ImagePlus className="h-5 w-5 text-[#6C4CF1]" aria-hidden="true" />
-              <span>Gallery</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onPickVideo(text.trim());
-              }}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] py-2.5 text-[11.5px] font-semibold text-[#201C2B] hover:bg-[#FFF0F0] transition cursor-pointer"
-            >
-              <Film className="h-5 w-5 text-[#D94A4F]" aria-hidden="true" />
-              <span>Video</span>
+              <Camera className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
+              <span>Camera / Gallery</span>
             </button>
           </div>
         </footer>

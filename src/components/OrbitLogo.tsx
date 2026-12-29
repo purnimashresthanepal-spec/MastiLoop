@@ -11,10 +11,10 @@ export const OrbitLogo: React.FC<OrbitLogoProps> = ({
 }) => {
   const tileClass =
     size === 'sm'
-      ? 'h-8 w-8 rounded-[10px] p-1'
+      ? 'h-7 w-7'
       : size === 'lg'
-        ? 'h-11 w-11 rounded-[14px] p-1.5'
-        : 'h-9 w-9 rounded-[11px] p-1';
+        ? 'h-10 w-10'
+        : 'h-8 w-8';
   const textClass =
     size === 'sm'
       ? 'text-[18px]'
@@ -23,9 +23,9 @@ export const OrbitLogo: React.FC<OrbitLogoProps> = ({
         : 'text-[21px]';
 
   return (
-    <span className="inline-flex items-center gap-2.5 select-none whitespace-nowrap shrink-0">
+    <span className="inline-flex items-center gap-2 select-none whitespace-nowrap shrink-0">
       <span
-        className={`brand-logo-tile keep-light-surface inline-flex shrink-0 items-center justify-center overflow-hidden ${tileClass}`}
+        className={`brand-logo-tile inline-flex shrink-0 items-center justify-center ${tileClass}`}
       >
         <img
           src="/brand-logo-mark.png"

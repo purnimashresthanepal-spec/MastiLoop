@@ -92,11 +92,17 @@ import {
   uploadVoiceNoteToStorage,
   type ProcessedImageResult,
 } from '../services/storageMediaService';
+import { isVideoFileCandidate } from '../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../utils/photoEditorLogic';
 import { Avatar } from './Avatar';
 import { VoiceNotePlayer } from './chat/VoiceNotePlayer';
 import { PhotoEditorModal } from './PhotoEditorModal';
 import { FriendProfileModal } from './social/FriendProfileModal';
+import {
+  RealtimeCameraModal,
+  type CameraCaptureMode,
+  type RealtimeCameraCaptureResult,
+} from './media/RealtimeCameraModal';
 
 interface InboxViewProps {
   conversations: Conversation[];
@@ -202,6 +208,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [showGameMenu, setShowGameMenu] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [cameraModalMode, setCameraModalMode] = useState<CameraCaptureMode | null>(null);
   const [showEmojiTray, setShowEmojiTray] = useState(false);
   const [profileTargetConv, setProfileTargetConv] = useState<Conversation | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState<'image' | 'video' | null>(null);
@@ -646,22 +653,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
     setDraft('');
   };
 
-  const handleMediaFileSelected = async (
-    event: React.ChangeEvent<HTMLInputElement>,
+  const processChatMediaFile = async (
+    file: File,
     forcedType?: 'image' | 'video',
   ) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file || !activeConversation) {
-      input.value = '';
-      return;
-    }
-
+    if (!activeConversation) return;
     const conversationId = activeConversation.id;
-    const isVideo =
-      forcedType === 'video' ||
-      file.type.startsWith('video/') ||
-      /\.(mp4|mov|m4v|webm|3gp|ogg)$/i.test(file.name);
+    const isVideo = forcedType === 'video' || isVideoFileCandidate(file);
 
     setMediaError(null);
     setShowCameraMenu(false);
@@ -699,8 +697,28 @@ export const InboxView: React.FC<InboxViewProps> = ({
       );
     } finally {
       setUploadingMedia(null);
+    }
+  };
+
+  const handleMediaFileSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    forcedType?: 'image' | 'video',
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !activeConversation) {
+      input.value = '';
+      return;
+    }
+    try {
+      await processChatMediaFile(file, forcedType);
+    } finally {
       input.value = '';
     }
+  };
+
+  const handleChatCameraCapture = (result: RealtimeCameraCaptureResult) => {
+    void processChatMediaFile(result.file, result.kind);
   };
 
   const handleStartEdit = (messageId: string, currentText: string) => {
@@ -2379,31 +2397,43 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     {showCameraMenu && !editingMsg && (
                       <div
                         role="menu"
-                        className="game-pop-in absolute bottom-[calc(100%+0.35rem)] right-14 z-30 w-44 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
+                        className="game-pop-in absolute bottom-[calc(100%+0.35rem)] right-14 z-30 w-48 rounded-2xl border border-[#E7E3F3] bg-white p-1.5 shadow-xl"
                       >
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             setShowCameraMenu(false);
-                            cameraPhotoInputRef.current?.click();
+                            setCameraModalMode('photo');
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
                           <Camera className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-                          Take photo
+                          Camera photo
                         </button>
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             setShowCameraMenu(false);
-                            cameraVideoInputRef.current?.click();
+                            setCameraModalMode('video');
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
                         >
                           <Video className="h-4 w-4 text-[#6C4CF1]" aria-hidden="true" />
-                          Record video
+                          Camera video
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowCameraMenu(false);
+                            galleryInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[#201C2B] hover:bg-[#F3F0FF]"
+                        >
+                          <Paperclip className="h-4 w-4 -rotate-45 text-[#6C4CF1]" aria-hidden="true" />
+                          Gallery
                         </button>
                       </div>
                     )}
@@ -2439,36 +2469,20 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           className="min-h-[38px] min-w-0 w-full flex-1 bg-transparent px-1.5 text-[15.5px] placeholder:opacity-65 focus:outline-none"
                         />
                         {!editingMsg && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={uploadingMedia !== null}
-                              onClick={() => {
-                                setShowCameraMenu(false);
-                                setShowEmojiTray(false);
-                                galleryInputRef.current?.click();
-                              }}
-                              aria-label="Send photo or video from gallery"
-                              title="Attach photo or video"
-                              className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45"
-                            >
-                              <Paperclip className="h-[20px] w-[20px] -rotate-45" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={uploadingMedia !== null}
-                              onClick={() => {
-                                setShowEmojiTray(false);
-                                setShowCameraMenu((prev) => !prev);
-                              }}
-                              aria-expanded={showCameraMenu}
-                              aria-label="Open camera to take photo or video"
-                              title="Camera"
-                              className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45"
-                            >
-                              <Camera className="h-[21px] w-[21px]" aria-hidden="true" />
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            disabled={uploadingMedia !== null}
+                            onClick={() => {
+                              setShowEmojiTray(false);
+                              setShowCameraMenu((prev) => !prev);
+                            }}
+                            aria-expanded={showCameraMenu}
+                            aria-label="Open camera or gallery"
+                            title="Camera or gallery"
+                            className="chat-composer-pill-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-45"
+                          >
+                            <Camera className="h-[21px] w-[21px]" aria-hidden="true" />
+                          </button>
                         )}
                       </div>
 
@@ -3165,6 +3179,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
           />
         );
       })()}
+      {cameraModalMode && activeConversation && (
+        <RealtimeCameraModal
+          initialMode={cameraModalMode}
+          maxDurationSec={60}
+          confirmLabel={cameraModalMode === 'video' ? 'Send video' : 'Use photo'}
+          onCapture={handleChatCameraCapture}
+          onClose={() => setCameraModalMode(null)}
+        />
+      )}
     </div>
   );
 };

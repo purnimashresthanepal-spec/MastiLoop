@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Move, RotateCcw, X, ZoomIn } from 'lucide-react';
 import {
+  compressImageFileToBlob,
   cropImageFileToBlob,
   loadImageElementFromFile,
   type ProcessedImageResult,
@@ -8,6 +9,7 @@ import {
 import {
   computeCropSourceRect,
   MEDIA_LIMITS,
+  validateImageFileCandidate,
   type CropPreset,
 } from '../utils/mediaUploadLogic';
 
@@ -35,6 +37,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const dragStartRef = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
 
   const [ready, setReady] = useState(false);
+  const [directFallback, setDirectFallback] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [offsetX, setOffsetX] = useState(0);
@@ -45,6 +48,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     let active = true;
     let urlToRevoke = '';
     setReady(false);
+    setDirectFallback(false);
     setLoadError(null);
 
     void loadImageElementFromFile(file)
@@ -59,6 +63,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       })
       .catch((error) => {
         if (!active) return;
+        if (validateImageFileCandidate(file).valid) {
+          setDirectFallback(true);
+          setReady(true);
+          return;
+        }
         setLoadError(error instanceof Error ? error.message : 'Unable to open image.');
       });
 
@@ -138,16 +147,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setBusy(true);
     setLoadError(null);
     try {
-      const result = await cropImageFileToBlob({
-        file,
-        aspectWidth,
-        aspectHeight,
-        outputWidth,
-        outputHeight,
-        zoom,
-        offsetXPercent: offsetX,
-        offsetYPercent: offsetY,
-      });
+      const result = directFallback
+        ? await compressImageFileToBlob(file, Math.max(outputWidth, outputHeight))
+        : await cropImageFileToBlob({
+            file,
+            aspectWidth,
+            aspectHeight,
+            outputWidth,
+            outputHeight,
+            zoom,
+            offsetXPercent: offsetX,
+            offsetYPercent: offsetY,
+          });
       await onConfirm(result);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Unable to save cropped photo.');
@@ -186,6 +197,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         {loadError ? (
           <div className="rounded-2xl border border-[#F5C5C7] bg-[#FFF4F4] p-4 text-sm text-[#9E262B]" role="alert">
             {loadError}
+          </div>
+        ) : directFallback ? (
+          <div className="rounded-2xl border border-[#E7E3F3] bg-[#F8F7FC] p-5 text-center text-sm text-[#524E5E]">
+            Preview isn&apos;t supported for this image format in your browser, but it can still be uploaded and auto-converted cleanly.
           </div>
         ) : (
           <div className="flex flex-col items-center gap-4">

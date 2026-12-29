@@ -10,16 +10,78 @@ import {
   pickSupportedVideoRecorderMime,
   shouldUseCompressedVideo,
   validateImageFileCandidate,
+  VIDEO_EXT_REGEX,
 } from '../utils/mediaUploadLogic';
 
 export type StorageFolder = 'avatars' | 'covers' | 'posts' | 'statuses' | 'chat_images';
 
 const CLOUDINARY_SAFE_BLOB_BYTES = 2.8 * 1024 * 1024; // Keeps base64 JSON under Vercel 4.5 MB limit
+const STANDARD_WEB_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const NON_WEB_VIDEO_EXT_REGEX =
+  /\.(avi|mkv|wmv|flv|mpg|mpeg|m2v|ts|m2ts|mts|asf|vob|3g2|mov|qt)$/i;
 
-const HEIC_UNSUPPORTED_ERROR =
-  'This photo is in HEIC format (common on Samsung/iPhone). Please select a JPG, PNG, or WebP photo, or take a screenshot of it first.';
 const DECODE_FAILED_ERROR =
-  'Could not open this photo. If it is stored in Google Photos cloud or is an unsupported format, download it to your device first or pick a JPG/PNG screenshot.';
+  'Could not open this photo. If it is stored in Google Photos cloud or is an unsupported format, download it to your device first or pick another photo.';
+
+function toAutoConvertedCloudinaryUrl(url: string): string {
+  if (
+    url.startsWith('https://res.cloudinary.com/') &&
+    url.includes('/image/upload/') &&
+    !url.includes('/image/upload/f_auto')
+  ) {
+    return url.replace('/image/upload/', '/image/upload/f_auto,q_auto/');
+  }
+  return url;
+}
+
+function toPlayableCloudinaryVideoUrl(url: string, fileName: string): string {
+  if (
+    url.startsWith('https://res.cloudinary.com/') &&
+    url.includes('/video/upload/') &&
+    !url.includes('/video/upload/f_') &&
+    (NON_WEB_VIDEO_EXT_REGEX.test(fileName) || NON_WEB_VIDEO_EXT_REGEX.test(url))
+  ) {
+    return url
+      .replace('/video/upload/', '/video/upload/f_mp4,q_auto/')
+      .replace(NON_WEB_VIDEO_EXT_REGEX, '.mp4');
+  }
+  return url;
+}
+
+function inferImageExtFromMime(mime: string): string {
+  switch (mime) {
+    case 'image/png':
+    case 'image/x-png':
+      return '.png';
+    case 'image/webp':
+      return '.webp';
+    case 'image/gif':
+      return '.gif';
+    case 'image/avif':
+      return '.avif';
+    case 'image/bmp':
+    case 'image/x-ms-bmp':
+      return '.bmp';
+    case 'image/tiff':
+    case 'image/tif':
+    case 'image/x-tiff':
+      return '.tif';
+    case 'image/heic':
+    case 'image/heif':
+    case 'image/heic-sequence':
+    case 'image/heif-sequence':
+      return '.heic';
+    case 'image/x-icon':
+    case 'image/vnd.microsoft.icon':
+      return '.ico';
+    case 'image/jxl':
+      return '.jxl';
+    case 'image/jp2':
+      return '.jp2';
+    default:
+      return '.jpg';
+  }
+}
 
 export interface ProcessedImageResult {
   blob: Blob;
@@ -52,13 +114,11 @@ async function materializeNormalizedImageBlob(file: File): Promise<Blob> {
 
   const header = new Uint8Array(bytes.slice(0, 16));
   const detected = detectClientImageContainerFromBytes(header);
-  if (detected === 'heic') {
-    throw new Error(HEIC_UNSUPPORTED_ERROR);
-  }
+  const normalizedDetected = detected === 'heic' ? 'image/heic' : detected;
 
   const fallbackMime =
     file.type && file.type.startsWith('image/') ? file.type : 'image/jpeg';
-  return new Blob([bytes], { type: detected || fallbackMime });
+  return new Blob([bytes], { type: normalizedDetected || fallbackMime });
 }
 
 function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
@@ -335,7 +395,43 @@ export async function compressImageFileToBlob(
   file: File,
   maxDimension: number = MEDIA_LIMITS.POST_MAX_DIM,
 ): Promise<ProcessedImageResult> {
-  const drawable = await decodeImageDrawableFromFile(file);
+  const check = validateImageFileCandidate(file);
+  if (!check.valid) {
+    throw new Error(check.error || 'Invalid image file.');
+  }
+
+  const rawMime = (file.type || '').split(';')[0].trim().toLowerCase();
+  const isGif = rawMime === 'image/gif' || /\.gif$/i.test(file.name || '');
+  if (isGif && file.size <= MEDIA_LIMITS.MAX_SOURCE_BYTES) {
+    const normalized = await materializeNormalizedImageBlob(file).catch(() => file);
+    const previewDataUrl = await blobToPreviewDataUrl(normalized).catch(() => '');
+    return {
+      blob: normalized,
+      previewDataUrl,
+      width: Math.min(1080, maxDimension),
+      height: Math.min(1080, maxDimension),
+    };
+  }
+
+  let drawable: DecodedDrawable;
+  try {
+    drawable = await decodeImageDrawableFromFile(file);
+  } catch {
+    // Browser cannot decode HEIC/TIFF/AVIF/JXL/JP2 locally — upload raw normalized bytes
+    // directly so Cloudinary can convert it into a browser-ready format.
+    const normalized = await materializeNormalizedImageBlob(file).catch(() => file);
+    const previewDataUrl =
+      normalized.size <= 4 * 1024 * 1024
+        ? await blobToPreviewDataUrl(normalized).catch(() => '')
+        : '';
+    return {
+      blob: normalized,
+      previewDataUrl,
+      width: Math.min(1080, maxDimension),
+      height: Math.min(1080, maxDimension),
+    };
+  }
+
   try {
     const dims = computeResizedDimensions(
       drawable.width,
@@ -377,15 +473,123 @@ export async function uploadCompressedImageToStorage(params: {
   if (!currentUser || !currentUser.emailVerified) {
     throw new Error('Please sign in with a verified account before uploading photos.');
   }
-  if (params.blob.size > 3 * 1024 * 1024) {
-    throw new Error('Processed image is too large to upload (max 3 MB). Please choose a smaller photo.');
+  if (params.blob.size > MEDIA_LIMITS.MAX_SOURCE_BYTES) {
+    throw new Error('Image is too large to upload (max 15 MB). Please choose a smaller photo.');
   }
 
   const safeId = params.docId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96) || `img_${Date.now()}`;
-  const [idToken, imageDataUrl] = await Promise.all([
-    currentUser.getIdToken(),
-    blobToPreviewDataUrl(params.blob),
-  ]);
+  const normalizedMime = (params.blob.type || '').split(';')[0].trim().toLowerCase();
+  const needsDirectUpload =
+    params.blob.size > CLOUDINARY_SAFE_BLOB_BYTES ||
+    !STANDARD_WEB_IMAGE_MIMES.has(normalizedMime);
+
+  const idToken = await currentUser.getIdToken();
+
+  if (needsDirectUpload) {
+    let signResponse: Response;
+    try {
+      signResponse = await fetch('/api/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          action: 'sign-image-upload',
+          folder: params.folder,
+          docId: safeId,
+        }),
+      });
+    } catch {
+      throw new Error('Could not reach the photo upload server. Please check your connection and try again.');
+    }
+
+    const signPayload = (await signResponse.json().catch(() => null)) as {
+      uploadUrl?: unknown;
+      apiKey?: unknown;
+      publicId?: unknown;
+      storagePath?: unknown;
+      timestamp?: unknown;
+      overwrite?: unknown;
+      allowedFormats?: unknown;
+      signature?: unknown;
+      error?: unknown;
+    } | null;
+
+    if (!signResponse.ok && params.blob.size > CLOUDINARY_SAFE_BLOB_BYTES) {
+      const serverError =
+        signPayload && typeof signPayload.error === 'string' ? signPayload.error.trim() : '';
+      throw new Error(serverError || 'Could not prepare your photo upload right now.');
+    }
+
+    if (
+      signResponse.ok &&
+      signPayload &&
+      typeof signPayload.uploadUrl === 'string' &&
+      typeof signPayload.apiKey === 'string' &&
+      typeof signPayload.publicId === 'string' &&
+      typeof signPayload.storagePath === 'string' &&
+      typeof signPayload.signature === 'string' &&
+      typeof signPayload.allowedFormats === 'string' &&
+      signPayload.uploadUrl.startsWith('https://api.cloudinary.com/')
+    ) {
+      const fileExt = inferImageExtFromMime(normalizedMime);
+      const formData = new FormData();
+      formData.append('file', params.blob, `${safeId}${fileExt}`);
+      formData.append('api_key', signPayload.apiKey);
+      formData.append('timestamp', String(signPayload.timestamp ?? ''));
+      formData.append('public_id', signPayload.publicId);
+      formData.append('overwrite', String(signPayload.overwrite ?? 'true'));
+      formData.append('allowed_formats', signPayload.allowedFormats);
+      formData.append('signature', signPayload.signature);
+
+      let cloudRes: Response | null = null;
+      try {
+        cloudRes = await fetch(signPayload.uploadUrl, {
+          method: 'POST',
+          body: formData,
+        });
+      } catch {
+        if (params.blob.size > CLOUDINARY_SAFE_BLOB_BYTES) {
+          throw new Error('Photo upload failed or lost connection. Please try again.');
+        }
+        cloudRes = null;
+      }
+
+      if (cloudRes) {
+        const cloudJson = (await cloudRes.json().catch(() => null)) as {
+          secure_url?: unknown;
+          error?: { message?: unknown };
+        } | null;
+        if (cloudRes.ok) {
+          const rawSecureUrl =
+            typeof cloudJson?.secure_url === 'string' ? cloudJson.secure_url.trim() : '';
+          if (!rawSecureUrl.startsWith('https://res.cloudinary.com/') || rawSecureUrl.length > 512) {
+            throw new Error('Photo hosting returned an unexpected URL.');
+          }
+          return {
+            downloadUrl: toAutoConvertedCloudinaryUrl(rawSecureUrl),
+            storagePath: signPayload.storagePath,
+          };
+        }
+        if (params.blob.size > CLOUDINARY_SAFE_BLOB_BYTES) {
+          const providerMsg =
+            typeof cloudJson?.error?.message === 'string'
+              ? cloudJson.error.message.trim().slice(0, 180)
+              : '';
+          throw new Error(
+            providerMsg ? `Photo upload failed: ${providerMsg}` : 'Could not upload your photo right now.',
+          );
+        }
+      }
+    }
+  }
+
+  if (params.blob.size > 3 * 1024 * 1024) {
+    throw new Error('Processed image is too large to upload directly right now. Please pick a slightly smaller photo.');
+  }
+
+  const imageDataUrl = await blobToPreviewDataUrl(params.blob);
 
   let response: Response;
   try {
@@ -440,7 +644,10 @@ export async function uploadCompressedImageToStorage(params: {
     throw new Error('Photo upload returned an incomplete response. Please try again.');
   }
 
-  return { downloadUrl, storagePath };
+  return {
+    downloadUrl: toAutoConvertedCloudinaryUrl(downloadUrl),
+    storagePath,
+  };
 }
 
 export async function deleteStorageObjectByPathOrUrl(pathOrUrl?: string | null): Promise<void> {
@@ -556,8 +763,16 @@ function inferVideoMimeFromName(fileName: string, fallbackType?: string): string
   const lower = (fileName || '').toLowerCase();
   if (lower.endsWith('.mov') || lower.endsWith('.qt')) return 'video/quicktime';
   if (lower.endsWith('.webm')) return 'video/webm';
-  if (lower.endsWith('.3gp')) return 'video/3gpp';
+  if (lower.endsWith('.3gp') || lower.endsWith('.3gpp')) return 'video/3gpp';
+  if (lower.endsWith('.3g2')) return 'video/3gpp2';
   if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  if (lower.endsWith('.flv')) return 'video/x-flv';
+  if (lower.endsWith('.wmv') || lower.endsWith('.asf')) return 'video/x-ms-wmv';
+  if (lower.endsWith('.mpg') || lower.endsWith('.mpeg') || lower.endsWith('.m2v')) return 'video/mpeg';
+  if (lower.endsWith('.ogv') || lower.endsWith('.ogg')) return 'video/ogg';
+  if (lower.endsWith('.ts') || lower.endsWith('.m2ts') || lower.endsWith('.mts')) return 'video/mp2t';
+  if (lower.endsWith('.m4v')) return 'video/x-m4v';
   return 'video/mp4';
 }
 
@@ -1055,7 +1270,7 @@ export async function uploadChatVideoToStorage(params: {
   const rawName =
     params.file instanceof File && params.file.name ? params.file.name.trim() : '';
   const compressedExt = optimized.mimeType.includes('webm') ? '.webm' : '.mp4';
-  const hasVideoExt = /\.(mp4|mov|m4v|webm|3gp|ogg|mkv)$/i.test(rawName);
+  const hasVideoExt = VIDEO_EXT_REGEX.test(rawName);
   const uploadFilename = optimized.compressed
     ? `${safeId}${compressedExt}`
     : hasVideoExt
@@ -1161,7 +1376,7 @@ export async function uploadChatVideoToStorage(params: {
           throw new Error('Video hosting returned an unexpected URL.');
         }
         return {
-          downloadUrl,
+          downloadUrl: toPlayableCloudinaryVideoUrl(downloadUrl, uploadFilename),
           storagePath: signPayload.storagePath,
         };
       }
@@ -1214,5 +1429,8 @@ export async function uploadChatVideoToStorage(params: {
   if (!downloadUrl || !storagePath) {
     throw new Error('Video upload returned an incomplete response.');
   }
-  return { downloadUrl, storagePath };
+  return {
+    downloadUrl: toPlayableCloudinaryVideoUrl(downloadUrl, uploadFilename),
+    storagePath,
+  };
 }

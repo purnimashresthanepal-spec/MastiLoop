@@ -6,11 +6,20 @@ import {
   materializeVideoFileForMobile,
   type ProcessedImageResult,
 } from '../../services/storageMediaService';
-import { MEDIA_LIMITS, validateImageFileCandidate } from '../../utils/mediaUploadLogic';
+import {
+  isVideoFileCandidate,
+  MEDIA_LIMITS,
+  validateImageFileCandidate,
+} from '../../utils/mediaUploadLogic';
 import { appendCustomMusicTagToCaption } from '../../utils/photoEditorLogic';
 import { MAX_POST_VIDEO_BYTES, SOCIAL_LIMITS } from '../../utils/socialFeedLogic';
 import { Avatar } from '../Avatar';
 import { FbStoryEditor } from './FbStoryEditor';
+import {
+  RealtimeCameraModal,
+  type RealtimeCameraCaptureResult,
+} from '../media/RealtimeCameraModal';
+import { MediaSourceSheet } from '../media/MediaSourceSheet';
 
 interface StoriesBarProps {
   profile: UserProfile;
@@ -41,6 +50,8 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [videoReadFailed, setVideoReadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
@@ -59,27 +70,19 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const handleOpenGallery = () => {
     if (busy) return;
     setError(null);
-    fileInputRef.current?.click();
+    setSourceMenuOpen(true);
   };
 
-  const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
-
-    const looksLikeVideo =
-      file.type.startsWith('video/') ||
-      /\.(mp4|mov|webm|m4v|3gp|ogg|mkv)$/i.test(file.name);
+  const processStoryFile = async (file: File, forcedKind?: 'image' | 'video') => {
+    const looksLikeVideo = forcedKind === 'video' || (forcedKind !== 'image' && isVideoFileCandidate(file));
 
     if (looksLikeVideo) {
       if (file.size === 0) {
-        input.value = '';
         setVideoReadFailed(false);
         setError('Selected video appears empty. Please try another clip.');
         return;
       }
       if (file.size > MAX_POST_VIDEO_BYTES) {
-        input.value = '';
         setVideoReadFailed(false);
         setError('Please pick a video under 50 MB for your story.');
         return;
@@ -101,7 +104,6 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         setEditorSource(null);
         setEditorVideoSource({ file: snapped.file, previewUrl: snapped.previewUrl });
       } finally {
-        input.value = '';
         setBusy(false);
       }
       return;
@@ -109,7 +111,6 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
 
     const validation = validateImageFileCandidate(file);
     if (!validation.valid) {
-      input.value = '';
       setVideoReadFailed(false);
       setError(validation.error || 'Please choose a photo or video.');
       return;
@@ -124,9 +125,23 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process this image.');
     } finally {
-      input.value = '';
       setBusy(false);
     }
+  };
+
+  const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      await processStoryFile(file);
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const handleStoryCameraCapture = (result: RealtimeCameraCaptureResult) => {
+    void processStoryFile(result.file, result.kind);
   };
 
   return (
@@ -135,7 +150,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
       <input
         ref={localVideoInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/3gpp,application/octet-stream"
+        accept="video/*,application/octet-stream"
         onClick={(e) => {
           e.currentTarget.value = '';
         }}
@@ -157,35 +172,35 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         data-testid="status-file-input"
       />
 
-      <div className="flex items-start gap-3.5 overflow-x-auto px-0.5 py-1.5">
+      <div className="flex items-start gap-3 overflow-x-auto px-0.5 pt-0 pb-0.5">
         <button
           type="button"
           onClick={handleOpenGallery}
           disabled={busy}
           data-testid="add-status-button"
           aria-label="Add a photo or video story"
-          className="flex w-[74px] shrink-0 flex-col items-center gap-1.5 text-center group disabled:opacity-60"
+          className="flex w-[66px] shrink-0 flex-col items-center gap-1 text-center group disabled:opacity-60"
         >
-          <span className="relative inline-flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-full border-2 border-dashed border-[#6C4CF1]/60 bg-[#F3F0FF] p-[3px] text-[#6C4CF1] transition-colors group-hover:bg-[#E8E2FF]">
-            <span className="inline-flex h-16 w-16 items-center justify-center overflow-hidden rounded-full">
+          <span className="relative inline-flex h-[64px] w-[64px] shrink-0 items-center justify-center rounded-full border-2 border-dashed border-[#6C4CF1]/60 bg-[#F3F0FF] p-[2px] text-[#6C4CF1] transition-colors group-hover:bg-[#E8E2FF]">
+            <span className="inline-flex h-14 w-14 items-center justify-center overflow-hidden rounded-full">
               {profile.photoURL ? (
                 <Avatar
                   initials={profile.avatarInitials}
                   color={profile.avatarColor}
                   photoUrl={profile.photoURL}
-                  size="xl"
+                  size="lg"
                   shape="circle"
                   alt={profile.displayName}
                 />
               ) : (
-                <Plus className="h-6 w-6" aria-hidden="true" />
+                <Plus className="h-5 w-5" aria-hidden="true" />
               )}
             </span>
-            <span className="absolute bottom-0 right-0 inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[#6C4CF1] text-white shadow-xs">
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="absolute bottom-0 right-0 inline-flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-[#6C4CF1] text-white shadow-xs">
+              <Plus className="h-3 w-3" aria-hidden="true" />
             </span>
           </span>
-          <span className="w-full truncate text-xs font-semibold leading-tight text-[#201C2B]">
+          <span className="w-full truncate text-[11px] font-semibold leading-tight text-[#201C2B]">
             {busy ? 'Opening…' : 'Your status'}
           </span>
         </button>
@@ -199,10 +214,10 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               onClick={() => onSelectGroup(group)}
               data-testid={`story-ring-${group.authorUid}`}
               aria-label={`View ${isSelf ? 'your' : `${group.authorName}'s`} status (${group.statuses.length})`}
-              className="flex w-[74px] shrink-0 flex-col items-center gap-1.5 text-center"
+              className="flex w-[66px] shrink-0 flex-col items-center gap-1 text-center"
             >
               <span
-                className={`inline-flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-full p-[3px] transition-transform hover:scale-105 ${
+                className={`inline-flex h-[64px] w-[64px] shrink-0 items-center justify-center rounded-full p-[2.5px] transition-transform hover:scale-105 ${
                   group.hasUnviewed || isSelf
                     ? 'bg-gradient-to-tr from-[#6C4CF1] via-[#8368F7] to-[#FF6B70]'
                     : 'bg-[#DDD7EE]'
@@ -213,13 +228,13 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                     initials={group.authorInitials}
                     color={group.avatarColor}
                     photoUrl={group.authorPhotoURL}
-                    size="xl"
+                    size="lg"
                     shape="circle"
                     alt={group.authorName}
                   />
                 </span>
               </span>
-              <span className="w-full truncate text-xs font-medium leading-tight text-[#201C2B]">
+              <span className="w-full truncate text-[11px] font-medium leading-tight text-[#201C2B]">
                 {isSelf ? 'Your story' : group.authorName}
               </span>
             </button>
@@ -319,6 +334,23 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               setBusy(false);
             }
           }}
+        />
+      )}
+      {sourceMenuOpen && (
+        <MediaSourceSheet
+          title="Add to your story"
+          onSelectCamera={() => setCameraOpen(true)}
+          onSelectGallery={() => fileInputRef.current?.click()}
+          onClose={() => setSourceMenuOpen(false)}
+        />
+      )}
+
+      {cameraOpen && (
+        <RealtimeCameraModal
+          initialMode="photo"
+          maxDurationSec={60}
+          onCapture={handleStoryCameraCapture}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </section>

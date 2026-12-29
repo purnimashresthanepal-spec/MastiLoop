@@ -20,11 +20,14 @@ const SAFE_UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const SAFE_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,96}$/;
 const OWNED_PUBLIC_ID_PATTERN =
   /^mastiloop\/(avatars|covers|posts|statuses|voices|chat_images|chat_videos)\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,96})$/;
-const DATA_URL_PATTERN = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
+const SAFE_IMAGE_ALLOWED_FORMATS =
+  'jpg,jpeg,jfif,png,webp,gif,avif,bmp,tiff,tif,heic,heif,ico,jp2,jxl';
+const DATA_URL_PATTERN =
+  /^data:image\/(jpeg|jpg|pjpeg|jfif|png|x-png|webp|gif|avif|bmp|x-ms-bmp|tiff|tif|x-tiff|heic|heif|heic-sequence|heif-sequence|x-icon|vnd\.microsoft\.icon|jxl|jp2);base64,([A-Za-z0-9+/=\s]+)$/i;
 const AUDIO_DATA_URL_PATTERN =
   /^data:audio\/(webm|ogg|mp4|x-m4a|m4a|mpeg|mp3|wav|wave)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
 const VIDEO_DATA_URL_PATTERN =
-  /^data:video\/(mp4|webm|quicktime|mov|x-m4v|ogg|3gpp)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
+  /^data:video\/(mp4|webm|quicktime|mov|x-m4v|m4v|ogg|ogv|3gpp|3gpp2|3g2|x-matroska|mkv|x-msvideo|avi|x-flv|flv|x-ms-wmv|wmv|mpeg|mpg|mp2t|ts|x-ms-asf|asf)(?:;[a-zA-Z0-9=._+\s-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i;
 const ALLOWED_CLOUDINARY_ORIGIN = 'https://res.cloudinary.com/';
 const UPLOAD_RATE_WINDOW_MS = 10 * 60 * 1000;
 const UPLOAD_MAX_PER_WINDOW = 45;
@@ -130,7 +133,10 @@ export function extractCloudinaryPublicId(pathOrUrl) {
     if (prefixIdx === -1) return null;
     candidate = afterUpload
       .slice(prefixIdx)
-      .replace(/\.(jpe?g|png|webp|webm|ogg|mp4|mov|m4v|m4a|mp3|wav|3gp)$/i, '');
+      .replace(
+        /\.(jpe?g|jfif|png|webp|gif|avif|bmp|tiff?|heic|heif|ico|jxl|jp2|webm|ogg|ogv|mp4|mov|m4v|m4a|mp3|wav|3gp|3g2|mkv|avi|flv|wmv|mpeg?|ts|asf)$/i,
+        '',
+      );
   } else {
     return null;
   }
@@ -153,10 +159,22 @@ export function isOwnedCloudinaryPublicId(publicId, uid) {
   return match[2] === uid;
 }
 
+function normalizeDeclaredImageMime(rawSubtype) {
+  const s = String(rawSubtype || '').toLowerCase();
+  if (s === 'jpg' || s === 'pjpeg' || s === 'jfif') return 'image/jpeg';
+  if (s === 'x-png') return 'image/png';
+  if (s === 'x-ms-bmp') return 'image/bmp';
+  if (s === 'tif' || s === 'x-tiff') return 'image/tiff';
+  if (s === 'heif' || s === 'heic-sequence' || s === 'heif-sequence') return 'image/heic';
+  if (s === 'vnd.microsoft.icon') return 'image/x-icon';
+  return `image/${s}`;
+}
+
 /**
- * Validates real image bytes by magic header instead of trusting MIME strings.
+ * Validates real raster image bytes by magic header instead of trusting MIME strings.
+ * Explicitly excludes SVG/HTML/script payloads.
  * @param {Buffer} buffer
- * @returns {'image/jpeg' | 'image/png' | 'image/webp' | null}
+ * @returns {string | null}
  */
 export function detectImageMimeFromBytes(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
@@ -177,12 +195,63 @@ export function detectImageMimeFromBytes(buffer) {
   ) {
     return 'image/png';
   }
+  // GIF: GIF87a / GIF89a
+  const sig6 = buffer.subarray(0, 6).toString('ascii');
+  if (sig6 === 'GIF87a' || sig6 === 'GIF89a') {
+    return 'image/gif';
+  }
+  // BMP: BM
+  if (buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    return 'image/bmp';
+  }
+  // TIFF: II*\0 or MM\0*
+  if (
+    (buffer[0] === 0x49 && buffer[1] === 0x49 && buffer[2] === 0x2a && buffer[3] === 0x00) ||
+    (buffer[0] === 0x4d && buffer[1] === 0x4d && buffer[2] === 0x00 && buffer[3] === 0x2a)
+  ) {
+    return 'image/tiff';
+  }
+  // ICO: 00 00 01 00
+  if (buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x01 && buffer[3] === 0x00) {
+    return 'image/x-icon';
+  }
   // WebP: RIFF....WEBP
   if (
     buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buffer.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
     return 'image/webp';
+  }
+  // JPEG XL codestream (FF 0A) or container
+  if (buffer[0] === 0xff && buffer[1] === 0x0a) {
+    return 'image/jxl';
+  }
+  // ISO BMFF (AVIF / HEIC / HEIF / JP2 / JXL): ....ftyp<brand>
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'avif' || brand === 'avis') {
+      return 'image/avif';
+    }
+    if (brand === 'jxl ') {
+      return 'image/jxl';
+    }
+    if (brand === 'jp2 ') {
+      return 'image/jp2';
+    }
+    if (
+      brand === 'heic' ||
+      brand === 'heix' ||
+      brand === 'hevc' ||
+      brand === 'hevx' ||
+      brand === 'heim' ||
+      brand === 'heis' ||
+      brand === 'hevm' ||
+      brand === 'hevs' ||
+      brand === 'mif1' ||
+      brand === 'msf1'
+    ) {
+      return 'image/heic';
+    }
   }
   return null;
 }
@@ -196,7 +265,7 @@ export function parseImageDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     return {
       ok: false,
       status: 400,
-      error: 'Please select a valid JPG, PNG, or WebP photo.',
+      error: 'Please select a valid photo file.',
     };
   }
   const match = DATA_URL_PATTERN.exec(rawDataUrl.trim());
@@ -204,10 +273,10 @@ export function parseImageDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     return {
       ok: false,
       status: 400,
-      error: 'Unsupported image format. Only JPG, PNG, and WebP images are allowed.',
+      error: 'Unsupported image format. Please choose JPG, PNG, WebP, GIF, HEIC, AVIF, BMP, or TIFF.',
     };
   }
-  const declared = match[1].toLowerCase() === 'jpg' ? 'image/jpeg' : `image/${match[1].toLowerCase()}`;
+  const declared = normalizeDeclaredImageMime(match[1]);
   const base64Body = match[2].replace(/\s+/g, '');
   if (!base64Body) {
     return {
@@ -248,7 +317,7 @@ export function parseImageDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     return {
       ok: false,
       status: 400,
-      error: 'The uploaded file is not a valid JPG, PNG, or WebP image.',
+      error: 'The uploaded file is not a valid raster image.',
     };
   }
   if (detectedMime !== declared) {
@@ -373,16 +442,17 @@ export function parseAudioDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
 
 /**
  * Validates real video container bytes by magic header.
+ * Supports MP4, MOV, 3GP, 3G2, M4V, WebM, MKV, OGG/OGV, AVI, FLV, WMV/ASF, MPEG-PS, MPEG-TS.
  * @param {Buffer} buffer
- * @returns {'video/mp4' | 'video/webm' | 'video/ogg' | null}
+ * @returns {string | null}
  */
 export function detectVideoMimeFromBytes(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-  // MP4 / MOV / 3GP / M4V: ....ftyp
+  // MP4 / MOV / 3GP / 3G2 / M4V: ....ftyp
   if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
     return 'video/mp4';
   }
-  // WebM / EBML: 1A 45 DF A3
+  // WebM / Matroska (MKV) EBML: 1A 45 DF A3
   if (
     buffer[0] === 0x1a &&
     buffer[1] === 0x45 &&
@@ -391,9 +461,46 @@ export function detectVideoMimeFromBytes(buffer) {
   ) {
     return 'video/webm';
   }
-  // OGG: OggS
+  // OGG / OGV: OggS
   if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
     return 'video/ogg';
+  }
+  // AVI: RIFF....AVI 
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'AVI '
+  ) {
+    return 'video/x-msvideo';
+  }
+  // FLV: FLV\x01
+  if (buffer.subarray(0, 3).toString('ascii') === 'FLV') {
+    return 'video/x-flv';
+  }
+  // WMV / ASF: 30 26 B2 75 8E 66 CF 11
+  if (
+    buffer[0] === 0x30 &&
+    buffer[1] === 0x26 &&
+    buffer[2] === 0xb2 &&
+    buffer[3] === 0x75 &&
+    buffer[4] === 0x8e &&
+    buffer[5] === 0x66 &&
+    buffer[6] === 0xcf &&
+    buffer[7] === 0x11
+  ) {
+    return 'video/x-ms-wmv';
+  }
+  // MPEG-PS: 00 00 01 BA / 00 00 01 B3
+  if (
+    buffer[0] === 0x00 &&
+    buffer[1] === 0x00 &&
+    buffer[2] === 0x01 &&
+    (buffer[3] === 0xba || buffer[3] === 0xb3)
+  ) {
+    return 'video/mpeg';
+  }
+  // MPEG-TS: sync byte 0x47
+  if (buffer[0] === 0x47 && buffer.length >= 190 && buffer[188] === 0x47) {
+    return 'video/mp2t';
   }
   return null;
 }
@@ -415,7 +522,7 @@ export function parseVideoDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     return {
       ok: false,
       status: 400,
-      error: 'Unsupported video format. Please choose an MP4, MOV, or WebM video.',
+      error: 'Unsupported video format. Please choose a valid video file (MP4, MOV, WebM, MKV, AVI, 3GP, WMV, etc.).',
     };
   }
   const base64Body = match[2].replace(/\s+/g, '');
@@ -450,7 +557,7 @@ export function parseVideoDataInput(rawDataUrl, maxBytes = MAX_UPLOAD_BYTES) {
     return {
       ok: false,
       status: 400,
-      error: 'The uploaded file is not a valid MP4, MOV, or WebM video.',
+      error: 'The uploaded file is not a valid video file.',
     };
   }
   return {
@@ -706,6 +813,54 @@ export async function handleUploadRequest({
     return {
       status: 200,
       json: { ok: true, deleted: resultStatus === 'ok' },
+    };
+  }
+
+  // POST signed direct image upload ticket (allows HEIC/HEIF/AVIF/TIFF/GIF/BMP and large photos up to 15 MB with server-enforced raster allowlist)
+  if (safeBody.action === 'sign-image-upload') {
+    const folder = String(safeBody.folder || '').trim();
+    const allowedImageFolders = new Set(['avatars', 'covers', 'posts', 'statuses', 'chat_images']);
+    if (!allowedImageFolders.has(folder)) {
+      return {
+        status: 400,
+        json: { error: 'Direct image signing is only allowed for image uploads.' },
+      };
+    }
+    let publicId;
+    try {
+      publicId = buildCloudinaryPublicId(folder, authCheck.uid, safeBody.docId);
+    } catch (err) {
+      return {
+        status: 400,
+        json: { error: err instanceof Error ? err.message : 'Invalid upload parameters.' },
+      };
+    }
+    const storagePath = `cloudinary:${publicId}`;
+    if (storagePath.length > MAX_STORAGE_PATH_LENGTH) {
+      return { status: 400, json: { error: 'Upload identifier is too long.' } };
+    }
+    const signParams = {
+      allowed_formats: SAFE_IMAGE_ALLOWED_FORMATS,
+      overwrite: 'true',
+      public_id: publicId,
+      timestamp,
+    };
+    const signature = signCloudinaryParams(signParams, cfg.apiSecret);
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
+        apiKey: cfg.apiKey,
+        cloudName: cfg.cloudName,
+        publicId,
+        storagePath,
+        timestamp,
+        overwrite: 'true',
+        allowedFormats: SAFE_IMAGE_ALLOWED_FORMATS,
+        signature,
+        maxBytes: 15 * 1024 * 1024,
+      },
     };
   }
 
