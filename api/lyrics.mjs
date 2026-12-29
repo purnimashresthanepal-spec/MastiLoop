@@ -163,10 +163,47 @@ function normalizeLrcRecord(record) {
   };
 }
 
+const LYRICS_RATE_WINDOW_MS = 60_000;
+const LYRICS_MAX_REQUESTS_PER_WINDOW = 30;
+const lyricsRateBuckets = new Map();
+
+function checkLyricsRateLimit(req) {
+  const forwarded = req.headers?.['x-forwarded-for'];
+  const rawIp =
+    (typeof forwarded === 'string' ? forwarded.split(',')[0] : '') ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const ip = String(rawIp).trim().slice(0, 64) || 'unknown';
+  const now = Date.now();
+  if (lyricsRateBuckets.size > 1000) {
+    for (const [key, timestamps] of lyricsRateBuckets.entries()) {
+      const alive = timestamps.filter((ts) => now - ts < LYRICS_RATE_WINDOW_MS);
+      if (alive.length === 0) {
+        lyricsRateBuckets.delete(key);
+      } else if (alive.length !== timestamps.length) {
+        lyricsRateBuckets.set(key, alive);
+      }
+    }
+  }
+  const existing = lyricsRateBuckets.get(ip) || [];
+  const recent = existing.filter((ts) => now - ts < LYRICS_RATE_WINDOW_MS);
+  if (recent.length >= LYRICS_MAX_REQUESTS_PER_WINDOW) {
+    lyricsRateBuckets.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  lyricsRateBuckets.set(ip, recent);
+  return true;
+}
+
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+  if (!checkLyricsRateLimit(req)) {
+    return res.status(429).json({ error: 'Too many lyrics requests. Please wait a moment.' });
   }
 
   const rawTitle = cleanTrackQuery(String(req.query?.title || '').slice(0, 160));

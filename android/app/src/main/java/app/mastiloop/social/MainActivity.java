@@ -2,9 +2,11 @@ package app.mastiloop.social;
 
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
@@ -39,7 +41,25 @@ public class MainActivity extends BridgeActivity {
             );
         }
 
+        hardenWebView();
         handleNotificationIntent(getIntent());
+    }
+
+    private void hardenWebView() {
+        boolean isDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(isDebuggable);
+        if (getBridge() == null) return;
+        WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+        WebSettings settings = webView.getSettings();
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // Keep content:// access enabled for Android photo/video picker uploads
+        settings.setAllowContentAccess(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
     }
 
     @Override
@@ -123,7 +143,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         String openUrl = intent.getStringExtra(MastiLoopCallService.EXTRA_OPEN_URL);
-        if (openUrl != null && openUrl.startsWith("/")) {
+        if (openUrl != null && openUrl.startsWith("/") && !openUrl.startsWith("//") && openUrl.length() <= 180) {
             try {
                 JSONObject detail = new JSONObject();
                 detail.put("url", openUrl);

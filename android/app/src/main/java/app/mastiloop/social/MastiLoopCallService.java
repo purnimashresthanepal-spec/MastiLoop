@@ -28,9 +28,13 @@ import androidx.core.graphics.drawable.IconCompat;
 import com.capacitorjs.plugins.pushnotifications.MessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URI;
 import java.net.URL;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -58,6 +62,8 @@ public class MastiLoopCallService extends MessagingService {
     private static final long[] CALL_VIBRATE_PATTERN = new long[]{0, 900, 400, 900, 400, 900};
     private static final long CALL_RING_TIMEOUT_MS = 35_000L;
     private static final int MAX_AVATAR_BYTES = 512 * 1024;
+    private static final int MAX_AVATAR_DIMENSION = 4096;
+    private static final int MAX_TEXT_LENGTH = 240;
 
     public static int computeCallNotificationId(@Nullable String callId) {
         if (callId == null || callId.trim().isEmpty()) {
@@ -350,7 +356,8 @@ public class MastiLoopCallService extends MessagingService {
 
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        openIntent.putExtra(EXTRA_OPEN_URL, url.startsWith("/") ? url : "/");
+        String safeOpenUrl = (url.startsWith("/") && !url.startsWith("//") && url.length() <= 180) ? url : "/";
+        openIntent.putExtra(EXTRA_OPEN_URL, safeOpenUrl);
         PendingIntent openPendingIntent = PendingIntent.getActivity(this, notifId, openIntent, flags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_MESSAGES_ID)
@@ -376,12 +383,64 @@ public class MastiLoopCallService extends MessagingService {
     private static String safeValue(@Nullable String value, @NonNull String fallback) {
         if (value == null) return fallback;
         String trimmed = value.trim();
-        return trimmed.isEmpty() ? fallback : trimmed;
+        if (trimmed.isEmpty()) return fallback;
+        return trimmed.length() > MAX_TEXT_LENGTH ? trimmed.substring(0, MAX_TEXT_LENGTH) : trimmed;
+    }
+
+    private static boolean isAllowedPublicHttpsHost(@NonNull String rawUrl) {
+        try {
+            URI uri = new URI(rawUrl);
+            String scheme = uri.getScheme();
+            if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return false;
+            }
+            if (uri.getRawUserInfo() != null) {
+                return false;
+            }
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                return false;
+            }
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            if ("localhost".equals(lowerHost)
+                    || lowerHost.endsWith(".localhost")
+                    || lowerHost.endsWith(".local")
+                    || lowerHost.endsWith(".internal")) {
+                return false;
+            }
+            // Reject raw IP literals (IPv4 or IPv6) to prevent SSRF to internal addresses
+            if (lowerHost.contains(":") || lowerHost.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+                return false;
+            }
+            InetAddress[] addresses = InetAddress.getAllByName(host);
+            if (addresses == null || addresses.length == 0) {
+                return false;
+            }
+            for (InetAddress addr : addresses) {
+                if (addr.isAnyLocalAddress()
+                        || addr.isLoopbackAddress()
+                        || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress()
+                        || addr.isMulticastAddress()) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     @Nullable
     private Bitmap fetchCircularAvatar(@Nullable String rawUrl) {
         if (rawUrl == null || !rawUrl.startsWith("https://") || rawUrl.length() > 512) {
+            return null;
+        }
+        if (!isAllowedPublicHttpsHost(rawUrl)) {
             return null;
         }
         HttpURLConnection conn = null;
@@ -391,7 +450,7 @@ public class MastiLoopCallService extends MessagingService {
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
-            conn.setInstanceFollowRedirects(true);
+            conn.setInstanceFollowRedirects(false);
             conn.connect();
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return null;
@@ -400,10 +459,49 @@ public class MastiLoopCallService extends MessagingService {
             if (contentLen > MAX_AVATAR_BYTES) {
                 return null;
             }
+            String contentType = conn.getContentType();
+            if (contentType != null && !contentType.toLowerCase(Locale.ROOT).startsWith("image/")) {
+                return null;
+            }
             in = conn.getInputStream();
-            Bitmap raw = BitmapFactory.decodeStream(in);
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                total += read;
+                if (total > MAX_AVATAR_BYTES) {
+                    return null;
+                }
+                buffer.write(chunk, 0, read);
+            }
+            byte[] imageBytes = buffer.toByteArray();
+            if (imageBytes.length == 0) {
+                return null;
+            }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, bounds);
+            if (bounds.outWidth <= 0
+                    || bounds.outHeight <= 0
+                    || bounds.outWidth > MAX_AVATAR_DIMENSION
+                    || bounds.outHeight > MAX_AVATAR_DIMENSION) {
+                return null;
+            }
+            int sampleSize = 1;
+            int minDim = Math.min(bounds.outWidth, bounds.outHeight);
+            while (minDim / (sampleSize * 2) >= 192) {
+                sampleSize *= 2;
+            }
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            decodeOpts.inSampleSize = sampleSize;
+            Bitmap raw = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, decodeOpts);
             if (raw == null) return null;
-            return toCircleBitmap(raw);
+            Bitmap circle = toCircleBitmap(raw);
+            if (raw != circle) {
+                raw.recycle();
+            }
+            return circle;
         } catch (Exception ignored) {
             return null;
         } finally {

@@ -30,13 +30,13 @@ export default async function handler(req, res) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.end(JSON.stringify({ ...payload, wsSupported: false }));
-  } catch (err) {
+  } catch {
     res.statusCode = 500;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.end(
       JSON.stringify({
-        error: err instanceof Error ? err.message : 'Failed to resolve ICE servers',
+        error: 'Failed to resolve ICE servers',
         wsSupported: false,
       }),
     );

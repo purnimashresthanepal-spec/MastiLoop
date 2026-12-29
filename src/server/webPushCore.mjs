@@ -309,7 +309,7 @@ export function sanitizePushRequest(rawBody) {
     const body = cleanText(rawPayload.body ?? rawPayload.text, 140) || 'You have a new update on MastiLoop';
     const icon = cleanHttpsUrl(rawPayload.icon);
     const rawUrl = typeof rawPayload.url === 'string' ? rawPayload.url.trim() : '';
-    const url = rawUrl.startsWith('/') && rawUrl.length <= 180 ? rawUrl : '/';
+    const url = rawUrl.startsWith('/') && !rawUrl.startsWith('//') && rawUrl.length <= 180 ? rawUrl : '/';
     const tag =
       typeof rawPayload.tag === 'string' && SAFE_CONV_ID_PATTERN.test(rawPayload.tag.trim())
         ? rawPayload.tag.trim().slice(0, 64)
@@ -373,6 +373,16 @@ export function sanitizePushRequest(rawBody) {
  * @param {number} [nowMs]
  */
 export function checkPushRateLimit(senderUid, nowMs = Date.now()) {
+  if (senderRateBuckets.size > 1000) {
+    for (const [key, timestamps] of senderRateBuckets.entries()) {
+      const alive = timestamps.filter((ts) => nowMs - ts < RATE_WINDOW_MS);
+      if (alive.length === 0) {
+        senderRateBuckets.delete(key);
+      } else if (alive.length !== timestamps.length) {
+        senderRateBuckets.set(key, alive);
+      }
+    }
+  }
   const existing = senderRateBuckets.get(senderUid) || [];
   const recent = existing.filter((ts) => nowMs - ts < RATE_WINDOW_MS);
   if (recent.length >= MAX_PUSHES_PER_MINUTE) {

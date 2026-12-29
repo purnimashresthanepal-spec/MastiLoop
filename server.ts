@@ -56,11 +56,20 @@ interface ClientSocketMeta {
   channelId: string | null;
 }
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const MAX_SIGNAL_PAYLOAD_CHARS = 32_768;
+
 function sanitizeText(value: unknown, fallback: string, maxLength: number): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
   if (!trimmed) return fallback;
   return trimmed.slice(0, maxLength);
+}
+
+function sanitizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return HEX_COLOR_PATTERN.test(trimmed) ? trimmed : fallback;
 }
 
 function isValidChannelId(value: unknown): value is string {
@@ -77,6 +86,9 @@ async function startServer() {
       'Permissions-Policy',
       'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()',
     );
+    if (IS_PROD) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -224,7 +236,7 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 128 * 1024 });
 
   // Server-authoritative call channels & paused room locks
   const channels = new Map<string, Map<string, CallParticipantRecord>>();
@@ -312,6 +324,21 @@ async function startServer() {
     sockets.set(clientId, ws);
     socketMeta.set(ws, { clientId, channelId: null });
 
+    const rateState = {
+      sigTimestamps: [] as number[],
+      mediaTimestamps: [] as number[],
+      lastRingMs: 0,
+    };
+
+    const allowWindow = (bucket: number[], limit: number, windowMs: number, now: number) => {
+      while (bucket.length > 0 && now - bucket[0] > windowMs) {
+        bucket.shift();
+      }
+      if (bucket.length >= limit) return false;
+      bucket.push(now);
+      return true;
+    };
+
     sendJson(ws, { type: 'session:ready', clientId });
 
     ws.on('message', (rawData) => {
@@ -328,9 +355,23 @@ async function startServer() {
       const meta = socketMeta.get(ws);
       if (!meta) return;
       const type = msg.type;
+      const now = Date.now();
+      const isMediaFrame = type === 'call:audio-frame' || type === 'call:video-frame';
+      if (isMediaFrame) {
+        if (!allowWindow(rateState.mediaTimestamps, 120, 1000, now)) return;
+      } else if (type === 'call:ring') {
+        if (now - rateState.lastRingMs < 2000) {
+          sendJson(ws, { type: 'call:error', message: 'Please wait before ringing again.' });
+          return;
+        }
+        rateState.lastRingMs = now;
+      } else if (!allowWindow(rateState.sigTimestamps, 30, 5000, now)) {
+        sendJson(ws, { type: 'call:error', message: 'Too many requests. Slow down slightly.' });
+        return;
+      }
 
       if (type === 'call:ping') {
-        sendJson(ws, { type: 'call:pong', ts: Date.now() });
+        sendJson(ws, { type: 'call:pong', ts: now });
         return;
       }
 
@@ -386,7 +427,7 @@ async function startServer() {
           id: meta.clientId,
           name: sanitizeText(pInput.name, 'Guest', 32),
           initials: sanitizeText(pInput.initials, 'GU', 2).toUpperCase(),
-          avatarColor: sanitizeText(pInput.avatarColor, '#6C4CF1', 16),
+          avatarColor: sanitizeHexColor(pInput.avatarColor, '#6C4CF1'),
           audioEnabled: Boolean(pInput.audioEnabled),
           videoEnabled: Boolean(pInput.videoEnabled),
           handRaised: Boolean(pInput.handRaised),
@@ -452,6 +493,13 @@ async function startServer() {
         const members = channels.get(channelId);
         if (!members || !members.has(targetId)) return;
 
+        if (msg.signal === undefined) return;
+        try {
+          if (JSON.stringify(msg.signal).length > MAX_SIGNAL_PAYLOAD_CHARS) return;
+        } catch {
+          return;
+        }
+
         const targetWs = sockets.get(targetId);
         if (targetWs) {
           sendJson(targetWs, {
@@ -470,7 +518,7 @@ async function startServer() {
         const mode = msg.mode === 'video' ? 'video' : 'voice';
         const callerName = sanitizeText(msg.callerName, 'Friend', 32);
         const callerInitials = sanitizeText(msg.callerInitials, 'FR', 2).toUpperCase();
-        const callerColor = sanitizeText(msg.callerColor, '#6C4CF1', 16);
+        const callerColor = sanitizeHexColor(msg.callerColor, '#6C4CF1');
 
         for (const [peerId, peerWs] of sockets.entries()) {
           if (peerId === meta.clientId) continue;
@@ -756,6 +804,7 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid channel ID' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const members = channels.get(channelId);
     res.json({
       channelId,
