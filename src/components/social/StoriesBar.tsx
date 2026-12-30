@@ -20,6 +20,8 @@ import {
   type RealtimeCameraCaptureResult,
 } from '../media/RealtimeCameraModal';
 import { MediaSourceSheet } from '../media/MediaSourceSheet';
+import { StoryCollageModal } from './StoryCollageModal';
+import { MAX_STORY_COLLAGE_PHOTOS } from '../../utils/storyCollageLogic';
 
 interface StoriesBarProps {
   profile: UserProfile;
@@ -53,6 +55,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
+  const [collageImages, setCollageImages] = useState<ProcessedImageResult[]>([]);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
     previewUrl: string;
@@ -131,10 +134,44 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
 
   const handleSelectFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
+    const files = Array.from(input.files ?? []);
+    if (files.length === 0) return;
     try {
-      await processStoryFile(file);
+      if (files.length === 1) {
+        await processStoryFile(files[0]);
+        return;
+      }
+      setError(null);
+      setVideoReadFailed(false);
+      setBusy(true);
+      try {
+        const picked: ProcessedImageResult[] = [];
+        for (const f of files) {
+          if (picked.length >= MAX_STORY_COLLAGE_PHOTOS) break;
+          if (isVideoFileCandidate(f)) continue;
+          const check = validateImageFileCandidate(f);
+          if (!check.valid) continue;
+          try {
+            const compressed = await compressImageFileToBlob(f, MEDIA_LIMITS.STATUS_MAX_DIM);
+            picked.push(compressed);
+          } catch {
+            // Skip unreadable image
+          }
+        }
+        if (picked.length === 0) {
+          setError('Please pick up to 6 photos for a story frame, or 1 video.');
+          return;
+        }
+        clearVideoSource(true);
+        if (picked.length === 1) {
+          setEditorSource(picked[0]);
+        } else {
+          setEditorSource(null);
+          setCollageImages(picked);
+        }
+      } finally {
+        setBusy(false);
+      }
     } finally {
       input.value = '';
     }
@@ -163,12 +200,13 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         ref={fileInputRef}
         type="file"
         accept="image/*,video/*"
+        multiple
         onClick={(e) => {
           e.currentTarget.value = '';
         }}
         onChange={(e) => void handleSelectFile(e)}
         className="hidden"
-        aria-label="Select photo or video for your story"
+        aria-label="Select photos or video for your story"
         data-testid="status-file-input"
       />
 
@@ -342,6 +380,17 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           onSelectCamera={() => setCameraOpen(true)}
           onSelectGallery={() => fileInputRef.current?.click()}
           onClose={() => setSourceMenuOpen(false)}
+        />
+      )}
+
+      {collageImages.length > 0 && (
+        <StoryCollageModal
+          initialImages={collageImages}
+          onDone={(result) => {
+            setCollageImages([]);
+            setEditorSource(result);
+          }}
+          onCancel={() => setCollageImages([])}
         />
       )}
 

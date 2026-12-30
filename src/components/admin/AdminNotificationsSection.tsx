@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { BellRing, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type { AdminActor, AdminAnnouncementRecord } from '../../services/adminService';
 import {
   createAnnouncement,
@@ -120,38 +121,47 @@ export const AdminNotificationsSection: React.FC<AdminNotificationsSectionProps>
             className={`w-full rounded-xl border px-3 py-2 text-sm ${inputCls}`}
           />
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          <select
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <ThemedSelect
+            title="Audience"
+            ariaLabel="Audience"
+            dark={dark}
             value={audience}
-            onChange={(e) => setAudience(e.target.value as AnnouncementAudience)}
-            aria-label="Audience"
-            className={`h-10 rounded-xl border px-2 text-xs ${inputCls}`}
-          >
-            <option value="all">All users</option>
-            <option value="active_today">Active today</option>
-            <option value="moderators">Moderators</option>
-            <option value="nepal">Nepal</option>
-            <option value="worldwide">Worldwide</option>
-          </select>
-          <select
+            onChange={(val) => setAudience(val as AnnouncementAudience)}
+            options={[
+              { value: 'all', label: 'All users' },
+              { value: 'active_today', label: 'Active today' },
+              { value: 'moderators', label: 'Moderators' },
+              { value: 'nepal', label: 'Nepal' },
+              { value: 'worldwide', label: 'Worldwide' },
+            ]}
+            className="min-h-[40px] px-2.5 text-xs"
+          />
+          <ThemedSelect
+            title="Priority"
+            ariaLabel="Priority"
+            dark={dark}
             value={priority}
-            onChange={(e) => setPriority(e.target.value as AnnouncementPriority)}
-            aria-label="Priority"
-            className={`h-10 rounded-xl border px-2 text-xs ${inputCls}`}
-          >
-            <option value="info">Info</option>
-            <option value="important">Important</option>
-            <option value="critical">Critical</option>
-          </select>
-          <select
+            onChange={(val) => setPriority(val as AnnouncementPriority)}
+            options={[
+              { value: 'info', label: 'Info' },
+              { value: 'important', label: 'Important' },
+              { value: 'critical', label: 'Critical' },
+            ]}
+            className="min-h-[40px] px-2.5 text-xs"
+          />
+          <ThemedSelect
+            title="Status"
+            ariaLabel="Status"
+            dark={dark}
             value={status}
-            onChange={(e) => setStatus(e.target.value as AnnouncementStatus)}
-            aria-label="Status"
-            className={`h-10 rounded-xl border px-2 text-xs ${inputCls}`}
-          >
-            <option value="draft">Draft</option>
-            <option value="published">Published</option>
-          </select>
+            onChange={(val) => setStatus(val as AnnouncementStatus)}
+            options={[
+              { value: 'draft', label: 'Draft' },
+              { value: 'published', label: 'Published' },
+            ]}
+            className="min-h-[40px] px-2.5 text-xs"
+          />
         </div>
         <button
           type="submit"

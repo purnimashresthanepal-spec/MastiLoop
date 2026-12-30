@@ -1112,6 +1112,8 @@ service cloud.firestore {
         'regionLabel',
         'imageUrl',
         'storagePath',
+        'mediaUrls',
+        'mediaPaths',
         'caption',
         'visibility',
         'likesCount',
@@ -1146,6 +1148,30 @@ service cloud.firestore {
       && data.storagePath is string
       && data.storagePath.size() >= 1
       && data.storagePath.size() <= 256
+      && (
+        !('mediaUrls' in data)
+        || (
+          data.mediaUrls is list
+          && data.mediaUrls.size() >= 1
+          && data.mediaUrls.size() <= 10
+          && data.mediaUrls[0] is string
+          && data.mediaUrls[0].size() >= 1
+          && data.mediaUrls[0].size() <= 512
+          && data.mediaUrls[0] == data.imageUrl
+        )
+      )
+      && (
+        !('mediaPaths' in data)
+        || (
+          data.mediaPaths is list
+          && data.mediaPaths.size() >= 1
+          && data.mediaPaths.size() <= 10
+          && data.mediaPaths[0] is string
+          && data.mediaPaths[0].size() >= 1
+          && data.mediaPaths[0].size() <= 256
+          && data.mediaPaths[0] == data.storagePath
+        )
+      )
       && data.caption is string
       && data.caption.size() <= 500
       && data.visibility in ['public', 'friends']

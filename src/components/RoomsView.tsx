@@ -23,6 +23,7 @@ import { filterRooms } from '../utils/appLogic';
 import type { CallParticipant, CameraFacingMode } from '../utils/callLogic';
 import { COMMUNITY_LIMITS, type CreateRoomInput } from '../utils/communityLogic';
 import { Avatar } from './Avatar';
+import { ThemedSelect } from './ThemedSelect';
 import { GroupCallPanel } from './calls/GroupCallPanel';
 
 interface RoomsViewProps {
@@ -619,20 +620,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           ))}
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm text-[#716D7D]">
+        <div className="inline-flex items-center gap-2 text-sm text-[#716D7D]">
           <span>Language</span>
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[#DDD7EE] bg-white px-3 text-sm font-medium text-[#201C2B]"
-          >
-            {LANGUAGES.map((lang) => (
-              <option key={lang} value={lang}>
-                {lang}
-              </option>
-            ))}
-          </select>
-        </label>
+          <div className="w-[140px]">
+            <ThemedSelect
+              title="Room language"
+              ariaLabel="Filter rooms by language"
+              value={language}
+              onChange={setLanguage}
+              options={LANGUAGES.map((lang) => ({ value: lang, label: lang }))}
+              className="min-h-[40px] font-medium"
+            />
+          </div>
+        </div>
       </div>
 
       {filteredRooms.length === 0 ? (
@@ -869,35 +869,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <label htmlFor="new-room-category" className="mb-1 block text-xs font-semibold text-[#524E5E]">
                     Category
                   </label>
-                  <select
+                  <ThemedSelect
                     id="new-room-category"
+                    title="Room category"
                     value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value as Room['category'])}
-                    className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                  >
-                    {COMMUNITY_LIMITS.ROOM_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewCategory(val as Room['category'])}
+                    options={COMMUNITY_LIMITS.ROOM_CATEGORIES.map((cat) => ({ value: cat, label: cat }))}
+                    className="min-h-[42px] bg-[#F8F7FC]"
+                  />
                 </div>
                 <div>
                   <label htmlFor="new-room-language" className="mb-1 block text-xs font-semibold text-[#524E5E]">
                     Language
                   </label>
-                  <select
+                  <ThemedSelect
                     id="new-room-language"
+                    title="Room language"
                     value={newLanguage}
-                    onChange={(e) => setNewLanguage(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                  >
-                    {CREATE_LANGUAGES.map((lang) => (
-                      <option key={lang} value={lang}>
-                        {lang}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setNewLanguage}
+                    options={CREATE_LANGUAGES.map((lang) => ({ value: lang, label: lang }))}
+                    className="min-h-[42px] bg-[#F8F7FC]"
+                  />
                 </div>
               </div>
 

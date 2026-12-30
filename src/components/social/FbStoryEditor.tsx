@@ -1563,8 +1563,9 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               isCropMode ? 'rounded-xl ring-1 ring-white/15' : ''
             }`}
           >
+            {(orientedSrc || sourceImage?.previewDataUrl) ? (
             <img
-              src={orientedSrc || sourceImage!.previewDataUrl}
+              src={orientedSrc || sourceImage?.previewDataUrl || undefined}
               alt={isPostMode ? 'Post preview' : 'Story preview'}
               draggable={false}
               style={
@@ -1588,6 +1589,11 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               }
               className="select-none transition-[filter] duration-150"
             />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-white/50">
+                <ImageIcon className="h-10 w-10" aria-hidden="true" />
+              </div>
+            )}
 
             {/* Warmth & Vignette subtle live overlays (photo only) */}
             {edit.warmth !== 0 && (
@@ -2711,7 +2717,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 <div className="space-y-3 pb-1">
                   <div className="flex items-start gap-3">
                     <div className="relative h-28 w-20 shrink-0 overflow-hidden rounded-xl border border-white/20 bg-black">
-                      {thumbnailResult ? (
+                      {thumbnailResult?.previewDataUrl ? (
                         <img
                           src={thumbnailResult.previewDataUrl}
                           alt="Selected video thumbnail"
@@ -3107,12 +3113,18 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                           active ? 'border-[#22C7B8] bg-[#22C7B8]/20' : 'border-white/10 bg-white/5'
                         }`}
                       >
-                        <img
-                          src={sourceImage.previewDataUrl}
-                          alt={preset.label}
-                          style={{ filter: preset.cssFilter || 'none' }}
-                          className="h-16 w-16 rounded-lg object-cover"
-                        />
+                        {sourceImage.previewDataUrl ? (
+                          <img
+                            src={sourceImage.previewDataUrl}
+                            alt={preset.label}
+                            style={{ filter: preset.cssFilter || 'none' }}
+                            className="h-16 w-16 rounded-lg object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white/10 text-white/50">
+                            <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                          </div>
+                        )}
                         <span className="text-[11px] font-semibold text-white/90">{preset.label}</span>
                       </button>
                     );

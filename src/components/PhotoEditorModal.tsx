@@ -6,6 +6,7 @@ import {
   Eye,
   FlipHorizontal2,
   Globe,
+  Image as ImageIcon,
   Loader2,
   Maximize2,
   Music,
@@ -1002,31 +1003,37 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           }`}
         >
           {/* Image: Full oriented image during Crop tab, exact cropped slice in all other tabs */}
-          <img
-            src={orientedSrc}
-            alt="Edited preview"
-            draggable={false}
-            style={
-              tab === 'crop' || !hasCustomCrop
-                ? {
-                    filter: showOriginal ? 'none' : cssFilter,
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                  }
-                : {
-                    filter: showOriginal ? 'none' : cssFilter,
-                    position: 'absolute',
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                    width: `${(1 / activeCrop.w) * 100}%`,
-                    height: `${(1 / activeCrop.h) * 100}%`,
-                    left: `${-(activeCrop.x / activeCrop.w) * 100}%`,
-                    top: `${-(activeCrop.y / activeCrop.h) * 100}%`,
-                  }
-            }
-            className="select-none transition-[filter] duration-150"
-          />
+          {orientedSrc ? (
+            <img
+              src={orientedSrc}
+              alt="Edited preview"
+              draggable={false}
+              style={
+                tab === 'crop' || !hasCustomCrop
+                  ? {
+                      filter: showOriginal ? 'none' : cssFilter,
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                    }
+                  : {
+                      filter: showOriginal ? 'none' : cssFilter,
+                      position: 'absolute',
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      width: `${(1 / activeCrop.w) * 100}%`,
+                      height: `${(1 / activeCrop.h) * 100}%`,
+                      left: `${-(activeCrop.x / activeCrop.w) * 100}%`,
+                      top: `${-(activeCrop.y / activeCrop.h) * 100}%`,
+                    }
+              }
+              className="select-none transition-[filter] duration-150"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-white/50">
+              <ImageIcon className="h-10 w-10" aria-hidden="true" />
+            </div>
+          )}
 
           {/* Original badge while holding Compare */}
           {showOriginal && (
@@ -1426,12 +1433,18 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                         : 'border-white/10 bg-white/5 hover:border-white/25'
                     }`}
                   >
-                    <img
-                      src={sourceImage.previewDataUrl}
-                      alt={preset.label}
-                      style={{ filter: preset.cssFilter || 'none' }}
-                      className="h-16 w-16 rounded-lg object-cover"
-                    />
+                    {sourceImage.previewDataUrl ? (
+                      <img
+                        src={sourceImage.previewDataUrl}
+                        alt={preset.label}
+                        style={{ filter: preset.cssFilter || 'none' }}
+                        className="h-16 w-16 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white/10 text-white/50">
+                        <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                    )}
                     <span className="text-[11px] font-semibold text-white/90">{preset.label}</span>
                   </button>
                 );
@@ -1529,12 +1542,18 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                       }`}
                     >
                       <div className="relative h-14 w-full overflow-hidden bg-black">
-                        <img
-                          src={sourceImage.previewDataUrl}
-                          alt={p.label}
-                          style={{ filter: thumbFilter }}
-                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                        />
+                        {sourceImage.previewDataUrl ? (
+                          <img
+                            src={sourceImage.previewDataUrl}
+                            alt={p.label}
+                            style={{ filter: thumbFilter }}
+                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-white/50">
+                            <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                          </div>
+                        )}
                         <span className="absolute right-1 top-1 text-[11px] drop-shadow">
                           {p.emoji}
                         </span>

@@ -38,6 +38,7 @@ import {
   formatRelativeTime,
   getCloudinaryVideoPosterUrl,
   getPlayableVideoUrl,
+  getPostImageUrls,
   getTextPostBackgroundId,
   getTextPostBackgroundPreset,
   isTextOnlyPost,
@@ -66,6 +67,8 @@ import {
 } from '../media/RealtimeCameraModal';
 import { MediaSourceSheet } from '../media/MediaSourceSheet';
 import { FbStoryEditor } from './FbStoryEditor';
+import { MultiPhotoComposerModal } from './MultiPhotoComposerModal';
+import { PostMediaCarousel } from './PostMediaCarousel';
 import { FeedVideoPlayer } from './FeedVideoPlayer';
 import { PostMusicPill } from './PostMusicPill';
 import { FullPageCommentsSheet } from './FullPageCommentsSheet';
@@ -87,6 +90,7 @@ interface SocialFeedSectionProps {
   onLoadMorePosts?: () => void;
   onCreatePost: (params: {
     imageResult?: ProcessedImageResult;
+    extraImages?: ProcessedImageResult[];
     videoFile?: File;
     videoPreviewUrl?: string;
     thumbnailImage?: ProcessedImageResult | null;
@@ -174,6 +178,7 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     });
   }, []);
   const [editorSource, setEditorSource] = useState<ProcessedImageResult | null>(null);
+  const [multiImages, setMultiImages] = useState<ProcessedImageResult[]>([]);
   const [editorVideoSource, setEditorVideoSource] = useState<{
     file: File;
     previewUrl: string;
@@ -452,12 +457,82 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
     }
   };
 
+  const compressMultipleImageFiles = async (
+    files: File[],
+    limit: number,
+  ): Promise<{ results: ProcessedImageResult[]; skippedCount: number; hadVideo: boolean }> => {
+    let hadVideo = false;
+    let skippedCount = 0;
+    const validImages: File[] = [];
+    for (const f of files) {
+      if (isVideoFileCandidate(f)) {
+        hadVideo = true;
+        continue;
+      }
+      const check = validateImageFileCandidate(f);
+      if (!check.valid) {
+        skippedCount += 1;
+        continue;
+      }
+      validImages.push(f);
+      if (validImages.length >= limit) break;
+    }
+    const results: ProcessedImageResult[] = [];
+    for (const imgFile of validImages) {
+      try {
+        const compressed = await compressImageFileToBlob(imgFile, MEDIA_LIMITS.POST_MAX_DIM);
+        results.push(compressed);
+      } catch {
+        skippedCount += 1;
+      }
+    }
+    return { results, skippedCount, hadVideo };
+  };
+
   const handleSelectPostMedia = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
+    const files = Array.from(input.files ?? []);
+    if (files.length === 0) return;
     try {
-      await processPostMediaFile(file);
+      if (files.length === 1) {
+        await processPostMediaFile(files[0]);
+        return;
+      }
+      setComposerError(null);
+      setComposerVideoReadFailed(false);
+      setComposerPhotoReadFailed(false);
+      setComposerBusy(true);
+      try {
+        const { results, skippedCount, hadVideo } = await compressMultipleImageFiles(
+          files,
+          SOCIAL_LIMITS.MAX_POST_PHOTOS,
+        );
+        if (results.length === 0) {
+          setComposerPhotoReadFailed(true);
+          setComposerError(
+            hadVideo
+              ? 'Please select videos one at a time, or choose up to 10 photos together.'
+              : 'Could not open the selected photos. Please try again.',
+          );
+          return;
+        }
+        clearVideoEditor(true);
+        if (results.length === 1) {
+          setEditorSource(results[0]);
+        } else {
+          setEditorSource(null);
+          setMultiImages(results);
+        }
+        if (hadVideo) {
+          onNotify?.('Photos added! Videos can be posted separately.');
+        } else if (files.length > SOCIAL_LIMITS.MAX_POST_PHOTOS) {
+          onNotify?.(`Added first ${SOCIAL_LIMITS.MAX_POST_PHOTOS} photos.`);
+        } else if (skippedCount > 0) {
+          onNotify?.(`Skipped ${skippedCount} unsupported photo(s).`);
+        }
+      } finally {
+        setComposerBusy(false);
+      }
     } finally {
       input.value = '';
     }
@@ -537,12 +612,13 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             ref={fileInputRef}
             type="file"
             accept="image/*,video/*"
+            multiple
             onClick={(e) => {
               e.currentTarget.value = '';
             }}
             onChange={(e) => void handleSelectPostMedia(e)}
             className="hidden"
-            aria-label="Upload post photo or video"
+            aria-label="Upload post photos or video"
             data-testid="post-file-input"
           />
           <input
@@ -573,12 +649,13 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
             ref={localPhotoFileInputRef}
             type="file"
             accept="image/*,application/octet-stream"
+            multiple
             onClick={(e) => {
               e.currentTarget.value = '';
             }}
             onChange={(e) => void handleSelectPostMedia(e)}
             className="hidden"
-            aria-label="Choose photo from local Files"
+            aria-label="Choose photos from local Files"
             data-testid="post-local-photo-file-input"
           />
         </div>
@@ -993,6 +1070,21 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                       });
                     }}
                   />
+                ) : getPostImageUrls(post).length > 1 ? (
+                  <PostMediaCarousel
+                    postId={post.id}
+                    imageUrls={getPostImageUrls(post)}
+                    alt={cleanCaption || `Photo shared by ${post.authorName}`}
+                    onDoubleTap={() => triggerDoubleTapLike(post)}
+                    onTap={() => handlePhotoTap(post)}
+                    showHeartBurst={heartBurst?.postId === post.id}
+                    heartBurstKey={heartBurst?.key}
+                    musicLabel={postMusicLabel}
+                    hideMusicDetails={hideMusicDetails}
+                    musicAutoPlay={activeAudioPostId === post.id && !playingVideoPostId}
+                    musicVolume={Math.max(0, Math.min(1, postMusicVolume / 100))}
+                    musicMuted={postMusicVolume === 0}
+                  />
                 ) : (
                   <div
                     onDoubleClick={() => triggerDoubleTapLike(post)}
@@ -1002,15 +1094,17 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
                     {!imageLoaded && (
                       <div className="aspect-[4/3] w-full animate-pulse bg-[#E7E3F3]" />
                     )}
-                    <img
-                      src={post.imageUrl}
-                      alt={cleanCaption || `Photo shared by ${post.authorName}`}
-                      referrerPolicy="no-referrer"
-                      onLoad={() => setLoadedImageIds((prev) => ({ ...prev, [post.id]: true }))}
-                      className={`h-auto max-h-[640px] w-full object-contain transition-opacity duration-200 ${
-                        imageLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-                      }`}
-                    />
+                    {post.imageUrl?.trim() ? (
+                      <img
+                        src={post.imageUrl}
+                        alt={cleanCaption || `Photo shared by ${post.authorName}`}
+                        referrerPolicy="no-referrer"
+                        onLoad={() => setLoadedImageIds((prev) => ({ ...prev, [post.id]: true }))}
+                        className={`h-auto max-h-[640px] w-full object-contain transition-opacity duration-200 ${
+                          imageLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                        }`}
+                      />
+                    ) : null}
                     {heartBurst?.postId === post.id && (
                       <span
                         key={heartBurst.key}
@@ -1370,6 +1464,37 @@ export const SocialFeedSection: React.FC<SocialFeedSectionProps> = ({
           onSelectCamera={() => setCameraOpen(true)}
           onSelectGallery={() => fileInputRef.current?.click()}
           onClose={() => setMediaSourceOpen(false)}
+        />
+      )}
+      {multiImages.length > 0 && (
+        <MultiPhotoComposerModal
+          images={multiImages}
+          initialCaption={captionDraft}
+          initialVisibility={visibility}
+          onAddMoreFiles={async (files) => {
+            const remaining = SOCIAL_LIMITS.MAX_POST_PHOTOS - multiImages.length;
+            if (remaining <= 0) return;
+            const { results } = await compressMultipleImageFiles(files, remaining);
+            if (results.length > 0) {
+              setMultiImages((prev) => [...prev, ...results].slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS));
+            }
+          }}
+          onRemoveAt={(idx) => {
+            setMultiImages((prev) => prev.filter((_, i) => i !== idx));
+          }}
+          onPublish={async ({ caption, visibility: nextVisibility }) => {
+            if (multiImages.length === 0) return;
+            await onCreatePost({
+              imageResult: multiImages[0],
+              extraImages: multiImages.slice(1),
+              caption,
+              visibility: nextVisibility,
+            });
+            setMultiImages([]);
+            setCaptionDraft('');
+            setVisibility(appSettings.defaultPostVisibility);
+          }}
+          onCancel={() => setMultiImages([])}
         />
       )}
       {cameraOpen && (

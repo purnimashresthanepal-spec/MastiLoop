@@ -70,6 +70,7 @@ interface HomeViewProps {
   onLoadMorePosts?: () => void;
   onCreatePost?: (params: {
     imageResult?: ProcessedImageResult;
+    extraImages?: ProcessedImageResult[];
     videoFile?: File;
     videoPreviewUrl?: string;
     thumbnailImage?: ProcessedImageResult | null;

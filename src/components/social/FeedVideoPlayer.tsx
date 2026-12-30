@@ -253,7 +253,7 @@ export const FeedVideoPlayer: React.FC<FeedVideoPlayerProps> = ({
     >
       <video
         ref={videoRef}
-        src={src}
+        src={src?.trim() || undefined}
         poster={poster}
         playsInline
         loop

@@ -3027,6 +3027,7 @@ export default function App() {
 
   const handleCreatePost = async (params: {
     imageResult?: ProcessedImageResult;
+    extraImages?: ProcessedImageResult[];
     videoFile?: File;
     videoPreviewUrl?: string;
     thumbnailImage?: ProcessedImageResult | null;
@@ -3045,9 +3046,17 @@ export default function App() {
       throw new Error('Please choose a photo or video to share.');
     }
 
+    const extraImages =
+      !isTextOnly && !isVideo && Array.isArray(params.extraImages)
+        ? params.extraImages.slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS - 1)
+        : [];
+    const isMultiPhoto = extraImages.length > 0;
+
     if (verifiedAuthUser) {
       const docId = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       let uploaded: { downloadUrl: string; storagePath: string };
+      let mediaUrls: string[] | undefined;
+      let mediaPaths: string[] | undefined;
       let uploadedThumbUrl: string | null = null;
       if (isTextOnly) {
         const media = buildTextPostMedia(params.backgroundId);
@@ -3065,6 +3074,21 @@ export default function App() {
         const [videoRes, thumbRes] = await Promise.all([videoPromise, thumbPromise]);
         uploaded = videoRes;
         uploadedThumbUrl = thumbRes?.downloadUrl ?? null;
+      } else if (isMultiPhoto) {
+        const allResults = [params.imageResult!, ...extraImages];
+        const uploadedAll = await Promise.all(
+          allResults.map((img, idx) =>
+            uploadCompressedImageToStorage({
+              blob: img.blob,
+              folder: 'posts',
+              uid: verifiedAuthUser.uid,
+              docId: idx === 0 ? docId : `${docId}_${idx + 1}`,
+            }),
+          ),
+        );
+        uploaded = uploadedAll[0];
+        mediaUrls = uploadedAll.map((item) => item.downloadUrl);
+        mediaPaths = uploadedAll.map((item) => item.storagePath);
       } else {
         uploaded = await uploadCompressedImageToStorage({
           blob: params.imageResult!.blob,
@@ -3081,6 +3105,8 @@ export default function App() {
         profile: state.profile,
         imageUrl: uploaded.downloadUrl,
         storagePath: uploaded.storagePath,
+        mediaUrls,
+        mediaPaths,
         caption: finalCaption,
         visibility: params.visibility,
       });
@@ -3208,6 +3234,9 @@ export default function App() {
         : params.videoFile
           ? params.videoPreviewUrl || URL.createObjectURL(params.videoFile)
           : params.imageResult!.previewDataUrl,
+      mediaUrls: isMultiPhoto
+        ? [params.imageResult!.previewDataUrl, ...extraImages.map((img) => img.previewDataUrl)]
+        : undefined,
       thumbnailUrl: !isTextOnly && params.videoFile ? params.thumbnailImage?.previewDataUrl : undefined,
       storagePath: textMedia
         ? textMedia.storagePath

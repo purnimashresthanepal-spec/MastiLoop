@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, RefreshCw, Search } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type { AdminAuditLogRecord } from '../../services/adminService';
 import { exportRowsToCsv, formatRelativeDateTime } from '../../utils/adminLogic';
 
@@ -85,16 +86,22 @@ export const AdminAuditLogsSection: React.FC<AdminAuditLogsSectionProps> = ({
               className={`h-10 w-full rounded-xl border pl-9 pr-3 text-sm ${inputCls}`}
             />
           </div>
-          <select
-            value={resultFilter}
-            onChange={(e) => setResultFilter(e.target.value as 'all' | 'success' | 'warning' | 'failed')}
-            className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-          >
-            <option value="all">All results</option>
-            <option value="success">Success</option>
-            <option value="warning">Warning</option>
-            <option value="failed">Failed</option>
-          </select>
+          <div className="w-[140px]">
+            <ThemedSelect
+              title="Filter by result"
+              ariaLabel="Filter by result"
+              dark={dark}
+              value={resultFilter}
+              onChange={(val) => setResultFilter(val as 'all' | 'success' | 'warning' | 'failed')}
+              options={[
+                { value: 'all', label: 'All results' },
+                { value: 'success', label: 'Success' },
+                { value: 'warning', label: 'Warning' },
+                { value: 'failed', label: 'Failed' },
+              ]}
+              className="min-h-[40px]"
+            />
+          </div>
           <button
             type="button"
             onClick={handleExport}

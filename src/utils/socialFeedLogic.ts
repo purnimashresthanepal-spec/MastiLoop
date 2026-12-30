@@ -18,12 +18,34 @@ export const SOCIAL_LIMITS = {
   REGION_LABEL_MAX: 64,
   IMAGE_URL_MAX: 512,
   STORAGE_PATH_MAX: 256,
+  MAX_POST_PHOTOS: 10,
   FEED_PAGE_SIZE: 6,
   STATUS_LIST_LIMIT: 30,
   COMMENTS_PAGE_SIZE: 30,
 } as const;
 
 export const MAX_POST_VIDEO_BYTES = 50 * 1024 * 1024;
+
+export function getPostImageUrls(
+  post: Pick<SocialPost, 'imageUrl' | 'mediaUrls'>,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const candidates = Array.isArray(post.mediaUrls) && post.mediaUrls.length > 0
+    ? post.mediaUrls
+    : [post.imageUrl];
+  for (const raw of candidates) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= SOCIAL_LIMITS.MAX_POST_PHOTOS) break;
+  }
+  if (result.length === 0 && typeof post.imageUrl === 'string' && post.imageUrl.trim()) {
+    result.push(post.imageUrl.trim());
+  }
+  return result;
+}
 
 export function isVideoPostMedia(url?: string | null, storagePath?: string | null): boolean {
   const path = (storagePath ?? '').toLowerCase();

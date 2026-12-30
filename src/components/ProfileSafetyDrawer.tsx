@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ThemedSelect } from './ThemedSelect';
 import {
   Award,
   BellRing,
@@ -932,35 +933,27 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   <label htmlFor="prof-country" className="block text-sm font-semibold text-[#201C2B] mb-1.5">
                     Broad region
                   </label>
-                  <select
+                  <ThemedSelect
                     id="prof-country"
+                    title="Broad region"
                     value={country}
-                    onChange={(e) => setCountry(e.target.value)}
-                    className="min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                  >
-                    {COUNTRY_OPTIONS.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setCountry}
+                    options={COUNTRY_OPTIONS.map((c) => ({ value: c, label: c }))}
+                    className="bg-[#F8F7FC]"
+                  />
                 </div>
                 <div>
                   <label htmlFor="prof-lang" className="block text-sm font-semibold text-[#201C2B] mb-1.5">
                     Language
                   </label>
-                  <select
+                  <ThemedSelect
                     id="prof-lang"
+                    title="Language"
                     value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    className="min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                  >
-                    {LANGUAGE_OPTIONS.map((l) => (
-                      <option key={l} value={l}>
-                        {l}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setLanguage}
+                    options={LANGUAGE_OPTIONS.map((l) => ({ value: l, label: l }))}
+                    className="bg-[#F8F7FC]"
+                  />
                 </div>
               </div>
 
@@ -1081,19 +1074,21 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                   <label htmlFor="set-default-audience" className="block text-sm font-semibold text-[#201C2B]">
                     Default audience for new posts &amp; Reels
                   </label>
-                  <select
+                  <ThemedSelect
                     id="set-default-audience"
+                    title="Default audience"
                     value={appSettings.defaultPostVisibility}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       patchAppSettings({
-                        defaultPostVisibility: e.target.value as 'public' | 'friends',
+                        defaultPostVisibility: val as 'public' | 'friends',
                       })
                     }
-                    className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                  >
-                    <option value="public">Public (everyone on MastiLoop)</option>
-                    <option value="friends">Friends only</option>
-                  </select>
+                    options={[
+                      { value: 'public', label: 'Public (everyone on MastiLoop)' },
+                      { value: 'friends', label: 'Friends only' },
+                    ]}
+                    className="min-h-[42px] bg-[#F8F7FC]"
+                  />
                 </div>
               </div>
 
@@ -1308,48 +1303,54 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                 <label htmlFor="set-discover" className="block text-sm font-semibold text-[#201C2B]">
                   Who can find me in Explore
                 </label>
-                <select
+                <ThemedSelect
                   id="set-discover"
+                  title="Who can find me in Explore"
                   value={profile.privacy.discoverableBy}
-                  onChange={(e) => updatePrivacy({ discoverableBy: e.target.value as PrivacyLevel })}
-                  className="min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                >
-                  <option value="everyone">Everyone (broad region only)</option>
-                  <option value="friends">Friends only</option>
-                  <option value="nobody">Hidden</option>
-                </select>
+                  onChange={(val) => updatePrivacy({ discoverableBy: val as PrivacyLevel })}
+                  options={[
+                    { value: 'everyone', label: 'Everyone (broad region only)' },
+                    { value: 'friends', label: 'Friends only' },
+                    { value: 'nobody', label: 'Hidden' },
+                  ]}
+                  className="bg-[#F8F7FC]"
+                />
               </div>
 
               <div className="rounded-2xl border border-[#E7E3F3] p-4 space-y-2">
                 <label htmlFor="set-msg" className="block text-sm font-semibold text-[#201C2B]">
                   Messages from new people
                 </label>
-                <select
+                <ThemedSelect
                   id="set-msg"
+                  title="Messages from new people"
                   value={profile.privacy.messageRequests}
-                  onChange={(e) =>
-                    updatePrivacy({ messageRequests: e.target.value as MessageRequestSetting })
+                  onChange={(val) =>
+                    updatePrivacy({ messageRequests: val as MessageRequestSetting })
                   }
-                  className="min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                >
-                  <option value="requests">Send to Message Requests first</option>
-                  <option value="friends">Friends only</option>
-                </select>
+                  options={[
+                    { value: 'requests', label: 'Send to Message Requests first' },
+                    { value: 'friends', label: 'Friends only' },
+                  ]}
+                  className="bg-[#F8F7FC]"
+                />
               </div>
 
               <div className="rounded-2xl border border-[#E7E3F3] p-4 space-y-2">
                 <label htmlFor="set-calls" className="block text-sm font-semibold text-[#201C2B]">
                   Who can call me
                 </label>
-                <select
+                <ThemedSelect
                   id="set-calls"
+                  title="Who can call me"
                   value={profile.privacy.callsAllowedFrom}
-                  onChange={(e) => updatePrivacy({ callsAllowedFrom: e.target.value as PrivacyLevel })}
-                  className="min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                >
-                  <option value="friends">Friends only</option>
-                  <option value="nobody">Nobody</option>
-                </select>
+                  onChange={(val) => updatePrivacy({ callsAllowedFrom: val as PrivacyLevel })}
+                  options={[
+                    { value: 'friends', label: 'Friends only' },
+                    { value: 'nobody', label: 'Nobody' },
+                  ]}
+                  className="bg-[#F8F7FC]"
+                />
               </div>
 
               <label className="flex min-h-[56px] cursor-pointer items-center justify-between gap-4 rounded-2xl border border-[#E7E3F3] p-4">
@@ -1892,18 +1893,20 @@ export const ProfileSafetyDrawer: React.FC<ProfileSafetyDrawerProps> = ({
                       }
                     }}
                   >
-                    <select
-                      aria-label="Support category"
+                    <ThemedSelect
+                      title="Support category"
+                      ariaLabel="Support category"
                       value={supportCategory}
-                      onChange={(e) => setSupportCategory(e.target.value as SupportCategory)}
-                      className="min-h-[40px] w-full rounded-xl border border-[#DDD7EE] bg-white px-3 text-sm text-[#201C2B]"
-                    >
-                      <option value="feedback">Feedback &amp; suggestion</option>
-                      <option value="support">Technical support</option>
-                      <option value="account_recovery">Account recovery</option>
-                      <option value="ban_appeal">Moderation appeal</option>
-                      <option value="contact">Contact team</option>
-                    </select>
+                      onChange={(val) => setSupportCategory(val as SupportCategory)}
+                      options={[
+                        { value: 'feedback', label: 'Feedback & suggestion' },
+                        { value: 'support', label: 'Technical support' },
+                        { value: 'account_recovery', label: 'Account recovery' },
+                        { value: 'ban_appeal', label: 'Moderation appeal' },
+                        { value: 'contact', label: 'Contact team' },
+                      ]}
+                      className="min-h-[40px]"
+                    />
                     <input
                       type="text"
                       maxLength={120}

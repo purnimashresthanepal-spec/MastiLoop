@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Camera, Check, LogOut, ShieldCheck } from 'lucid
 import { OrbitLogo } from './OrbitLogo';
 import { Avatar } from './Avatar';
 import { ImageCropModal } from './ImageCropModal';
+import { ThemedSelect } from './ThemedSelect';
 import {
   ASSETS,
   AVATAR_COLORS,
@@ -574,35 +575,27 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       <label htmlFor="onboard-country" className="block text-sm font-semibold text-[#201C2B] mb-1.5">
                         Country or region (broad)
                       </label>
-                      <select
+                      <ThemedSelect
                         id="onboard-country"
+                        title="Country or region"
                         value={country}
-                        onChange={(e) => setCountry(e.target.value)}
-                        className="min-h-[48px] w-full rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3.5 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                      >
-                        {COUNTRY_OPTIONS.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setCountry}
+                        options={COUNTRY_OPTIONS.map((c) => ({ value: c, label: c }))}
+                        className="min-h-[48px] rounded-[14px] bg-[#F8F7FC] text-[15px]"
+                      />
                     </div>
                     <div>
                       <label htmlFor="onboard-lang" className="block text-sm font-semibold text-[#201C2B] mb-1.5">
                         Main language
                       </label>
-                      <select
+                      <ThemedSelect
                         id="onboard-lang"
+                        title="Main language"
                         value={language}
-                        onChange={(e) => setLanguage(e.target.value)}
-                        className="min-h-[48px] w-full rounded-[14px] border border-[#DDD7EE] bg-[#F8F7FC] px-3.5 text-[15px] text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                      >
-                        {LANGUAGE_OPTIONS.map((l) => (
-                          <option key={l} value={l}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setLanguage}
+                        options={LANGUAGE_OPTIONS.map((l) => ({ value: l, label: l }))}
+                        className="min-h-[48px] rounded-[14px] bg-[#F8F7FC] text-[15px]"
+                      />
                     </div>
                   </div>
                 </div>
@@ -676,46 +669,58 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                     <label htmlFor="privacy-find" className="block text-sm font-semibold text-[#201C2B]">
                       Who can discover my profile?
                     </label>
-                    <select
-                      id="privacy-find"
-                      value={discoverableBy}
-                      onChange={(e) => setDiscoverableBy(e.target.value as PrivacyLevel)}
-                      className="mt-2 min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                    >
-                      <option value="everyone">Everyone on MastiLoop (broad region only)</option>
-                      <option value="friends">Friends only</option>
-                      <option value="nobody">Hidden from Explore</option>
-                    </select>
+                    <div className="mt-2">
+                      <ThemedSelect
+                        id="privacy-find"
+                        title="Who can discover my profile?"
+                        value={discoverableBy}
+                        onChange={(val) => setDiscoverableBy(val as PrivacyLevel)}
+                        options={[
+                          { value: 'everyone', label: 'Everyone on MastiLoop (broad region only)' },
+                          { value: 'friends', label: 'Friends only' },
+                          { value: 'nobody', label: 'Hidden from Explore' },
+                        ]}
+                        className="bg-[#F8F7FC]"
+                      />
+                    </div>
                   </div>
 
                   <div className="rounded-2xl border border-[#E7E3F3] p-4">
                     <label htmlFor="privacy-msg" className="block text-sm font-semibold text-[#201C2B]">
                       Messages from new people
                     </label>
-                    <select
-                      id="privacy-msg"
-                      value={messageRequests}
-                      onChange={(e) => setMessageRequests(e.target.value as MessageRequestSetting)}
-                      className="mt-2 min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                    >
-                      <option value="requests">Send to Message Requests first (Recommended)</option>
-                      <option value="friends">Only allow friends to message me</option>
-                    </select>
+                    <div className="mt-2">
+                      <ThemedSelect
+                        id="privacy-msg"
+                        title="Messages from new people"
+                        value={messageRequests}
+                        onChange={(val) => setMessageRequests(val as MessageRequestSetting)}
+                        options={[
+                          { value: 'requests', label: 'Send to Message Requests first (Recommended)' },
+                          { value: 'friends', label: 'Only allow friends to message me' },
+                        ]}
+                        className="bg-[#F8F7FC]"
+                      />
+                    </div>
                   </div>
 
                   <div className="rounded-2xl border border-[#E7E3F3] p-4">
                     <label htmlFor="privacy-calls" className="block text-sm font-semibold text-[#201C2B]">
                       Who can start voice or video calls?
                     </label>
-                    <select
-                      id="privacy-calls"
-                      value={callsAllowedFrom}
-                      onChange={(e) => setCallsAllowedFrom(e.target.value as PrivacyLevel)}
-                      className="mt-2 min-h-[44px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm text-[#201C2B]"
-                    >
-                      <option value="friends">Friends only (Recommended)</option>
-                      <option value="nobody">Nobody right now</option>
-                    </select>
+                    <div className="mt-2">
+                      <ThemedSelect
+                        id="privacy-calls"
+                        title="Who can start calls?"
+                        value={callsAllowedFrom}
+                        onChange={(val) => setCallsAllowedFrom(val as PrivacyLevel)}
+                        options={[
+                          { value: 'friends', label: 'Friends only (Recommended)' },
+                          { value: 'nobody', label: 'Nobody right now' },
+                        ]}
+                        className="bg-[#F8F7FC]"
+                      />
+                    </div>
                   </div>
 
                   <label className="flex min-h-[48px] cursor-pointer items-center justify-between gap-4 rounded-2xl border border-[#E7E3F3] p-4">

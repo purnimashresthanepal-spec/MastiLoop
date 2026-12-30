@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { COUNTRY_OPTIONS, INTEREST_OPTIONS, LANGUAGE_OPTIONS } from '../data/seedData';
+import { ThemedSelect } from './ThemedSelect';
 import type { Community, FriendRequestItem, GameId, Person, RegionFilter } from '../types';
 import { filterCommunities } from '../utils/appLogic';
 import {
@@ -249,37 +250,41 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 <label htmlFor="explore-country" className="sr-only">
                   Filter by country
                 </label>
-                <select
+                <ThemedSelect
                   id="explore-country"
+                  title="Filter by country"
+                  ariaLabel="Filter by country"
                   value={selectedCountry}
-                  onChange={(e) => setSelectedCountry(e.target.value)}
-                  className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm font-medium text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                >
-                  <option value="All">All countries</option>
-                  {COUNTRY_OPTIONS.filter((c) => c !== 'Prefer not to say').map((country) => (
-                    <option key={country} value={country}>
-                      Country: {country}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedCountry}
+                  options={[
+                    { value: 'All', label: 'All countries' },
+                    ...COUNTRY_OPTIONS.filter((c) => c !== 'Prefer not to say').map((country) => ({
+                      value: country,
+                      label: `Country: ${country}`,
+                    })),
+                  ]}
+                  className="min-h-[42px] bg-[#F8F7FC] font-medium"
+                />
               </div>
               <div>
                 <label htmlFor="explore-language" className="sr-only">
                   Filter by language
                 </label>
-                <select
+                <ThemedSelect
                   id="explore-language"
+                  title="Filter by language"
+                  ariaLabel="Filter by language"
                   value={selectedLanguage}
-                  onChange={(e) => setSelectedLanguage(e.target.value)}
-                  className="min-h-[42px] w-full rounded-xl border border-[#DDD7EE] bg-[#F8F7FC] px-3 text-sm font-medium text-[#201C2B] focus:border-[#6C4CF1] focus:bg-white focus:outline-none"
-                >
-                  <option value="All">All languages</option>
-                  {LANGUAGE_OPTIONS.map((lang) => (
-                    <option key={lang} value={lang}>
-                      Language: {lang}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedLanguage}
+                  options={[
+                    { value: 'All', label: 'All languages' },
+                    ...LANGUAGE_OPTIONS.map((lang) => ({
+                      value: lang,
+                      label: `Language: ${lang}`,
+                    })),
+                  ]}
+                  className="min-h-[42px] bg-[#F8F7FC] font-medium"
+                />
               </div>
             </div>
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Shield, Trash2, UserPlus } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type { AdminActor, AdminRoleEntry } from '../../services/adminService';
 import { removeAdminRole, upsertAdminRole } from '../../services/adminService';
 import {
@@ -189,19 +190,22 @@ export const AdminRolesSection: React.FC<AdminRolesSectionProps> = ({
           <label htmlFor="adm-role" className="mb-1 block text-xs font-semibold">
             Role
           </label>
-          <select
+          <ThemedSelect
             id="adm-role"
+            title="Staff role"
+            dark={dark}
             value={role}
-            onChange={(e) => setRole(e.target.value as AdminRole)}
-            className={`h-10 w-full rounded-xl border px-3 text-sm ${inputCls}`}
-          >
-            <option value="moderator">Moderator (Reports &amp; Content only)</option>
-            <option value="support_agent">Support Agent (Tickets only)</option>
-            <option value="admin">Admin (Users, Content, Reports, Analytics)</option>
-            {actor.isBootstrap && (
-              <option value="super_admin">Super Admin (Full access)</option>
-            )}
-          </select>
+            onChange={(val) => setRole(val as AdminRole)}
+            options={[
+              { value: 'moderator', label: 'Moderator (Reports & Content only)' },
+              { value: 'support_agent', label: 'Support Agent (Tickets only)' },
+              { value: 'admin', label: 'Admin (Users, Content, Reports, Analytics)' },
+              ...(actor.isBootstrap
+                ? [{ value: 'super_admin', label: 'Super Admin (Full access)' }]
+                : []),
+            ]}
+            className="min-h-[40px]"
+          />
         </div>
         <button
           type="submit"

@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type {
   AdminActor,
   AdminPostRecord,
@@ -237,32 +238,34 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as AccountStatus | 'all')}
-              aria-label="Filter by status"
-              className={`h-10 rounded-xl border px-3 text-sm focus:outline-none ${inputCls}`}
-            >
-              <option value="all">All statuses</option>
-              {ACCOUNT_STATUS_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={countryFilter}
-              onChange={(e) => setCountryFilter(e.target.value)}
-              aria-label="Filter by country"
-              className={`h-10 rounded-xl border px-3 text-sm focus:outline-none ${inputCls}`}
-            >
-              <option value="all">All countries</option>
-              {countries.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <div className="w-[150px]">
+              <ThemedSelect
+                title="Filter by status"
+                ariaLabel="Filter by status"
+                dark={dark}
+                value={statusFilter}
+                onChange={(val) => setStatusFilter(val as AccountStatus | 'all')}
+                options={[
+                  { value: 'all', label: 'All statuses' },
+                  ...ACCOUNT_STATUS_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
+            <div className="w-[150px]">
+              <ThemedSelect
+                title="Filter by country"
+                ariaLabel="Filter by country"
+                dark={dark}
+                value={countryFilter}
+                onChange={setCountryFilter}
+                options={[
+                  { value: 'all', label: 'All countries' },
+                  ...countries.map((c) => ({ value: c, label: c })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
             <button
               type="button"
               onClick={handleExportCsv}

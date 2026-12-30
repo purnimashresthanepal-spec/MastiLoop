@@ -87,7 +87,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
     <div className="flex min-w-[200px] max-w-[260px] items-center gap-2.5">
       <audio
         ref={audioRef}
-        src={src}
+        src={src?.trim() || undefined}
         preload="metadata"
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type { AdminActor, SupportTicketRecord } from '../../services/adminService';
 import { updateSupportTicketStatus } from '../../services/adminService';
 import {
@@ -110,30 +111,34 @@ export const AdminSupportSection: React.FC<AdminSupportSectionProps> = ({
                 className={`h-10 w-full rounded-xl border pl-9 pr-3 text-sm ${inputCls}`}
               />
             </div>
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value as 'all' | SupportCategory)}
-              className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-            >
-              <option value="all">All categories</option>
-              {SUPPORT_CATEGORY_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'all' | SupportStatus)}
-              className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-            >
-              <option value="all">All statuses</option>
-              {SUPPORT_STATUS_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            <div className="w-[160px]">
+              <ThemedSelect
+                title="Filter by category"
+                ariaLabel="Filter by category"
+                dark={dark}
+                value={categoryFilter}
+                onChange={(val) => setCategoryFilter(val as 'all' | SupportCategory)}
+                options={[
+                  { value: 'all', label: 'All categories' },
+                  ...SUPPORT_CATEGORY_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
+            <div className="w-[145px]">
+              <ThemedSelect
+                title="Filter by status"
+                ariaLabel="Filter by status"
+                dark={dark}
+                value={statusFilter}
+                onChange={(val) => setStatusFilter(val as 'all' | SupportStatus)}
+                options={[
+                  { value: 'all', label: 'All statuses' },
+                  ...SUPPORT_STATUS_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
             <button
               type="button"
               onClick={onRefresh}
@@ -211,18 +216,15 @@ export const AdminSupportSection: React.FC<AdminSupportSectionProps> = ({
               <label htmlFor="ticket-status" className="mb-1 block text-xs font-semibold">
                 Status
               </label>
-              <select
+              <ThemedSelect
                 id="ticket-status"
+                title="Ticket status"
+                dark={dark}
                 value={nextStatus}
-                onChange={(e) => setNextStatus(e.target.value as SupportStatus)}
-                className={`h-10 w-full rounded-xl border px-3 text-sm ${inputCls}`}
-              >
-                {SUPPORT_STATUS_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setNextStatus(val as SupportStatus)}
+                options={SUPPORT_STATUS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                className="min-h-[40px]"
+              />
             </div>
             <div>
               <label htmlFor="ticket-note" className="mb-1 block text-xs font-semibold">

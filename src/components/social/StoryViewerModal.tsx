@@ -602,7 +602,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             <video
               key={current.id}
               ref={statusVideoRef}
-              src={useRawVideoFallback ? current.imageUrl : getPlayableVideoUrl(current.imageUrl)}
+              src={(useRawVideoFallback ? current.imageUrl : getPlayableVideoUrl(current.imageUrl)) || undefined}
               poster={getCloudinaryVideoPosterUrl(current.imageUrl) || undefined}
               playsInline
               loop
@@ -628,7 +628,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 imgLoaded ? 'opacity-100' : 'opacity-0'
               }`}
             />
-          ) : (
+          ) : current.imageUrl?.trim() ? (
             <img
               ref={statusImgRef}
               src={current.imageUrl}
@@ -640,7 +640,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 imgLoaded ? 'opacity-100' : 'opacity-0'
               }`}
             />
-          )}
+          ) : null}
           {statusLyrics && (
             <LyricsOverlay
               lyrics={statusLyrics}

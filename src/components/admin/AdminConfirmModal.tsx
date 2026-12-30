@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 
 interface AdminConfirmModalProps {
   open: boolean;
@@ -134,18 +135,21 @@ export const AdminConfirmModal: React.FC<AdminConfirmModalProps> = ({
               <label htmlFor="admin-suspend-days" className="mb-1.5 block text-xs font-semibold">
                 Suspension duration
               </label>
-              <select
+              <ThemedSelect
                 id="admin-suspend-days"
-                value={durationDays}
-                onChange={(e) => setDurationDays(Number(e.target.value))}
-                className={`h-10 w-full rounded-xl border px-3 text-sm focus:outline-none ${inputCls}`}
-              >
-                <option value={1}>24 hours (1 day)</option>
-                <option value={3}>3 days</option>
-                <option value={7}>7 days</option>
-                <option value={14}>14 days</option>
-                <option value={30}>30 days</option>
-              </select>
+                title="Suspension duration"
+                dark={dark}
+                value={String(durationDays)}
+                onChange={(val) => setDurationDays(Number(val))}
+                options={[
+                  { value: '1', label: '24 hours (1 day)' },
+                  { value: '3', label: '3 days' },
+                  { value: '7', label: '7 days' },
+                  { value: '14', label: '14 days' },
+                  { value: '30', label: '30 days' },
+                ]}
+                className="min-h-[40px]"
+              />
             </div>
           )}
 

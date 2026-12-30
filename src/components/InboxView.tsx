@@ -705,15 +705,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
     forcedType?: 'image' | 'video',
   ) => {
     const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file || !activeConversation) {
-      input.value = '';
+    const files = Array.from(input.files ?? []).slice(0, 10);
+    input.value = '';
+    if (files.length === 0 || !activeConversation) {
       return;
     }
-    try {
+    for (const file of files) {
       await processChatMediaFile(file, forcedType);
-    } finally {
-      input.value = '';
     }
   };
 
@@ -2221,6 +2219,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 ref={galleryInputRef}
                 type="file"
                 accept="image/*,video/*"
+                multiple
                 className="hidden"
                 onClick={(e) => {
                   e.currentTarget.value = '';

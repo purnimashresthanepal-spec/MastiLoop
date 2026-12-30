@@ -598,11 +598,13 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                     >
                       <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#6C4CF1] via-[#8368F7] to-[#22C7B8] p-[2px]">
                         <span className="flex h-full w-full items-center justify-center rounded-full bg-white p-[2px]">
-                          <img
-                            src={thumb}
-                            alt={st.caption || `Story ${idx + 1}`}
-                            className="h-full w-full rounded-full object-cover"
-                          />
+                          {thumb?.trim() ? (
+                            <img
+                              src={thumb}
+                              alt={st.caption || `Story ${idx + 1}`}
+                              className="h-full w-full rounded-full object-cover"
+                            />
+                          ) : null}
                         </span>
                       </span>
                       <span className="w-full truncate text-center text-[11px] font-medium text-[#524E5E]">
@@ -800,21 +802,21 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                         />
                       ) : (
                         <video
-                          src={getPlayableVideoUrl(post.imageUrl)}
+                          src={getPlayableVideoUrl(post.imageUrl) || undefined}
                           muted
                           playsInline
                           preload="metadata"
                           className="h-full w-full object-cover"
                         />
                       )
-                    ) : (
+                    ) : post.imageUrl?.trim() ? (
                       <img
                         src={post.imageUrl}
                         alt={cleanCaption || 'Post photo'}
                         loading="lazy"
                         className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                       />
-                    )}
+                    ) : null}
                     {isVideo && (
                       <span className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white">
                         <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
@@ -873,7 +875,7 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               <div className="flex max-h-[60dvh] items-center justify-center bg-black">
                 {isVideo ? (
                   <video
-                    src={getPlayableVideoUrl(selectedPost.imageUrl)}
+                    src={getPlayableVideoUrl(selectedPost.imageUrl) || undefined}
                     poster={thumbnailUrl || getCloudinaryVideoPosterUrl(selectedPost.imageUrl) || undefined}
                     controls
                     autoPlay
@@ -889,13 +891,13 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                     }}
                     className="max-h-[60dvh] w-full object-contain"
                   />
-                ) : (
+                ) : selectedPost.imageUrl?.trim() ? (
                   <img
                     src={selectedPost.imageUrl}
                     alt={cleanCaption || 'Post photo'}
                     className="max-h-[60dvh] w-full object-contain"
                   />
-                )}
+                ) : null}
               </div>
 
               <div className="space-y-2 p-3.5">

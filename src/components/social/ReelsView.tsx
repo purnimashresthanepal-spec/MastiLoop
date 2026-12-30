@@ -336,7 +336,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black select-none">
       <video
         ref={videoRef}
-        src={playableVideoUrl}
+        src={playableVideoUrl?.trim() || undefined}
         poster={reelPosterUrl}
         loop
         playsInline

@@ -1676,6 +1676,14 @@
           "maxLength": 256,
           "description": "Firebase Storage object path for owner cleanup."
         },
+        "mediaUrls": {
+          "type": "array",
+          "description": "Optional list of up to 10 photo URLs for a carousel post (index 0 matches imageUrl)."
+        },
+        "mediaPaths": {
+          "type": "array",
+          "description": "Optional list of up to 10 storage paths for multi-photo post cleanup (index 0 matches storagePath)."
+        },
         "caption": {
           "type": "string",
           "maxLength": 500,

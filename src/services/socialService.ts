@@ -63,6 +63,16 @@ function mapDocToSocialPost(docSnap: QueryDocumentSnapshot | { id: string; data:
     authorPhotoURL: typeof data.authorPhotoURL === 'string' ? data.authorPhotoURL : undefined,
     regionLabel: String(data.regionLabel || 'Worldwide'),
     imageUrl: String(data.imageUrl || ''),
+    mediaUrls: Array.isArray(data.mediaUrls)
+      ? data.mediaUrls
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS)
+      : undefined,
+    mediaPaths: Array.isArray(data.mediaPaths)
+      ? data.mediaPaths
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS)
+      : undefined,
     storagePath: typeof data.storagePath === 'string' ? data.storagePath : undefined,
     caption: String(data.caption || ''),
     visibility,
@@ -219,6 +229,8 @@ export async function createSocialPostInFirestore(params: {
   profile: UserProfile;
   imageUrl: string;
   storagePath: string;
+  mediaUrls?: string[];
+  mediaPaths?: string[];
   caption: string;
   visibility: PostVisibility;
 }): Promise<SocialPost> {
@@ -226,6 +238,26 @@ export async function createSocialPostInFirestore(params: {
   const path = `posts/${postId}`;
   const cleanCaption = clampSocialText(params.caption, SOCIAL_LIMITS.POST_CAPTION_MAX);
   const currentPostsCount = Math.max(0, params.profile.postsCount ?? 0);
+  const primaryImageUrl = params.imageUrl.slice(0, SOCIAL_LIMITS.IMAGE_URL_MAX);
+  const primaryStoragePath = params.storagePath.slice(0, SOCIAL_LIMITS.STORAGE_PATH_MAX);
+  const cleanMediaUrls =
+    Array.isArray(params.mediaUrls) && params.mediaUrls.length > 1
+      ? params.mediaUrls
+          .slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS)
+          .map((u) => u.slice(0, SOCIAL_LIMITS.IMAGE_URL_MAX))
+      : undefined;
+  if (cleanMediaUrls && cleanMediaUrls[0] !== primaryImageUrl) {
+    cleanMediaUrls[0] = primaryImageUrl;
+  }
+  const cleanMediaPaths =
+    Array.isArray(params.mediaPaths) && params.mediaPaths.length > 1
+      ? params.mediaPaths
+          .slice(0, SOCIAL_LIMITS.MAX_POST_PHOTOS)
+          .map((p) => p.slice(0, SOCIAL_LIMITS.STORAGE_PATH_MAX))
+      : undefined;
+  if (cleanMediaPaths && cleanMediaPaths[0] !== primaryStoragePath) {
+    cleanMediaPaths[0] = primaryStoragePath;
+  }
 
   const payload: Record<string, unknown> = {
     id: postId,
@@ -236,8 +268,8 @@ export async function createSocialPostInFirestore(params: {
       ? params.profile.avatarColor
       : '#6C4CF1',
     regionLabel: clampSocialText(params.profile.country, SOCIAL_LIMITS.REGION_LABEL_MAX) || 'Worldwide',
-    imageUrl: params.imageUrl.slice(0, SOCIAL_LIMITS.IMAGE_URL_MAX),
-    storagePath: params.storagePath.slice(0, SOCIAL_LIMITS.STORAGE_PATH_MAX),
+    imageUrl: primaryImageUrl,
+    storagePath: primaryStoragePath,
     caption: cleanCaption,
     visibility: params.visibility,
     likesCount: 0,
@@ -245,6 +277,13 @@ export async function createSocialPostInFirestore(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (cleanMediaUrls) {
+    payload.mediaUrls = cleanMediaUrls;
+  }
+  if (cleanMediaPaths) {
+    payload.mediaPaths = cleanMediaPaths;
+  }
 
   const safeUsername = params.profile.username?.trim().toLowerCase() ?? '';
   if (safeUsername && validateUsername(safeUsername).valid) {
@@ -280,8 +319,10 @@ export async function createSocialPostInFirestore(params: {
     avatarColor: String(payload.avatarColor),
     authorPhotoURL: payload.authorPhotoURL as string | undefined,
     regionLabel: String(payload.regionLabel),
-    imageUrl: String(payload.imageUrl),
-    storagePath: String(payload.storagePath),
+    imageUrl: primaryImageUrl,
+    mediaUrls: cleanMediaUrls,
+    mediaPaths: cleanMediaPaths,
+    storagePath: primaryStoragePath,
     caption: cleanCaption,
     visibility: params.visibility,
     likesCount: 0,
@@ -317,7 +358,20 @@ export async function deleteSocialPostInFirestore(params: {
   try {
     await deleteDoc(doc(db, 'posts', params.post.id));
     if (!isSafeRepostStoragePath(params.post.storagePath) && !isTextOnlyPost(params.post)) {
-      void deleteStorageObjectByPathOrUrl(params.post.storagePath || params.post.imageUrl);
+      const cleanupTargets = new Set<string>();
+      const primary = params.post.storagePath || params.post.imageUrl;
+      if (primary) cleanupTargets.add(primary);
+      (params.post.mediaPaths ?? []).forEach((p) => {
+        if (p && !isSafeRepostStoragePath(p)) cleanupTargets.add(p);
+      });
+      if ((params.post.mediaPaths?.length ?? 0) === 0) {
+        (params.post.mediaUrls ?? []).forEach((u) => {
+          if (u) cleanupTargets.add(u);
+        });
+      }
+      cleanupTargets.forEach((target) => {
+        void deleteStorageObjectByPathOrUrl(target);
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

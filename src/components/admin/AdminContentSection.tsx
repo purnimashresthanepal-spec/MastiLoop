@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { EyeOff, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type {
   AdminActor,
   AdminCommentRecord,
@@ -179,15 +180,21 @@ export const AdminContentSection: React.FC<AdminContentSectionProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {mode !== 'comments' && (
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'removed')}
-                className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-              >
-                <option value="all">All statuses</option>
-                <option value="active">Active</option>
-                <option value="removed">Removed</option>
-              </select>
+              <div className="w-[140px]">
+                <ThemedSelect
+                  title="Filter by status"
+                  ariaLabel="Filter by status"
+                  dark={dark}
+                  value={statusFilter}
+                  onChange={(val) => setStatusFilter(val as 'all' | 'active' | 'removed')}
+                  options={[
+                    { value: 'all', label: 'All statuses' },
+                    { value: 'active', label: 'Active' },
+                    { value: 'removed', label: 'Removed' },
+                  ]}
+                  className="min-h-[40px]"
+                />
+              </div>
             )}
             <button
               type="button"

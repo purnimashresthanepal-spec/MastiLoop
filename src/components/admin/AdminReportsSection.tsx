@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import { ThemedSelect } from '../ThemedSelect';
 import type { AdminActor, AdminReportRecord } from '../../services/adminService';
 import {
   issueUserWarning,
@@ -249,32 +250,36 @@ export const AdminReportsSection: React.FC<AdminReportsSectionProps> = ({
                 className={`h-10 w-full rounded-xl border pl-9 pr-3 text-sm focus:border-[#6C4CF1] focus:outline-none ${inputCls}`}
               />
             </div>
-            <select
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'all' | Exclude<ReportStatus, 'submitted'>)
-              }
-              className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-            >
-              <option value="all">All statuses</option>
-              {REPORT_STATUS_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className={`h-10 rounded-xl border px-3 text-sm ${inputCls}`}
-            >
-              <option value="all">All categories</option>
-              {REPORT_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+            <div className="w-[145px]">
+              <ThemedSelect
+                title="Filter by status"
+                ariaLabel="Filter by status"
+                dark={dark}
+                value={statusFilter}
+                onChange={(val) =>
+                  setStatusFilter(val as 'all' | Exclude<ReportStatus, 'submitted'>)
+                }
+                options={[
+                  { value: 'all', label: 'All statuses' },
+                  ...REPORT_STATUS_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
+            <div className="w-[160px]">
+              <ThemedSelect
+                title="Filter by category"
+                ariaLabel="Filter by category"
+                dark={dark}
+                value={categoryFilter}
+                onChange={setCategoryFilter}
+                options={[
+                  { value: 'all', label: 'All categories' },
+                  ...REPORT_CATEGORIES.map((cat) => ({ value: cat, label: cat })),
+                ]}
+                className="min-h-[40px]"
+              />
+            </div>
             <button
               type="button"
               onClick={onRefresh}
