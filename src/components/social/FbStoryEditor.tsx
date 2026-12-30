@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FlipHorizontal2,
+  Flower2,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -108,6 +109,8 @@ import {
 } from '../../utils/notificationLogic';
 import { formatFirebaseErrorMessage } from '../../utils/profileSyncLogic';
 
+import { BeautyPanel } from './BeautyPanel';
+
 type StoryTool =
   | 'music'
   | 'lyrics'
@@ -116,6 +119,7 @@ type StoryTool =
   | 'tag'
   | 'stickers'
   | 'text'
+  | 'beauty'
   | 'effects'
   | 'ai'
   | 'adjust'
@@ -153,6 +157,7 @@ const STORY_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ className?: 
   { id: 'tag', label: 'Tag', icon: AtSign },
   { id: 'stickers', label: 'Stickers', icon: Smile },
   { id: 'text', label: 'Text', icon: Type },
+  { id: 'beauty', label: 'Beauty', icon: Flower2 },
   { id: 'effects', label: 'Effects', icon: Sparkles },
   { id: 'ai', label: 'AI Edit', icon: Wand2 },
   { id: 'adjust', label: 'Adjust', icon: SlidersHorizontal },
@@ -167,6 +172,7 @@ const POST_PHOTO_TOOLS: { id: StoryTool; label: string; icon: React.FC<{ classNa
     { id: 'caption', label: 'Caption', icon: MessageSquareText },
     { id: 'stickers', label: 'Stickers', icon: Smile },
     { id: 'text', label: 'Text', icon: Type },
+    { id: 'beauty', label: 'Beauty', icon: Flower2 },
     { id: 'effects', label: 'Effects', icon: Sparkles },
     { id: 'ai', label: 'AI Edit', icon: Wand2 },
     { id: 'adjust', label: 'Adjust', icon: SlidersHorizontal },
@@ -1379,6 +1385,7 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
   if (!videoSource && !sourceImage) return null;
 
   const attachedTrack = getMusicTrackById(edit.musicId);
+  const activeFilterPreset = isVideoMode ? null : PHOTO_FILTERS.find((f) => f.id === edit.filterId) ?? null;
   const cssFilter = isVideoMode ? undefined : buildCssFilterString(edit);
   const activeTextFont = getTextFontById(edit.textFont);
   const activeTextGradient = getTextGradientById(edit.textGradient);
@@ -1595,7 +1602,76 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
               </div>
             )}
 
-            {/* Warmth & Vignette subtle live overlays (photo only) */}
+            {/* Beauty live preview: Clear Skin smooth + radiant Skin Glow + Rosy Blush (photo only) */}
+            {(orientedSrc || sourceImage?.previewDataUrl) && (edit.beautySmooth ?? 0) > 0 && (
+              <img
+                src={orientedSrc || sourceImage?.previewDataUrl || undefined}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                style={
+                  isCropMode || !hasCustomCrop
+                    ? {
+                        filter: `${cssFilter && cssFilter !== 'none' ? `${cssFilter} ` : ''}blur(${((edit.beautySmooth ?? 0) * 0.055).toFixed(1)}px)`,
+                        opacity: Math.min(0.46, (edit.beautySmooth ?? 0) / 185),
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                      }
+                    : {
+                        filter: `${cssFilter && cssFilter !== 'none' ? `${cssFilter} ` : ''}blur(${((edit.beautySmooth ?? 0) * 0.055).toFixed(1)}px)`,
+                        opacity: Math.min(0.46, (edit.beautySmooth ?? 0) / 185),
+                        position: 'absolute',
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                        width: `${(1 / activeCrop.w) * 100}%`,
+                        height: `${(1 / activeCrop.h) * 100}%`,
+                        left: `${-(activeCrop.x / activeCrop.w) * 100}%`,
+                        top: `${-(activeCrop.y / activeCrop.h) * 100}%`,
+                      }
+                }
+                className="pointer-events-none absolute inset-0 select-none"
+              />
+            )}
+            {(edit.beautyGlow ?? 0) > 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  background: `radial-gradient(circle at 50% 36%, rgba(255,240,224,${(((edit.beautyGlow ?? 0) / 100) * 0.44).toFixed(3)}) 0%, rgba(255,210,185,${(((edit.beautyGlow ?? 0) / 100) * 0.18).toFixed(3)}) 58%, rgba(255,210,185,0) 100%)`,
+                  mixBlendMode: 'soft-light',
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
+            {(edit.beautyRosy ?? 0) > 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  backgroundColor: `rgba(255,148,174,${(((edit.beautyRosy ?? 0) / 100) * 0.28).toFixed(3)})`,
+                  mixBlendMode: 'soft-light',
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
+
+            {/* Filter tint, HD/4K gradient overlay, warmth & vignette (photo only) */}
+            {activeFilterPreset?.tintColor && (
+              <div
+                aria-hidden="true"
+                style={{ backgroundColor: activeFilterPreset.tintColor }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
+            {activeFilterPreset?.overlayGradient && (
+              <div
+                aria-hidden="true"
+                style={{
+                  background: activeFilterPreset.overlayGradient,
+                  mixBlendMode: activeFilterPreset.overlayBlend ?? 'soft-light',
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
+            )}
             {edit.warmth !== 0 && (
               <div
                 aria-hidden="true"
@@ -1609,13 +1685,13 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 className="pointer-events-none absolute inset-0"
               />
             )}
-            {edit.vignette > 0 && (
+            {Math.max(edit.vignette, activeFilterPreset?.vignetteHint ?? 0) > 0 && (
               <div
                 aria-hidden="true"
                 style={{
                   background: `radial-gradient(circle, rgba(0,0,0,0) 45%, rgba(0,0,0,${Math.min(
                     0.7,
-                    edit.vignette / 95,
+                    Math.max(edit.vignette, activeFilterPreset?.vignetteHint ?? 0) / 95,
                   )}) 100%)`,
                 }}
                 className="pointer-events-none absolute inset-0"
@@ -3097,6 +3173,15 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                 </div>
               )}
 
+              {activeTool === 'beauty' && sourceImage && !isVideoMode && (
+                <BeautyPanel
+                  edit={edit}
+                  previewSrc={sourceImage.previewDataUrl}
+                  onChange={(patch) => setEdit((prev) => ({ ...prev, ...patch }))}
+                  onTap={playTapSound}
+                />
+              )}
+
               {activeTool === 'effects' && sourceImage && !isVideoMode && (
                 <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
                   {PHOTO_FILTERS.map((preset) => {
@@ -3113,18 +3198,48 @@ export const FbStoryEditor: React.FC<FbStoryEditorProps> = ({
                           active ? 'border-[#22C7B8] bg-[#22C7B8]/20' : 'border-white/10 bg-white/5'
                         }`}
                       >
-                        {sourceImage.previewDataUrl ? (
-                          <img
-                            src={sourceImage.previewDataUrl}
-                            alt={preset.label}
-                            style={{ filter: preset.cssFilter || 'none' }}
-                            className="h-16 w-16 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white/10 text-white/50">
-                            <ImageIcon className="h-5 w-5" aria-hidden="true" />
-                          </div>
-                        )}
+                        <div className="relative h-16 w-16 overflow-hidden rounded-lg">
+                          {sourceImage.previewDataUrl ? (
+                            <img
+                              src={sourceImage.previewDataUrl}
+                              alt={preset.label}
+                              style={{ filter: preset.cssFilter || 'none' }}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center bg-white/10 text-white/50">
+                              <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                            </div>
+                          )}
+                          {preset.tintColor && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0"
+                              style={{ backgroundColor: preset.tintColor }}
+                            />
+                          )}
+                          {preset.overlayGradient && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0"
+                              style={{
+                                background: preset.overlayGradient,
+                                mixBlendMode: preset.overlayBlend ?? 'soft-light',
+                              }}
+                            />
+                          )}
+                          {preset.badge && (
+                            <span
+                              className={`absolute right-1 top-1 rounded px-1 py-px text-[8px] font-extrabold leading-tight tracking-wide text-white shadow ${
+                                preset.badge === '4K'
+                                  ? 'bg-gradient-to-r from-[#6C4CF1] to-[#EC4899]'
+                                  : 'bg-[#22C7B8]/90'
+                              }`}
+                            >
+                              {preset.badge}
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] font-semibold text-white/90">{preset.label}</span>
                       </button>
                     );

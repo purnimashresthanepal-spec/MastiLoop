@@ -7,6 +7,16 @@ import {
 
 export type PhotoFilterId =
   | 'original'
+  | 'hd-4k'
+  | 'hdr-pro'
+  | 'crystal'
+  | 'portrait-glow'
+  | 'cinema-teal'
+  | 'neon-night'
+  | 'royal-gold'
+  | 'pastel-rose'
+  | 'moody-film'
+  | 'mono-4k'
   | 'clarendon'
   | 'golden'
   | 'vivid'
@@ -44,6 +54,16 @@ export interface PhotoFilterPreset {
   label: string;
   cssFilter: string;
   tintColor?: string;
+  badge?: 'HD' | '4K';
+  /** Unsharp mask clarity boost applied during export (0..0.55) */
+  sharpen?: number;
+  /** CSS gradient overlay shown in live preview and thumbnails */
+  overlayGradient?: string;
+  overlayBlend?: 'soft-light' | 'overlay' | 'screen' | 'color';
+  canvasGradientKind?: 'linear' | 'radial';
+  canvasGradientStops?: Array<{ offset: number; color: string }>;
+  /** Subtle preset vignette strength (0..50) */
+  vignetteHint?: number;
 }
 
 export interface PhotoMusicTrack {
@@ -132,6 +152,14 @@ export interface PhotoEditState {
   saturation: number;
   warmth: number;
   vignette: number;
+  /** Beauty: Clear Skin / edge-preserving smooth (0..100) */
+  beautySmooth?: number;
+  /** Beauty: Luminous warm skin glow bloom (0..100) */
+  beautyGlow?: number;
+  /** Beauty: Natural even-tone brighten (0..100) */
+  beautyTone?: number;
+  /** Beauty: Healthy rosy blush warmth (0..100) */
+  beautyRosy?: number;
   rotationDeg: number;
   flipX: boolean;
   aspectRatio: AspectRatioId;
@@ -165,6 +193,10 @@ export const DEFAULT_PHOTO_EDIT_STATE: PhotoEditState = {
   saturation: 100,
   warmth: 0,
   vignette: 0,
+  beautySmooth: 0,
+  beautyGlow: 0,
+  beautyTone: 0,
+  beautyRosy: 0,
   rotationDeg: 0,
   flipX: false,
   aspectRatio: 'original',
@@ -192,9 +224,170 @@ export const DEFAULT_PHOTO_EDIT_STATE: PhotoEditState = {
 export const PHOTO_FILTERS: PhotoFilterPreset[] = [
   { id: 'original', label: 'Original', cssFilter: '' },
   {
+    id: 'hd-4k',
+    label: '4K Ultra',
+    badge: '4K',
+    cssFilter: 'contrast(1.16) saturate(1.22) brightness(1.04)',
+    sharpen: 0.42,
+    overlayGradient:
+      'linear-gradient(155deg, rgba(255,255,255,0.12) 0%, rgba(108,76,241,0.06) 55%, rgba(0,0,0,0.08) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(255,255,255,0.12)' },
+      { offset: 0.55, color: 'rgba(108,76,241,0.06)' },
+      { offset: 1, color: 'rgba(0,0,0,0.08)' },
+    ],
+    vignetteHint: 10,
+  },
+  {
+    id: 'hdr-pro',
+    label: 'HDR Pro',
+    badge: '4K',
+    cssFilter: 'contrast(1.24) saturate(1.28) brightness(1.03)',
+    sharpen: 0.38,
+    overlayGradient:
+      'linear-gradient(180deg, rgba(90,175,255,0.16) 0%, rgba(255,255,255,0.04) 50%, rgba(255,155,75,0.16) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(90,175,255,0.16)' },
+      { offset: 0.5, color: 'rgba(255,255,255,0.04)' },
+      { offset: 1, color: 'rgba(255,155,75,0.16)' },
+    ],
+    vignetteHint: 12,
+  },
+  {
+    id: 'crystal',
+    label: 'Crystal',
+    badge: '4K',
+    cssFilter: 'contrast(1.18) saturate(1.16) brightness(1.08) hue-rotate(-4deg)',
+    sharpen: 0.48,
+    overlayGradient:
+      'radial-gradient(circle at 50% 25%, rgba(220,245,255,0.22) 0%, rgba(120,185,255,0.06) 65%, rgba(12,24,48,0.14) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'radial',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(220,245,255,0.22)' },
+      { offset: 0.65, color: 'rgba(120,185,255,0.06)' },
+      { offset: 1, color: 'rgba(12,24,48,0.14)' },
+    ],
+    vignetteHint: 8,
+  },
+  {
+    id: 'portrait-glow',
+    label: 'Glow HD',
+    badge: 'HD',
+    cssFilter: 'brightness(1.09) contrast(1.08) saturate(1.18) sepia(0.08)',
+    sharpen: 0.28,
+    overlayGradient:
+      'radial-gradient(circle at 50% 35%, rgba(255,232,208,0.24) 0%, rgba(255,176,142,0.08) 58%, rgba(45,20,38,0.12) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'radial',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(255,232,208,0.24)' },
+      { offset: 0.58, color: 'rgba(255,176,142,0.08)' },
+      { offset: 1, color: 'rgba(45,20,38,0.12)' },
+    ],
+    vignetteHint: 8,
+  },
+  {
+    id: 'cinema-teal',
+    label: 'Cine Teal',
+    badge: '4K',
+    cssFilter: 'contrast(1.22) saturate(1.20) brightness(0.99)',
+    sharpen: 0.30,
+    overlayGradient:
+      'linear-gradient(145deg, rgba(16,178,186,0.26) 0%, rgba(0,0,0,0) 48%, rgba(255,148,58,0.26) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(16,178,186,0.26)' },
+      { offset: 0.48, color: 'rgba(0,0,0,0)' },
+      { offset: 1, color: 'rgba(255,148,58,0.26)' },
+    ],
+    vignetteHint: 18,
+  },
+  {
+    id: 'neon-night',
+    label: 'Neon 4K',
+    badge: '4K',
+    cssFilter: 'contrast(1.26) saturate(1.42) brightness(1.02)',
+    sharpen: 0.36,
+    overlayGradient:
+      'linear-gradient(135deg, rgba(236,72,153,0.28) 0%, rgba(108,76,241,0.12) 50%, rgba(34,211,238,0.28) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(236,72,153,0.28)' },
+      { offset: 0.5, color: 'rgba(108,76,241,0.12)' },
+      { offset: 1, color: 'rgba(34,211,238,0.28)' },
+    ],
+    vignetteHint: 16,
+  },
+  {
+    id: 'royal-gold',
+    label: 'Luxe Gold',
+    badge: 'HD',
+    cssFilter: 'sepia(0.18) contrast(1.22) saturate(1.24) brightness(1.02)',
+    sharpen: 0.26,
+    overlayGradient:
+      'linear-gradient(160deg, rgba(255,212,102,0.24) 0%, rgba(180,120,40,0.06) 55%, rgba(28,16,8,0.24) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(255,212,102,0.24)' },
+      { offset: 0.55, color: 'rgba(180,120,40,0.06)' },
+      { offset: 1, color: 'rgba(28,16,8,0.24)' },
+    ],
+    vignetteHint: 18,
+  },
+  {
+    id: 'pastel-rose',
+    label: 'Rose Air',
+    badge: 'HD',
+    cssFilter: 'brightness(1.10) contrast(0.98) saturate(1.14) hue-rotate(-5deg)',
+    sharpen: 0.18,
+    overlayGradient:
+      'linear-gradient(160deg, rgba(255,190,215,0.26) 0%, rgba(245,235,255,0.14) 55%, rgba(180,160,255,0.14) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(255,190,215,0.26)' },
+      { offset: 0.55, color: 'rgba(245,235,255,0.14)' },
+      { offset: 1, color: 'rgba(180,160,255,0.14)' },
+    ],
+  },
+  {
+    id: 'moody-film',
+    label: 'Moody',
+    badge: 'HD',
+    cssFilter: 'contrast(1.22) brightness(0.94) saturate(0.84)',
+    sharpen: 0.24,
+    overlayGradient:
+      'linear-gradient(170deg, rgba(28,68,72,0.24) 0%, rgba(18,24,36,0.12) 60%, rgba(6,10,16,0.32) 100%)',
+    overlayBlend: 'soft-light',
+    canvasGradientKind: 'linear',
+    canvasGradientStops: [
+      { offset: 0, color: 'rgba(28,68,72,0.24)' },
+      { offset: 0.6, color: 'rgba(18,24,36,0.12)' },
+      { offset: 1, color: 'rgba(6,10,16,0.32)' },
+    ],
+    vignetteHint: 28,
+  },
+  {
+    id: 'mono-4k',
+    label: 'Noir 4K',
+    badge: '4K',
+    cssFilter: 'grayscale(1) contrast(1.36) brightness(1.04)',
+    sharpen: 0.45,
+    vignetteHint: 22,
+  },
+  {
     id: 'clarendon',
     label: 'Clarendon',
     cssFilter: 'contrast(1.16) saturate(1.22) brightness(1.04)',
+    sharpen: 0.16,
   },
   {
     id: 'golden',
@@ -206,6 +399,7 @@ export const PHOTO_FILTERS: PhotoFilterPreset[] = [
     id: 'vivid',
     label: 'Vivid',
     cssFilter: 'contrast(1.18) saturate(1.42)',
+    sharpen: 0.18,
   },
   {
     id: 'vintage',
@@ -241,6 +435,91 @@ export const PHOTO_FILTERS: PhotoFilterPreset[] = [
     label: 'Dreamy',
     cssFilter: 'brightness(1.1) contrast(0.94) saturate(1.14)',
     tintColor: 'rgba(140, 110, 245, 0.12)',
+  },
+];
+
+export interface BeautyPreset {
+  id: string;
+  label: string;
+  accent: string;
+  beautySmooth: number;
+  beautyGlow: number;
+  beautyTone: number;
+  beautyRosy: number;
+}
+
+export const BEAUTY_PRESETS: BeautyPreset[] = [
+  {
+    id: 'off',
+    label: 'Original',
+    accent: 'from-slate-500 to-slate-600',
+    beautySmooth: 0,
+    beautyGlow: 0,
+    beautyTone: 0,
+    beautyRosy: 0,
+  },
+  {
+    id: 'natural',
+    label: 'Natural',
+    accent: 'from-[#F7C5A8] to-[#E69F83]',
+    beautySmooth: 38,
+    beautyGlow: 34,
+    beautyTone: 22,
+    beautyRosy: 16,
+  },
+  {
+    id: 'clear-skin',
+    label: 'Clear Skin',
+    accent: 'from-[#FFE0D1] to-[#F3B5A0]',
+    beautySmooth: 74,
+    beautyGlow: 28,
+    beautyTone: 32,
+    beautyRosy: 12,
+  },
+  {
+    id: 'skin-glow',
+    label: 'Skin Glow',
+    accent: 'from-[#FFE29F] to-[#FFA99F]',
+    beautySmooth: 44,
+    beautyGlow: 78,
+    beautyTone: 36,
+    beautyRosy: 22,
+  },
+  {
+    id: 'glass-hd',
+    label: 'Glass HD',
+    accent: 'from-[#E0F2FE] to-[#FBCFE8]',
+    beautySmooth: 68,
+    beautyGlow: 64,
+    beautyTone: 48,
+    beautyRosy: 14,
+  },
+  {
+    id: 'rosy-fresh',
+    label: 'Rosy Fresh',
+    accent: 'from-[#FFC2D4] to-[#FF8FAB]',
+    beautySmooth: 42,
+    beautyGlow: 42,
+    beautyTone: 28,
+    beautyRosy: 64,
+  },
+  {
+    id: 'soft-matte',
+    label: 'Soft Matte',
+    accent: 'from-[#E8D5C4] to-[#C8A890]',
+    beautySmooth: 66,
+    beautyGlow: 16,
+    beautyTone: 20,
+    beautyRosy: 14,
+  },
+  {
+    id: 'sunlit-glow',
+    label: 'Sunlit',
+    accent: 'from-[#FFD38A] to-[#FF9472]',
+    beautySmooth: 36,
+    beautyGlow: 68,
+    beautyTone: 32,
+    beautyRosy: 30,
   },
 ];
 
@@ -734,14 +1013,21 @@ export function getMusicTrackById(id: PhotoMusicId | null | undefined): PhotoMus
   return PHOTO_MUSIC_TRACKS.find((t) => t.id === id) || null;
 }
 
-export function buildCssFilterString(state: Pick<PhotoEditState, 'filterId' | 'brightness' | 'contrast' | 'saturation'>): string {
+export function buildCssFilterString(
+  state: Pick<PhotoEditState, 'filterId' | 'brightness' | 'contrast' | 'saturation' | 'beautyTone'>,
+): string {
   const preset = PHOTO_FILTERS.find((f) => f.id === state.filterId);
   const parts: string[] = [];
   if (preset?.cssFilter) {
     parts.push(preset.cssFilter);
   }
-  if (state.brightness !== 100) {
-    parts.push(`brightness(${(state.brightness / 100).toFixed(2)})`);
+  const toneBoost =
+    typeof state.beautyTone === 'number' && state.beautyTone > 0
+      ? Math.min(18, state.beautyTone * 0.16)
+      : 0;
+  const effectiveBrightness = state.brightness + toneBoost;
+  if (Math.abs(effectiveBrightness - 100) > 0.01) {
+    parts.push(`brightness(${(effectiveBrightness / 100).toFixed(2)})`);
   }
   if (state.contrast !== 100) {
     parts.push(`contrast(${(state.contrast / 100).toFixed(2)})`);
@@ -750,6 +1036,17 @@ export function buildCssFilterString(state: Pick<PhotoEditState, 'filterId' | 'b
     parts.push(`saturate(${(state.saturation / 100).toFixed(2)})`);
   }
   return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+export function hasBeautyEdits(
+  state: Pick<PhotoEditState, 'beautySmooth' | 'beautyGlow' | 'beautyTone' | 'beautyRosy'>,
+): boolean {
+  return (
+    (state.beautySmooth ?? 0) > 0 ||
+    (state.beautyGlow ?? 0) > 0 ||
+    (state.beautyTone ?? 0) > 0 ||
+    (state.beautyRosy ?? 0) > 0
+  );
 }
 
 export function appendMusicTagToCaption(caption: string, musicId: PhotoMusicId | null): string {
@@ -906,9 +1203,177 @@ export async function renderEditedPhotoToResult(params: {
   ctx.filter = 'none';
 
   const preset = PHOTO_FILTERS.find((f) => f.id === editState.filterId);
+
+  // Beauty: Edge-preserving Clear Skin smoothing (softens blemishes/pores while preserving eyes, lips & hair!)
+  const beautySmooth = Math.max(0, Math.min(100, editState.beautySmooth ?? 0));
+  const beautyGlow = Math.max(0, Math.min(100, editState.beautyGlow ?? 0));
+  const beautyRosy = Math.max(0, Math.min(100, editState.beautyRosy ?? 0));
+
+  if (beautySmooth > 0) {
+    try {
+      const blurCanvas = document.createElement('canvas');
+      blurCanvas.width = outW;
+      blurCanvas.height = outH;
+      const blurCtx = blurCanvas.getContext('2d');
+      if (blurCtx) {
+        const blurRadius = Math.max(2.5, Math.min(14, (Math.max(outW, outH) / 140) * (0.6 + beautySmooth / 120)));
+        blurCtx.filter = `blur(${blurRadius.toFixed(1)}px)`;
+        blurCtx.drawImage(outCanvas, 0, 0);
+        blurCtx.filter = 'none';
+
+        const origData = ctx.getImageData(0, 0, outW, outH);
+        const softData = blurCtx.getImageData(0, 0, outW, outH);
+        const dst = origData.data;
+        const soft = softData.data;
+        const strength = (beautySmooth / 100) * 0.82;
+        // Edge threshold: low-diff pixels (skin texture/blemishes) smooth strongly, high-diff (eyes/hair) stay sharp
+        const edgeThreshold = 34 + (beautySmooth / 100) * 18;
+
+        for (let i = 0; i < dst.length; i += 4) {
+          const r = dst[i];
+          const g = dst[i + 1];
+          const b = dst[i + 2];
+          const sr = soft[i];
+          const sg = soft[i + 1];
+          const sb = soft[i + 2];
+
+          const diff =
+            Math.abs(r - sr) * 0.35 +
+            Math.abs(g - sg) * 0.45 +
+            Math.abs(b - sb) * 0.2;
+          if (diff >= edgeThreshold) continue;
+
+          // Edge-preserving weight
+          const edgeWeight = 1 - diff / edgeThreshold;
+          // Gentle warm skin-tone affinity (works gracefully across diverse light to deep skin tones)
+          const luma = r * 0.299 + g * 0.587 + b * 0.114;
+          const isWarmSkin = r >= g * 0.92 && r >= b * 0.98 && luma > 38 && luma < 248;
+          const skinFactor = isWarmSkin ? 1.0 : 0.42;
+          const blend = strength * edgeWeight * edgeWeight * skinFactor;
+
+          if (blend > 0.01) {
+            dst[i] = r + (sr - r) * blend;
+            dst[i + 1] = g + (sg - g) * blend;
+            dst[i + 2] = b + (sb - b) * blend;
+          }
+        }
+        ctx.putImageData(origData, 0, 0);
+      }
+    } catch {
+      // Ignore if canvas cannot be read
+    }
+  }
+
+  // Beauty: Luminous Skin Glow (soft-light radiant bloom from softly blurred bright copy)
+  if (beautyGlow > 0) {
+    try {
+      const glowCanvas = document.createElement('canvas');
+      glowCanvas.width = outW;
+      glowCanvas.height = outH;
+      const gCtx = glowCanvas.getContext('2d');
+      if (gCtx) {
+        const glowBlur = Math.max(8, Math.round(Math.max(outW, outH) / 48));
+        gCtx.filter = `blur(${glowBlur}px) brightness(1.18) saturate(1.12)`;
+        gCtx.drawImage(outCanvas, 0, 0);
+        gCtx.filter = 'none';
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = (beautyGlow / 100) * 0.24;
+        ctx.drawImage(glowCanvas, 0, 0);
+        ctx.restore();
+
+        // Warm radiant studio highlight bloom
+        ctx.save();
+        ctx.globalCompositeOperation = 'soft-light';
+        const gGrad = ctx.createRadialGradient(
+          outW * 0.5,
+          outH * 0.36,
+          Math.min(outW, outH) * 0.05,
+          outW * 0.5,
+          outH * 0.45,
+          Math.max(outW, outH) * 0.72,
+        );
+        const alpha = (beautyGlow / 100) * 0.32;
+        gGrad.addColorStop(0, `rgba(255, 240, 224, ${alpha.toFixed(3)})`);
+        gGrad.addColorStop(0.6, `rgba(255, 210, 185, ${(alpha * 0.42).toFixed(3)})`);
+        gGrad.addColorStop(1, 'rgba(255, 210, 185, 0)');
+        ctx.fillStyle = gGrad;
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.restore();
+      }
+    } catch {
+      // Ignore if canvas cannot be read
+    }
+  }
+
+  // Beauty: Healthy natural rosy blush tint
+  if (beautyRosy > 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = `rgba(255, 148, 174, ${((beautyRosy / 100) * 0.28).toFixed(3)})`;
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.restore();
+  }
+
+  // Real 3x3 unsharp clarity kernel for HD/4K crispness before overlays/text
+  if (preset?.sharpen && preset.sharpen > 0) {
+    try {
+      const k = Math.max(0.05, Math.min(0.55, preset.sharpen));
+      const imgData = ctx.getImageData(0, 0, outW, outH);
+      const src = imgData.data;
+      const copy = new Uint8ClampedArray(src);
+      const center = 1 + 4 * k;
+      const rowStride = outW * 4;
+      for (let y = 1; y < outH - 1; y += 1) {
+        const yOff = y * rowStride;
+        for (let x = 1; x < outW - 1; x += 1) {
+          const i = yOff + x * 4;
+          for (let c = 0; c < 3; c += 1) {
+            const val =
+              copy[i + c] * center -
+              k *
+                (copy[i - 4 + c] +
+                  copy[i + 4 + c] +
+                  copy[i - rowStride + c] +
+                  copy[i + rowStride + c]);
+            src[i + c] = val < 0 ? 0 : val > 255 ? 255 : val;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch {
+      // Ignore if canvas cannot be read (e.g. CORS image without header)
+    }
+  }
+
   if (preset?.tintColor) {
     ctx.fillStyle = preset.tintColor;
     ctx.fillRect(0, 0, outW, outH);
+  }
+
+  if (preset?.canvasGradientStops && preset.canvasGradientStops.length >= 2) {
+    ctx.save();
+    if (preset.overlayBlend) {
+      ctx.globalCompositeOperation = preset.overlayBlend;
+    }
+    const grad =
+      preset.canvasGradientKind === 'radial'
+        ? ctx.createRadialGradient(
+            outW * 0.5,
+            outH * 0.32,
+            Math.min(outW, outH) * 0.05,
+            outW * 0.5,
+            outH * 0.45,
+            Math.max(outW, outH) * 0.72,
+          )
+        : ctx.createLinearGradient(0, 0, outW * 0.75, outH);
+    for (const stop of preset.canvasGradientStops) {
+      grad.addColorStop(stop.offset, stop.color);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.restore();
   }
 
   if (editState.warmth !== 0) {
@@ -920,7 +1385,8 @@ export async function renderEditedPhotoToResult(params: {
     ctx.fillRect(0, 0, outW, outH);
   }
 
-  if (editState.vignette > 0) {
+  const effectiveVignette = Math.max(editState.vignette, preset?.vignetteHint ?? 0);
+  if (effectiveVignette > 0) {
     const grad = ctx.createRadialGradient(
       outW / 2,
       outH / 2,
@@ -930,7 +1396,7 @@ export async function renderEditedPhotoToResult(params: {
       Math.max(outW, outH) * 0.72,
     );
     grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, `rgba(12,8,24,${Math.min(0.72, editState.vignette / 85)})`);
+    grad.addColorStop(1, `rgba(12,8,24,${Math.min(0.72, effectiveVignette / 85)})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, outW, outH);
   }
@@ -1164,7 +1630,7 @@ export async function renderEditedPhotoToResult(params: {
     ctx.restore();
   }
 
-  const previewDataUrl = outCanvas.toDataURL('image/jpeg', 0.86);
+  const previewDataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
   const commaIdx = previewDataUrl.indexOf(',');
   const base64 = commaIdx >= 0 ? previewDataUrl.slice(commaIdx + 1) : '';
   const binary = atob(base64);

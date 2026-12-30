@@ -5,6 +5,7 @@ import {
   Crop,
   Eye,
   FlipHorizontal2,
+  Flower2,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -53,6 +54,7 @@ import {
   getTextGradientById,
   isCropModified,
   isDarkHexColor,
+  hasBeautyEdits,
   renderEditedPhotoToResult,
   type CropRect,
   type PhotoEditState,
@@ -72,7 +74,9 @@ import {
 import { ViralMusicPicker } from './photo/ViralMusicPicker';
 import { playPopSound, playTapSound } from '../utils/soundEffects';
 
-type EditorTab = 'filters' | 'ai' | 'music' | 'adjust' | 'text' | 'stickers' | 'draw' | 'crop';
+import { BeautyPanel } from './social/BeautyPanel';
+
+type EditorTab = 'beauty' | 'filters' | 'ai' | 'music' | 'adjust' | 'text' | 'stickers' | 'draw' | 'crop';
 
 interface PhotoEditorModalProps {
   sourceImage: ProcessedImageResult;
@@ -95,6 +99,7 @@ interface PhotoEditorModalProps {
 }
 
 const TABS: { id: EditorTab; label: string; icon: React.FC<{ className?: string }> }[] = [
+  { id: 'beauty', label: 'Beauty', icon: Flower2 },
   { id: 'filters', label: 'Filters', icon: Sparkles },
   { id: 'ai', label: 'AI Edit', icon: Wand2 },
   { id: 'music', label: 'Music', icon: Music },
@@ -876,7 +881,8 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
     edit.contrast !== 100 ||
     edit.saturation !== 100 ||
     edit.warmth !== 0 ||
-    edit.vignette !== 0;
+    edit.vignette !== 0 ||
+    hasBeautyEdits(edit);
 
   // Compute exact pixel size of the preview box so Crop & non-Crop views match export 1:1
   const activeAspect =
@@ -1035,6 +1041,58 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
             </div>
           )}
 
+          {/* Beauty live preview: soft Clear Skin smoothing + radiant Skin Glow + Rosy Blush */}
+          {!showOriginal && orientedSrc && (edit.beautySmooth ?? 0) > 0 && (
+            <img
+              src={orientedSrc}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              style={
+                tab === 'crop' || !hasCustomCrop
+                  ? {
+                      filter: `${cssFilter === 'none' ? '' : `${cssFilter} `}blur(${((edit.beautySmooth ?? 0) * 0.055).toFixed(1)}px)`,
+                      opacity: Math.min(0.46, (edit.beautySmooth ?? 0) / 185),
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                    }
+                  : {
+                      filter: `${cssFilter === 'none' ? '' : `${cssFilter} `}blur(${((edit.beautySmooth ?? 0) * 0.055).toFixed(1)}px)`,
+                      opacity: Math.min(0.46, (edit.beautySmooth ?? 0) / 185),
+                      position: 'absolute',
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      width: `${(1 / activeCrop.w) * 100}%`,
+                      height: `${(1 / activeCrop.h) * 100}%`,
+                      left: `${-(activeCrop.x / activeCrop.w) * 100}%`,
+                      top: `${-(activeCrop.y / activeCrop.h) * 100}%`,
+                    }
+              }
+              className="pointer-events-none absolute inset-0 select-none"
+            />
+          )}
+          {!showOriginal && (edit.beautyGlow ?? 0) > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `radial-gradient(circle at 50% 36%, rgba(255,240,224,${(((edit.beautyGlow ?? 0) / 100) * 0.44).toFixed(3)}) 0%, rgba(255,210,185,${(((edit.beautyGlow ?? 0) / 100) * 0.18).toFixed(3)}) 58%, rgba(255,210,185,0) 100%)`,
+                mixBlendMode: 'soft-light',
+              }}
+            />
+          )}
+          {!showOriginal && (edit.beautyRosy ?? 0) > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundColor: `rgba(255,148,174,${(((edit.beautyRosy ?? 0) / 100) * 0.28).toFixed(3)})`,
+                mixBlendMode: 'soft-light',
+              }}
+            />
+          )}
+
           {/* Original badge while holding Compare */}
           {showOriginal && (
             <div className="pointer-events-none absolute right-3 top-3 z-20 rounded-full border border-white/25 bg-black/70 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white backdrop-blur-md">
@@ -1048,6 +1106,18 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
               style={{ backgroundColor: activeFilterPreset.tintColor }}
+            />
+          )}
+
+          {/* HD/4K cinematic gradient overlay */}
+          {!showOriginal && activeFilterPreset?.overlayGradient && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: activeFilterPreset.overlayGradient,
+                mixBlendMode: activeFilterPreset.overlayBlend ?? 'soft-light',
+              }}
             />
           )}
 
@@ -1066,12 +1136,12 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           )}
 
           {/* Vignette overlay */}
-          {!showOriginal && edit.vignette > 0 && (
+          {!showOriginal && Math.max(edit.vignette, activeFilterPreset?.vignetteHint ?? 0) > 0 && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
               style={{
-                background: `radial-gradient(circle, transparent 48%, rgba(12,8,24,${Math.min(0.72, edit.vignette / 85)}) 100%)`,
+                background: `radial-gradient(circle, transparent 48%, rgba(12,8,24,${Math.min(0.72, Math.max(edit.vignette, activeFilterPreset?.vignetteHint ?? 0) / 85)}) 100%)`,
               }}
             />
           )}
@@ -1415,6 +1485,15 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
         className="shrink-0 border-t border-white/10 bg-[#151122] px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 space-y-3"
       >
         <div className="min-h-[116px] max-h-[30dvh] overflow-y-auto">
+          {tab === 'beauty' && (
+            <BeautyPanel
+              edit={edit}
+              previewSrc={sourceImage.previewDataUrl}
+              onChange={(patch) => setEdit((prev) => ({ ...prev, ...patch }))}
+              onTap={playTapSound}
+            />
+          )}
+
           {tab === 'filters' && (
             <div className="flex gap-2.5 overflow-x-auto pb-1">
               {PHOTO_FILTERS.map((preset) => {
@@ -1433,18 +1512,48 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
                         : 'border-white/10 bg-white/5 hover:border-white/25'
                     }`}
                   >
-                    {sourceImage.previewDataUrl ? (
-                      <img
-                        src={sourceImage.previewDataUrl}
-                        alt={preset.label}
-                        style={{ filter: preset.cssFilter || 'none' }}
-                        className="h-16 w-16 rounded-lg object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white/10 text-white/50">
-                        <ImageIcon className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                    )}
+                    <div className="relative h-16 w-16 overflow-hidden rounded-lg">
+                      {sourceImage.previewDataUrl ? (
+                        <img
+                          src={sourceImage.previewDataUrl}
+                          alt={preset.label}
+                          style={{ filter: preset.cssFilter || 'none' }}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-white/10 text-white/50">
+                          <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                        </div>
+                      )}
+                      {preset.tintColor && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0"
+                          style={{ backgroundColor: preset.tintColor }}
+                        />
+                      )}
+                      {preset.overlayGradient && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background: preset.overlayGradient,
+                            mixBlendMode: preset.overlayBlend ?? 'soft-light',
+                          }}
+                        />
+                      )}
+                      {preset.badge && (
+                        <span
+                          className={`absolute right-1 top-1 rounded px-1 py-px text-[8px] font-extrabold leading-tight tracking-wide text-white shadow ${
+                            preset.badge === '4K'
+                              ? 'bg-gradient-to-r from-[#6C4CF1] to-[#EC4899]'
+                              : 'bg-[#22C7B8]/90'
+                          }`}
+                        >
+                          {preset.badge}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[11px] font-semibold text-white/90">{preset.label}</span>
                   </button>
                 );
